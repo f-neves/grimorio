@@ -20,7 +20,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::Heard;
+use crate::heard::{Heard, Zoom};
 use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
@@ -71,6 +71,11 @@ enum Follow {
     Video,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Wanted {
+    zoom: f64,
+}
+
 /// Onde a pessoa tocou, em px da página.
 #[derive(Serialize, Deserialize)]
 struct Touch {
@@ -106,6 +111,7 @@ struct Show {
     area: Area,
     follow: Follow,
     stopped: Channel,
+    zoomed: Channel,
 }
 
 /// Onde um modelo está dentro do APK.
@@ -200,6 +206,12 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 return false;
             };
             Box::new(move |hands| answer(resolver, hands.kotlin::<()>("focus", touch)))
+        }
+        "camera_zoom" => {
+            let Some(wanted) = args::<Wanted>(message) else {
+                return false;
+            };
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("zoom", wanted)))
         }
         "camera_start" => {
             let Some(Start { limits }) = args(message) else {
@@ -338,12 +350,22 @@ impl Hands {
             camera.end(why.ok(), || ());
             Ok(())
         });
+        let zoomed = {
+            let page = page.clone();
+            Channel::new(move |body| {
+                if let Ok(zoom) = body.deserialize::<Zoom>() {
+                    let _ = page.send(Heard::Zoom(zoom));
+                }
+                Ok(())
+            })
+        };
         let status: String = self.kotlin(
             "open",
             Show {
                 area: opening.area,
                 follow: opening.follow,
                 stopped,
+                zoomed,
             },
         )?;
         if status == READY {

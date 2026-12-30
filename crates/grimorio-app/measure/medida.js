@@ -99,7 +99,7 @@ function draw() {
     <p>Altura da carta no quadro: ${show(at(data.heights, 0.5))}%, a menor de 20 ${show(at(data.heights, 0.05))}%.</p>
     <p>Nitidez com rodapé ${show(at(data.sharp.yes, 0.5), 2)}, sem rodapé ${show(at(data.sharp.no, 0.5), 2)}.</p>
     <p>Quadros nítidos: ${percent(sharp.filter((one) => one >= SHARP).length, sharp.length)} dos que mostram uma carta.</p>
-    <p>Foco ${MODES[lens.mode] ?? '·'}, ${{ true: 'no centro', false: 'na imagem toda' }[lens.is_centered] ?? 'sem dizer onde'}, a ${show(lens.diopters, 1)} dioptrias. Zoom ${show(lens.zoom, 2)}.</p>
+    <p>Foco ${MODES[lens.mode] ?? '·'}, ${{ true: 'no centro', false: 'na imagem toda' }[lens.is_centered] ?? 'sem dizer onde'}, a ${show(lens.diopters, 1)} dioptrias. Zoom ${show(lens.zoom, 2)}, pedido ${show(lens.zoom_asked, 2)}.</p>
     <p>Em foco em ${percent(lens.focused, lens.frames)} dos quadros da câmera. Perdeu o foco <b id="losses">${lens.losses ?? '·'}</b> vezes. Voltou em ${show(lens.back)} ms, a pior de 20 em ${show(lens.back_late)} ms.</p>
     <p>No começo: ${load(first)}.</p><p>Agora: ${load(last)}. Máximo de memória ${show((last?.most ?? 0) / 1024)} MB.</p>`;
 }
