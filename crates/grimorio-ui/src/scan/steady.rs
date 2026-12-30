@@ -45,6 +45,10 @@ pub(super) enum Act {
     Proxy(bool),
     /// A resposta: é proxy, ou é original.
     IsProxy(bool),
+    /// Troca o idioma da que entrou por este.
+    Lang(&'static str),
+    /// A resposta: ela está neste idioma.
+    IsLang(String),
     /// Traz a pergunta para a tela.
     Answer,
     Pick(Box<Entered>),
@@ -82,6 +86,10 @@ impl Act {
             Self::Fix => "Corrigir",
             Self::Proxy(_) | Self::IsProxy(true) => "Proxy",
             Self::IsProxy(false) => "Original",
+            Self::Lang("pt") => "É português",
+            Self::Lang(_) => "É inglês",
+            // Cada botão escreve o seu.
+            Self::IsLang(_) => "Este idioma",
             Self::Answer => "Responder",
             Self::Pick(_) | Self::PickFinish(_) => "Esta",
             Self::Copies(_, 0) => "É a mesma",

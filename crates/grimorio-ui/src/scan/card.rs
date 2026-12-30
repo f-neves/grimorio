@@ -15,7 +15,7 @@ pub(super) use grimorio_core::batch::BatchDefaults as Defaults;
 pub(super) struct Entered {
     pub(super) print: Print,
     pub(super) finish: CardFinish,
-    /// O idioma lido no rodapé ou, sem ele, o da leva.
+    /// O idioma que se leu, o da leva ou o que a pessoa disse.
     pub(super) lang: Option<String>,
     pub(super) condition: CardCondition,
     pub(super) proxy: bool,
@@ -29,6 +29,7 @@ pub(super) struct Question {
     pub(super) asked: AskWhat,
     /// As opções, a mais provável primeiro. Vazia se só o nome se leu.
     pub(super) prints: Vec<Print>,
+    /// `None` se ainda não se sabe, e então se pergunta depois da edição e do acabamento.
     pub(super) lang: Option<String>,
     /// O acabamento, se já se sabe e ainda falta outra coisa.
     pub(super) finish: Option<CardFinish>,
@@ -187,9 +188,19 @@ pub(super) struct KeptBatch {
 /// faces, o da frente: os títulos vêm em ordem alfabética, e só o das duas juntas diz qual é ela. Nada,
 /// se é o de sempre.
 pub(super) fn printed_name(print: &Print) -> Option<&str> {
-    let front = |name| str::split(name, " // ").next();
     let mut titles = print.titles.iter();
     let whole = titles.find(|title| title.contains(" // "));
-    let title = front(whole.or(print.titles.first())?)?;
-    (front(&print.name) != Some(title)).then_some(title)
+    let title = front(whole.or(print.titles.first())?);
+    (front(&print.name) != title).then_some(title)
+}
+
+/// O nome que se leu, `title`, se não é o de sempre, `name`.
+pub(super) fn front_name(title: &str, name: &str) -> Option<String> {
+    let title = front(title);
+    (front(name) != title).then(|| title.to_owned())
+}
+
+/// O nome da face da frente.
+fn front(name: &str) -> &str {
+    name.split_once(" // ").map_or(name, |(front, _)| front)
 }

@@ -16,7 +16,7 @@ use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderHint, ReaderStatus, ScanStores, StatusReply, Zoom,
-    batch::{Batch, Entry, Mark, Stuck, Unsaved, bank},
+    batch::{Batch, Entry, Mark, Stuck, Unsaved, bank, other_lang},
     catalog::{catalog, clock_note, follow_catalog, missing},
     list::list,
     question::{Wide, question, shown},
@@ -98,23 +98,40 @@ pub(super) fn proxy(entry: &Entry) -> Option<Act> {
     entry.has_copy().then(|| Act::Proxy(!entry.is_proxy()))
 }
 
-/// Os quatro botões da carta da câmera.
-fn offers(entry: &Entry) -> [Option<Act>; 4] {
+/// Trocar o idioma da que tem cópia na coleção, se a edição existe no outro.
+pub(super) fn switch_lang(entry: &Entry) -> Option<Act> {
+    let entered = entry.entered().filter(|_| entry.has_copy())?;
+    other_lang(entered).ok().map(Act::Lang)
+}
+
+/// Os botões da carta da câmera, em duas linhas de três. O que não serve deixa o lugar vazio.
+fn offers(entry: &Entry) -> [Option<Act>; 6] {
     let is_failed = entry.error.is_some();
     match entry.state {
         // O de pôr de volta não fica onde estava o de desfazer.
         Some(CardState::In(_)) if entry.copies == 0 && !is_failed => {
-            [Some(Act::Redo), None, None, None]
+            [Some(Act::Redo), None, None, None, None, None]
         }
         Some(CardState::In(_)) => {
             let first = if is_failed { Act::Retry } else { Act::AddOne };
             let undo = (entry.copies > 0).then_some(Act::Undo);
-            let fix = (!is_failed).then_some(Act::Fix);
-            [Some(first), undo, fix, proxy(entry).filter(|_| !is_failed)]
+            let [fix, proxy, lang] = if is_failed {
+                [None, None, None]
+            } else {
+                [Some(Act::Fix), proxy(entry), switch_lang(entry)]
+            };
+            [Some(first), undo, fix, None, proxy, lang]
         }
-        Some(_) if is_failed => [Some(Act::Retry), None, None, None],
-        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None, None],
-        _ => [None, None, None, None],
+        Some(_) if is_failed => [Some(Act::Retry), None, None, None, None, None],
+        Some(CardState::Unread) => [
+            Some(Act::Hunt),
+            Some(Act::Drop(Out::Dropped)),
+            None,
+            None,
+            None,
+            None,
+        ],
+        _ => [None, None, None, None, None, None],
     }
 }
 
@@ -212,7 +229,9 @@ fn spoken(entry: &Entry, access: Access) -> String {
         }
         Some(CardState::In(entered)) if is_plain && entry.copies == 1 => {
             let note = entry.proxy_note().map_or_default(|note| format!(" {note}"));
-            format!("{name}, {}, entrou.{note}", code(&entered.print))
+            let lang = entered.lang.as_deref().map_or_default(lang_name);
+            let code = code(&entered.print);
+            format!("{name}, {code}, {lang}, entrou.{note}")
         }
         Some(CardState::In(_)) if is_plain && entry.copies > 1 => {
             format!("{name}: {} cópias.", entry.copies)
@@ -559,8 +578,13 @@ impl Desk {
             return;
         }
         match event {
-            ReaderEvent::Name { reading, name, .. } => {
-                self.batch.update(|batch| batch.named(reading, name));
+            ReaderEvent::Name {
+                reading,
+                name,
+                title,
+            } => {
+                self.batch
+                    .update(|batch| batch.named(reading, name, title.as_deref()));
                 self.see(reading);
             }
             ReaderEvent::Unbroken { reading, from } => {
@@ -886,6 +910,8 @@ impl Desk {
             Act::Redo => change(&|batch| batch.redo(no)),
             Act::Proxy(is_proxy) => change(&|batch| batch.set_proxy(no, is_proxy)),
             Act::IsProxy(is_proxy) => change(&|batch| batch.answer_proxy(no, is_proxy)),
+            Act::Lang(lang) => change(&|batch| batch.set_lang(no, lang)),
+            Act::IsLang(lang) => change(&|batch| batch.answer_lang(no, &lang)),
             Act::Retry => change(&|batch| batch.retry(no)),
             Act::Pick(entered)
                 if untrack(|| self.wide.read().is_some())
@@ -1239,6 +1265,12 @@ fn current_card(desk: Desk) -> AnyView {
             Some(aim_at(entry, act))
         })
     };
+    // Antes da primeira, a segunda linha dá lugar à faixa dos padrões.
+    let has_none = Memo::new(move |_| batch.read().current().is_none());
+    Effect::new(move |_| {
+        has_none.track();
+        moved();
+    });
     let owner = Signal::derive(move || batch.read().current().map(name_of));
     let button = |which| steady_button("button outline", offer(which), owner, desk.run());
     view! {
@@ -1257,8 +1289,8 @@ fn current_card(desk: Desk) -> AnyView {
                 {text}
             </p>
         </div>
-        <div class="scan-acts">
-            {button(0)} {button(1)} {button(2)} {button(3)}
+        <div class="scan-acts" class:first=has_none>
+            {(0..6).map(button).collect_view()}
         </div>
         <p class="scan-why">
             {move || batch.read().current().filter(|entry| entry.entered().is_some())?.proxy_note()}

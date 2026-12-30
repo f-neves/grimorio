@@ -10,7 +10,7 @@ use grimorio_core::{
     scan::{CardNo, ModernFooter, Print, PrintKind, PrintLang, PrintLook},
 };
 
-use super::{choices, lang_id, likely_lang, proxy_question, question};
+use super::{choices, lang_id, lang_question, likely_lang, open_langs, proxy_question, question};
 use crate::scan::{
     Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks,
 };
@@ -129,13 +129,17 @@ fn open_state(
 ) -> CardState {
     let ask = |asked, prints| {
         CardState::Ask(Question {
-            lang: Some(likely_lang(read, defaults)),
+            lang: likely_lang(read, defaults),
             ..question(asked, prints)
         })
     };
     match (asking.what, asking.finish, entry) {
         (None, Some(_), Some(entry)) => CardState::Twin(entry),
         (None | Some(AskWhat::Finish), _, Some(entry)) => ask(AskWhat::Finish, vec![entry.print]),
+        // Sem a impressão no índice, não há entre o que escolher: volta a ser a edição.
+        (Some(AskWhat::Lang), _, Some(entry)) if open_langs(read, &entry.print).len() > 1 => {
+            CardState::Ask(lang_question(*entry))
+        }
         // O acabamento já se sabia.
         (Some(AskWhat::Proxy), _, Some(entry)) => CardState::Ask(proxy_question(*entry)),
         (Some(AskWhat::Finish), _, None) if !read.prints.is_empty() => {
@@ -143,7 +147,7 @@ fn open_state(
         }
         (None, _, None) if !has_name && read.prints.is_empty() => CardState::Unread,
         (what, ..) => {
-            let what = what.filter(|what| *what != AskWhat::Finish);
+            let what = what.filter(|what| !matches!(what, AskWhat::Finish | AskWhat::Lang));
             ask(what.unwrap_or(AskWhat::Edition), read.prints.clone())
         }
     }
@@ -275,7 +279,7 @@ fn step(card: &Card, state: &CardState) -> (BatchStep, Option<BatchAsking>, Opti
         ),
         CardState::Ask(question) => {
             // A edição que a pessoa já escolheu não está entre as que se leram.
-            let is_picked = question.asked == AskWhat::Proxy
+            let is_picked = matches!(question.asked, AskWhat::Lang | AskWhat::Proxy)
                 || question.asked == AskWhat::Finish
                     && question.prints != finish_prints(&card.read.prints);
             let picked = choices(question, &card.defaults);

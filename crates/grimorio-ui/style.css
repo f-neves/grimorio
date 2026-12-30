@@ -2836,9 +2836,16 @@ body:has(dialog[open]) .shell-notices {
   margin: var(--space-sm) 0 var(--space-md);
 }
 
-/* Quatro numa linha e, com a letra grande, dois: o que ainda não apareceu já tem o lugar. */
+/* Três numa linha e, com a letra grande, dois: o que não serve a esta carta deixa o lugar vazio, e os
+   outros não andam. */
 .scan-card + .scan-acts {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(4.9rem, 30%), 1fr));
+}
+
+/* Antes da primeira carta, só o lugar da primeira linha: na outra fica a faixa dos padrões. */
+.scan-acts.first .button:nth-child(n + 4) {
+  display: none;
 }
 
 .scan-acts .button {
@@ -2846,7 +2853,7 @@ body:has(dialog[open]) .shell-notices {
   min-width: 0;
 }
 
-/* Os quatro cabem a 360 px, e um nome em duas linhas não passa da altura do toque. */
+/* Os três cabem a 360 px, e um nome em duas linhas não passa da altura do toque. */
 .scan-card + .scan-acts .button,
 .scan-line .scan-acts .button {
   padding-inline: var(--space-xs);

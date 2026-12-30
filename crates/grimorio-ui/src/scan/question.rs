@@ -11,6 +11,7 @@ use super::{
     Entered, Out, Question,
     batch::{
         Block, Copies, ENGLISH, Entry, Seen, copy_counts, every_finish, is_of, other_finishes,
+        other_lang,
     },
     card::printed_name,
     catalog::clock_note,
@@ -68,7 +69,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
         if let Some(wide) = desk.wide.get() {
             let entry = batch.get(wide.no)?;
             // O da carta, e não o da edição de antes, que pode não existir nele.
-            let lang = Some(entry.likely_lang());
+            let lang = entry.likely_lang();
             return Some(Shown {
                 no: wide.no,
                 name: Some(wide.name.clone()),
@@ -209,6 +210,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked, repeated) => match asked.asked {
             AskWhat::Finish => finish(desk, no, name, &asked),
+            AskWhat::Lang => which_lang(desk, no, name, &asked),
             AskWhat::Proxy => is_proxy(desk, no, name, &asked),
             AskWhat::Edition | AskWhat::Token => {
                 edition(desk, no, name.as_deref(), &asked, repeated)
@@ -403,7 +405,9 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
     let choices = desk.choices(no, asked);
     let print = choices.first().map(|entered| code(&entered.print));
     let title = format!("{}, {}", named(name), print.unwrap_or_default());
-    let lang = choices.first().and_then(|one| one.lang.as_deref());
+    // O que ainda não se sabe, pergunta-se depois.
+    let lang = asked.lang.as_ref().and(choices.first());
+    let lang = lang.and_then(|one| one.lang.as_deref());
     let lang = lang.map(|lang| format!("Idioma: {}.", lang_name(lang)));
     let lang = in_english(asked, &choices).or(lang);
     let lang = lang.map(|lang| view! { <p>{lang}</p> });
@@ -422,6 +426,69 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
         <p>"O número é o mesmo na comum e na foil. Qual é a sua?"</p>
         {place(desk, no)}
     };
+    with_note(
+        desk,
+        no,
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
+    )
+}
+
+/// "inglês ou português".
+fn either(langs: &[String]) -> String {
+    let langs: Vec<_> = langs.iter().map(|lang| lang_name(lang)).collect();
+    langs.join(" ou ")
+}
+
+/// A edição e o acabamento já se sabem, e nada na carta diz o idioma.
+fn which_lang(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyView {
+    let choices = desk.choices(no, asked);
+    let langs = asked.prints.first().map_or_default(|print| {
+        let batch = desk.batch.read_untracked();
+        batch
+            .get(no)
+            .map_or_default(|entry| entry.open_langs(print))
+    });
+    let known = |lang: &str| choices.iter().any(|one| one.lang.as_deref() == Some(lang));
+    let mut buttons: Vec<_> = langs
+        .iter()
+        .filter(|lang| known(lang))
+        .map(|lang| {
+            let mut letters = lang_name(lang).chars();
+            let first = letters.next().map(char::to_uppercase);
+            let label = first.into_iter().flatten().chain(letters).collect();
+            button(desk, no, Act::IsLang(lang.clone()), Some(label))
+        })
+        .collect();
+    let unknown: Vec<_> = langs.iter().filter(|lang| !known(lang)).cloned().collect();
+    let unknown = (!unknown.is_empty()).then(|| {
+        let text = format!(
+            "Não a conheço em {}, e nele não há como gravar.",
+            either(&unknown)
+        );
+        view! { <p>{text}</p> }
+    });
+    let what = choices.into_iter().next().map(|entered| {
+        let entered = Entered {
+            lang: None,
+            ..entered
+        };
+        view! { <p>{detail(&entered)}</p> }
+    });
+    buttons.push(proxy(desk, no));
+    buttons.push(button(desk, no, Act::Widen, None));
+    buttons.push(button(
+        desk,
+        no,
+        Act::Hunt,
+        Some("É outra carta".to_owned()),
+    ));
+    buttons.extend(postpone(desk, no));
+    let text = view! {
+        {what}
+        {unknown}
+        {place(desk, no)}
+    };
+    let title = format!("{}: {}?", named(name), either(&langs));
     with_note(
         desk,
         no,
@@ -583,6 +650,28 @@ fn every_print(
         let label = format!("É {}", finish_name(other.finish));
         button(desk, no, Act::PickFinish(Box::new(other)), Some(label))
     }));
+    // Nem o idioma.
+    let other = entered.map(|entered| (entered, other_lang(entered)));
+    let unknown = other.and_then(|(entered, other)| match other {
+        Ok(lang) => {
+            let other = Entered {
+                lang: Some(lang.to_owned()),
+                ..entered.clone()
+            };
+            let label = Act::Lang(lang).label().to_owned();
+            buttons.push(button(
+                desk,
+                no,
+                Act::PickFinish(Box::new(other)),
+                Some(label),
+            ));
+            None
+        }
+        Err(lang) => {
+            let text = format!("A que entrou, não a conheço em {}.", lang_name(lang));
+            Some(view! { <p>{text}</p> })
+        }
+    });
     buttons.push(button(
         desk,
         no,
@@ -635,6 +724,7 @@ fn every_print(
     // "Voltar" vem antes: a lista pode ter centenas.
     let text = view! {
         <div class="scan-acts">{buttons}</div>
+        {unknown}
         <p role="status">{text}</p>
     };
     frame(desk, no, title, text.into_any(), options, Vec::new())
@@ -667,8 +757,10 @@ fn kind(print: &Print) -> Option<&'static str> {
 }
 
 /// O que se vê de cada opção: o que se repete em duas não ajuda a escolher.
-fn face(print: &Print) -> (String, &str, Option<&'static str>, &str) {
-    (code(print), year(print), kind(print), &print.set_name)
+fn face(entered: &Entered) -> (String, &str, Option<&'static str>, &str, Option<&str>) {
+    let print = &entered.print;
+    let lang = entered.lang.as_deref();
+    (code(print), year(print), kind(print), &print.set_name, lang)
 }
 
 /// O que o leitor viu de proxy nesta edição, por cima da imagem: pode chegar com as opções à vista, e
@@ -702,12 +794,23 @@ fn options(
     let is_ranked = is_ranked && choices.len() > 1;
     let has_equals = choices.iter().enumerate().any(|(at, one)| {
         let mut rest = choices[at + 1..].iter();
-        !has_names && rest.any(|other| face(&one.print) == face(&other.print))
+        !has_names && rest.any(|other| face(one) == face(other))
     });
+    // Ao corrigir, cada idioma já é uma opção. Na pergunta, a edição vem antes dele.
+    let open = |print: &Print| {
+        let batch = desk.batch.read_untracked();
+        let entry = batch.get(no).filter(|entry| entry.entered().is_none());
+        entry.map_or_default(|entry| entry.open_langs(print))
+    };
     let option = |(at, entered): (usize, Entered)| {
         let print = &entered.print;
         let is_first = is_ranked && at == 0;
-        let lang = lang_name(entered.lang.as_deref().unwrap_or(ENGLISH));
+        let open = open(print);
+        let lang = if open.is_empty() {
+            lang_name(entered.lang.as_deref().unwrap_or(ENGLISH)).to_owned()
+        } else {
+            either(&open)
+        };
         let langs = &print.langs;
         let english = langs.iter().find(|lang| lang.lang == "en");
         let id = english.and_then(|lang| lang.id.as_deref());

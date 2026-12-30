@@ -9,7 +9,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     Defaults,
-    batch::{Batch, ENGLISH},
+    batch::Batch,
     view::{Desk, LANGS, finish_name, lang_name},
 };
 use crate::{
@@ -57,7 +57,6 @@ pub(super) fn summary(desk: Desk) -> String {
         defaults
             .lang
             .as_deref()
-            .filter(|lang| *lang != ENGLISH)
             .map(|lang| lang_name(lang).to_owned()),
         defaults.proxy.then(|| "proxies".to_owned()),
     ];
@@ -237,6 +236,10 @@ pub(super) fn terms(desk: Desk) -> AnyView {
     let conditions = CONDITIONS.map(|(one, label): (CardCondition, _)| (one, label.to_owned()));
     let finishes = FINISHES.map(|(one, label)| (one, label.to_owned()));
     let langs = LANGS.map(|(code, name)| (Some(code.to_owned()), name.to_owned()));
+    let langs = [(None, "Misturadas: pergunto em cada uma".to_owned())]
+        .into_iter()
+        .chain(langs)
+        .collect();
     view! {
         <ScreenHeader title="Esta leva" parent="/menus"/>
         <div class="scan-list scan-terms">
@@ -248,7 +251,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
             {choose("Acabamento", finishes.into(), |now| now.finish, |now, to| now.finish = to, draft)}
             {choose(
                 "Idioma, quando não dá para ler na carta",
-                langs.into(),
+                langs,
                 |now| now.lang.clone(),
                 |now, to| now.lang = to,
                 draft,
