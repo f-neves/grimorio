@@ -19,7 +19,7 @@ use grimorio_core::{
 use self::bank::Sending;
 use super::{
     Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks,
-    card::is_mark_of,
+    card::{is_mark_of, printed_name},
 };
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
@@ -219,6 +219,16 @@ impl Entry {
     }
 
     /// O que o leitor viu nela de proxy. Nada, se a marca é da pessoa ou da leva.
+    /// O nome impresso nela, se não é o de sempre. Na pergunta, só se todas as opções o trazem.
+    pub(super) fn printed(&self) -> Option<&str> {
+        if let Some(own) = self.state.as_ref().and_then(CardState::entered) {
+            return printed_name(&own.print);
+        }
+        let mut names = self.question()?.prints.iter().map(printed_name);
+        let first = names.next()??;
+        names.all(|name| name == Some(first)).then_some(first)
+    }
+
     /// Leu-se só o rodapé: a carta que ele diz pode ser outra.
     pub(super) fn is_name_unread(&self) -> bool {
         self.read.told.why == format!("{:?}", Why::NameNotRead)
@@ -1016,10 +1026,16 @@ impl Batch {
     }
 
     /// O lugar da carta na leva, e o nome da que veio antes.
-    pub(super) fn place(&self, no: u32) -> Option<(usize, Option<&str>)> {
+    pub(super) fn place(&self, no: u32) -> Option<(usize, Option<String>)> {
         let at = self.entries.iter().position(|entry| entry.no == no)?;
         let before = self.entries[..at].last();
-        Some((at + 1, before.and_then(|entry| entry.name.as_deref())))
+        let name = |entry: &'_ Entry| -> Option<String> {
+            entry
+                .printed()
+                .map(str::to_owned)
+                .or_else(|| entry.name.clone())
+        };
+        Some((at + 1, before.and_then(name)))
     }
 
     /// As outras que a tela mostra debaixo desta, da mais nova para a mais velha: as que falharam,

@@ -16,7 +16,7 @@ use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderHint, ReaderStatus, ScanStores, StatusReply,
-    batch::{Batch, ENGLISH, Entry, Mark, Stuck, Unsaved, bank},
+    batch::{Batch, Entry, Mark, Stuck, Unsaved, bank},
     catalog::{catalog, clock_note, follow_catalog, missing},
     list::list,
     question::{Wide, question, shown},
@@ -74,13 +74,12 @@ pub(super) fn finish_name(finish: CardFinish) -> &'static str {
     }
 }
 
-/// "ABC 146 · 2009 · comum".
+/// "ABC 146 · 2009 · inglês · comum".
 pub(super) fn detail(entered: &Entered) -> String {
     let finish = finish_name(entered.finish);
-    // O inglês, que é o comum, não se diz.
-    let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
-    let lang = lang.map_or_default(lang_name);
-    // Nem a nova.
+    // A mesma impressão em dois idiomas são duas linhas da coleção: diz-se sempre qual é.
+    let lang = entered.lang.as_deref().map_or_default(lang_name);
+    // A nova é a de sempre.
     let is_worn = entered.condition != CardCondition::NearMint;
     let condition = if is_worn {
         entered.condition.code()
@@ -89,7 +88,7 @@ pub(super) fn detail(entered: &Entered) -> String {
     };
     let proxy = if entered.proxy { "proxy" } else { "" };
     let code = code(&entered.print);
-    let parts = [&*code, year(&entered.print), finish, lang, condition, proxy];
+    let parts = [&*code, year(&entered.print), lang, finish, condition, proxy];
     let parts = parts.into_iter().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(" · ")
 }
@@ -188,13 +187,23 @@ pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
 }
 
 pub(super) fn name_of(entry: &Entry) -> String {
-    let unread = || "Carta sem nome lido".to_owned();
-    entry.name.clone().unwrap_or_else(unread)
+    let name = entry.printed().or(entry.name.as_deref());
+    name.unwrap_or("Carta sem nome lido").to_owned()
+}
+
+/// "É a Syr Konrad, the Grim", na que traz outro nome impresso.
+pub(super) fn alias(entry: &Entry) -> Option<String> {
+    let name = entry.name.as_ref().filter(|_| entry.printed().is_some());
+    name.map(|name| format!("É a {name}"))
 }
 
 /// A frase que o leitor de tela ouve: uma por carta, quando ela se resolve.
 fn spoken(entry: &Entry, access: Access) -> String {
-    let name = name_of(entry);
+    let mut name = name_of(entry);
+    if let Some(common) = entry.name.as_ref().filter(|_| entry.printed().is_some()) {
+        // Os dois, para quem ouve: um é o da carta na mão, e o outro, o da coleção.
+        name = format!("{name}, que é a {common}");
+    }
     let is_plain = entry.error.is_none() && entry.block.is_none() && !entry.was_outdated();
     match &entry.state {
         Some(CardState::In(_)) if entry.has_no_line() => {
@@ -1195,6 +1204,12 @@ fn current_card(desk: Desk) -> AnyView {
             .current()
             .is_some_and(|entry| !is_here || is_unsure(entry))
     };
+    let other_name = Memo::new(move |_| batch.read().current().and_then(alias));
+    Effect::new(move |_| {
+        // A linha dele empurra os botões.
+        other_name.track();
+        moved();
+    });
     let offer = move |which: usize| {
         Memo::new(move |_| {
             let batch = batch.read();
@@ -1219,6 +1234,7 @@ fn current_card(desk: Desk) -> AnyView {
             >
                 {title}
             </h2>
+            {move || other_name.get().map(|name| view! { <p class="scan-alias">{name}</p> })}
             <p class="scan-told" class:entered=has_entered>
                 {text}
             </p>
@@ -1260,6 +1276,7 @@ fn other_cards(desk: Desk, shown: Signal<Option<u32>>) -> impl IntoView {
             <li class="scan-line">
                 <div>
                     <h3>{name}</h3>
+                    {move || entry.read().as_ref().and_then(alias).map(|alias| view! { <p>{alias}</p> })}
                     <p>{text}</p>
                 </div>
                 {steady_button("button outline", offer, name, desk.run())}

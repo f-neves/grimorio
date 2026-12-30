@@ -154,3 +154,11 @@ pub(super) struct KeptBatch {
     /// As que têm cópias, e a linha delas já não está na coleção.
     pub(super) gone: Vec<u32>,
 }
+
+/// O nome que só esta impressão traz: "Golbez, Clad in Darkness" é a Syr Konrad, the Grim. Na de duas
+/// faces, o da frente. Nada, se é o de sempre.
+pub(super) fn printed_name(print: &Print) -> Option<&str> {
+    let front = |name| str::split(name, " // ").next();
+    let title = front(print.titles.first()?)?;
+    (front(&print.name) != Some(title)).then_some(title)
+}

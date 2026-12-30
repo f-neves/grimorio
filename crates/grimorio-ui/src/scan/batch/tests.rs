@@ -335,7 +335,7 @@ fn the_question_on_the_screen_stays_until_answered() {
     assert_eq!(batch.asking(), Some(1));
     batch.bring(2);
     assert_eq!(batch.asking(), Some(2));
-    assert_eq!(batch.place(3), Some((3, Some("Raposa"))));
+    assert_eq!(batch.place(3), Some((3, Some("Raposa".to_owned()))));
 }
 
 #[test]
