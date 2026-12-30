@@ -1180,7 +1180,7 @@ fn current_card(desk: Desk) -> AnyView {
     let button = |which| steady_button("button outline", offer(which), whose, desk.run());
     view! {
         <div class="scan-card">
-            <h2 class="scan-title" class:unsure=is_unsure tabindex="-1">
+            <h2 class="scan-title" class:maybe=is_unsure tabindex="-1">
                 {title}
             </h2>
             <p class="scan-told" class:entered=has_entered>

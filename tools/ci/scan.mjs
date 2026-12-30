@@ -30,13 +30,13 @@ const CASES = {
     await t.read({ leu: 1, nome: 'Raposa do Vale' });
     await t.title('Raposa do Vale');
     await t.says('Ainda não é certo. Lendo…');
-    same('o nome ainda não é certo', await t.run(`!!document.querySelector('.scan-title.unsure')`), true);
+    same('o nome ainda não é certo', await t.run(`!!document.querySelector('.scan-title.maybe')`), true);
     const before = await t.place(`document.querySelector('.scan-acts')`);
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('Gravando…');
     same('gravada antes da resposta', await t.kept(), {});
     await t.says('✓ Entrou. ABC 146 · 2009 · comum');
-    same('agora é certo', await t.run(`!!document.querySelector('.scan-title.unsure')`), false);
+    same('agora é certo', await t.run(`!!document.querySelector('.scan-title.maybe')`), false);
     same('os botões', await t.place(`document.querySelector('.scan-acts')`), before);
     same('gravada', await t.kept(), { '1 Raposa do Vale': 1 });
     await t.until('a frase falada', `texto('.scan-page > .unseen') === 'Raposa do Vale, ABC 146, entrou.'`);

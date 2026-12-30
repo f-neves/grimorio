@@ -2718,7 +2718,7 @@ body:has(dialog[open]) .shell-notices {
   overflow-wrap: anywhere;
 }
 
-.scan-title.unsure {
+.scan-title.maybe {
   color: var(--color-text-dim);
 }
 
