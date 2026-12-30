@@ -1401,6 +1401,7 @@ const CASES = {
       await whose(t, 'Esta carta');
       await shoot(t, `pergunta-desta-${name}`);
       const buttons = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-question button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      await t.until('as fontes da pergunta', `document.fonts.status === 'loaded'`);
       const still = await buttons();
       await t.read({ saiu: 2 });
       await whose(t, 'Última carta');
@@ -1803,27 +1804,27 @@ const CASES = {
       const t = await open({ letter, storage: { 'linha-proxy': 'sim', 'banco-espera': '100' } });
       await t.start();
       await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
-      await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+      await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum');
       const row = `document.querySelector('.scan-acts')`;
       const before = (await t.place(row)).y;
       await t.tap('Desfazer');
-      await t.says('Desfeita. ABC 146 · 2009 · comum · proxy');
+      await t.says('Desfeita. ABC 146 · 2009 · inglês · comum · proxy');
       same('os botões ficam no lugar', (await t.place(row)).y, before);
       await shoot(t, `desfeita-${letter}`);
       if (letter === 1) {
         await t.reload();
         await t.start();
         await t.quick(`document.querySelector('.scan-count')`);
-        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. ABC 146 · 2009 · comum · proxy')`);
+        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. ABC 146 · 2009 · inglês · comum · proxy')`);
         // A resposta se perde, e o segundo pedido não soma.
         for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'keep'], ['falha', 'keep']]) await t.set(`banco-${key}`, value);
         await t.tap('Pôr de volta');
         await t.until('a dúvida', `linha('Raposa do Vale').textContent.includes('Não sei se foi gravada.')`);
         await t.tap('Tentar');
-        await t.until('de volta', `linha('Raposa do Vale').textContent.includes('✓ Entrou. ABC 146 · 2009 · comum · proxy')`);
+        await t.until('de volta', `linha('Raposa do Vale').textContent.includes('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy')`);
       } else {
         await t.tap('Pôr de volta');
-        await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+        await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy');
       }
       same('uma, e proxy', [(await t.card(1)).copies, (await t.card(1)).state.In.proxy], [1, true]);
       await shoot(t, `de-volta-${letter}`);

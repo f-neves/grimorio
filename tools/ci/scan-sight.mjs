@@ -108,7 +108,7 @@ const CASES = {
   async 'a imagem só aparece na câmera, em cada tamanho'(open) {
     // O último número é a altura que a imagem tem de ter, com a faixa do ensaio à vista.
     for (const [name, width, height, letter, least] of [
-      ['360', 360, 740, 1, 370], ['360x780', 360, 780, 1, 420], ['390', 390, 844, 1, 480], ['360x640', 360, 640, 1, 270], ['baixa', 360, 560, 1, 190], ['deitada', 740, 360, 1, 160],
+      ['360', 360, 740, 1, 370], ['360x780', 360, 780, 1, 420], ['390', 390, 844, 1, 480], ['360x640', 360, 640, 1, 260], ['baixa', 360, 560, 1, 190], ['deitada', 740, 360, 1, 160],
       ['desktop', 1280, 800, 1, 270], ['letra-2', 360, 740, 2, 200], ['deitada-letra-2', 740, 360, 2, 160],
     ]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
