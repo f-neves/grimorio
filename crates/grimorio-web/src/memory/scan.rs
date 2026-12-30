@@ -65,7 +65,8 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
+    StatusReply, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -212,6 +213,15 @@ fn parse(text: &str) -> Option<ReaderEvent> {
         let reading = number(reading)?;
         return Some(ReaderEvent::Gone { reading });
     }
+    if let Some(zoom) = event.get("zoom") {
+        let [now, start] = ["now", "start"].map(|part| zoom.get(part).and_then(Value::as_f64));
+        let choices = zoom.get("choices")?.as_array()?;
+        return Some(ReaderEvent::Zoom(Zoom {
+            now: now?,
+            start: start?,
+            choices: choices.iter().filter_map(Value::as_f64).collect(),
+        }));
+    }
     let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
@@ -351,9 +361,35 @@ impl CardReader for MemoryReader {
         write("leitor-foco", &to_string(&at).unwrap_or_default());
     }
 
+    /// O zoom vale já, com os do S21 FE.
+    fn set_zoom(&self, zoom: f64) {
+        note("set_zoom");
+        write("leitor-zoom", &zoom.to_string());
+        self.tell(ReaderEvent::Zoom(Zoom {
+            now: zoom,
+            start: 1.5,
+            choices: vec![1.0, 1.5, 2.0, 3.0],
+        }));
+    }
+
     fn start(&self, limits: Limits) {
         note("start");
         write("leitor-limites", &to_string(&limits).unwrap_or_default());
+    }
+
+    /// `leitor-saiu` diz que a carta já não está na câmera.
+    fn reread(&self, reading: u32) -> Reply<Reread> {
+        note(&format!("reread:{reading}"));
+        Box::pin(async move {
+            pause("leitor-espera").await;
+            if let Some(error) = planned_failure("reread") {
+                return Err(error);
+            }
+            Ok(Reread {
+                is_here: read("leitor-saiu").is_none(),
+                report: format!("leitura {reading}"),
+            })
+        })
     }
 
     fn pause(&self) {

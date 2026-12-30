@@ -24,6 +24,8 @@ pub enum Heard {
     Proxy { reading: u32, mark: ProxyMark },
     /// O leitor parou sozinho. A frase é para a tela.
     Stopped(String),
+    /// Cada vez que a câmera liga, e cada vez que o zoom muda.
+    Zoom(Zoom),
     // Estes dois são da tela de medida, que é outra página: o código que os lê não vai na do aplicativo.
     /// Quantos milissegundos se passaram da chegada do primeiro quadro da carta à última palavra sobre
     /// ela, só na tela de medida.
@@ -38,6 +40,25 @@ pub enum Heard {
 pub enum Hint {
     TooFar,
     TwoCards,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Zoom {
+    /// O que vale na câmera.
+    pub now: f64,
+    /// O em que esta lente começa.
+    pub start: f64,
+    /// Os que se oferecem, do menor ao maior, com o do começo.
+    pub choices: Vec<f64>,
+}
+
+/// O que o leitor responde a "ler de novo".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reread {
+    /// A carta ainda está na câmera, e a leitura nova vem sozinha.
+    pub is_here: bool,
+    /// O que se leu da recusada, só em texto. Vazio se já não se guarda.
+    pub report: String,
 }
 
 /// Quanto custou cada parte de um quadro, em milissegundos, e como a carta estava nele. O nome e o
@@ -112,6 +133,12 @@ impl Count {
         number
     }
 
+    /// O número que o leitor deu a esta leitura. `None` se ela é de antes de a câmera abrir de novo.
+    #[must_use]
+    pub fn own(self, number: u32) -> Option<u32> {
+        number.checked_sub(self.before).filter(|own| *own > 0)
+    }
+
     /// A câmera abriu de novo.
     #[must_use]
     pub fn again(self) -> Self {
@@ -144,6 +171,7 @@ mod tests {
         );
         let mut count = count.again();
         assert_eq!([count.number(1), count.number(2)], [3, 4]);
+        assert_eq!([count.own(4), count.own(2)], [Some(2), None]);
         // Sem carta nenhuma entre uma abertura e outra.
         let mut count = count.again().again();
         assert_eq!(count.number(1), 5);

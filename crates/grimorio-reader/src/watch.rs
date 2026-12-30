@@ -264,6 +264,24 @@ impl Watcher {
         self.first
     }
 
+    /// Há carta na câmera, até onde se sabe.
+    pub const fn is_here(&self) -> bool {
+        self.is_open && self.empty < GONE
+    }
+
+    /// Esquece a carta de agora: o próximo quadro com carta abre outra leitura, mesmo que seja ela.
+    pub fn forget(&mut self) {
+        // A esquecida não liga a seguinte a si mesma. Às de antes dela, sim: a carta pode ser uma delas,
+        // que não saiu.
+        let is_first = self.first == self.count;
+        *self = Self {
+            count: self.count,
+            first: self.first + u64::from(is_first),
+            empty: self.empty,
+            ..Self::default()
+        };
+    }
+
     pub fn see(&mut self, look: Look) -> Change {
         let has_words = look.has_text || look.name.is_some() || look.hint.is_some();
         if !look.found && !has_words {

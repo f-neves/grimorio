@@ -577,6 +577,7 @@ impl Desk {
                 return;
             }
             ReaderEvent::Stopped(why) => self.stop(Some(why)),
+            ReaderEvent::Zoom(_) => return,
         }
         self.save();
     }

@@ -124,6 +124,13 @@ await prove(out, {
     if (!/^Leva · 1/.test(count)) throw new Error(`a leva diz "${count}"`);
     await shot('ensaio');
   },
+  'ler de novo responde, e a câmera segue lendo': async () => {
+    // A leitura dita pelo roteiro não é do leitor: ele não a guarda, e diz para pôr a carta de novo.
+    const answer = await run(`__TAURI_INTERNALS__.invoke('camera_reread', { reading: 900001, refused: ['chk', '239'] })`);
+    if (answer.is_here !== false || answer.report !== '') throw new Error(`respondeu ${JSON.stringify(answer)}`);
+    if (!holds()) throw new Error('a câmera fechou');
+    if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
+  },
   'sair da câmera não recarrega a página nem deixa erro': async () => {
     await run('window.isSame = true');
     back();
@@ -178,6 +185,24 @@ await prove(out, {
     await reads();
     const { zoom, diopters } = await lens();
     return `zoom ${zoom}, ${diopters} dioptrias`;
+  },
+  'o zoom muda com a câmera aberta, e a escolha fica para a próxima vez': async () => {
+    const lens = () => run(`__TAURI_INTERNALS__.invoke('camera_lens')`);
+    const ask = (zoom) => run(`__TAURI_INTERNALS__.invoke('camera_zoom', { zoom: ${zoom} })`);
+    const isAt = (zoom) => async () => { const now = await lens(); return Math.abs(now.zoom - zoom) < 0.06 && Math.abs(now.zoom_asked - zoom) < 0.06 && now.is_centered === true; };
+    const { zoom: start } = await lens();
+    await ask(2);
+    await until('o zoom de 2x não valeu', isAt(2));
+    if (!holds()) throw new Error('a câmera fechou');
+    await reads();
+    await press('stop');
+    await until('a medida não parou', () => run(`!document.getElementById('start').disabled`));
+    await press('start');
+    await reads();
+    await until('a escolha não ficou guardada', isAt(2));
+    await ask(start);
+    await until('o zoom não voltou ao do começo', isAt(start));
+    return `começa em ${start}x`;
   },
   'girar não para a leitura': async () => {
     const own = pid();

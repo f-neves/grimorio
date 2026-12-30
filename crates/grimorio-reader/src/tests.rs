@@ -1897,6 +1897,121 @@ fn the_last_word_comes_once() {
 }
 
 #[test]
+fn a_refused_card_starts_from_nothing_and_never_enters_again() {
+    let harbor = || shot("Quiet Harbor", SOA);
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let first = steps_of(&mut session, &[harbor(), harbor()]);
+    assert_eq!(
+        tell(&mut teller, first),
+        ["1 desde 1", "1 nome Quiet Harbor", "1 entra soa 72"]
+    );
+    session.refuse("soa".to_owned(), "72".to_owned());
+    session.forget();
+    teller.forget();
+    // Um quadro só não prova: os dois de antes já não contam.
+    let again = steps_of(&mut session, &[harbor()]);
+    assert_eq!((again[0].reading, again[0].change), (2, Change::New));
+    assert_eq!(
+        tell(&mut teller, again),
+        ["2 desde 2", "2 nome Quiet Harbor"]
+    );
+    let again = steps_of(&mut session, &[harbor(), harbor()]);
+    assert_eq!(tell(&mut teller, again), ["2 pergunta soa 72 neo 123"]);
+    // Sair por um instante não a deixa entrar.
+    let gone = || Shot::default();
+    let back = steps_of(&mut session, &[gone(), gone(), harbor(), harbor()]);
+    let heard = tell(&mut teller, back);
+    assert_eq!(
+        heard.last().map(|own| &**own),
+        Some("3 pergunta soa 72 neo 123")
+    );
+}
+
+#[test]
+fn another_card_after_a_refused_one_enters_as_always() {
+    let mut session = Session::default();
+    steps_of(
+        &mut session,
+        &[shot("Quiet Harbor", SOA), shot("Quiet Harbor", SOA)],
+    );
+    session.refuse("soa".to_owned(), "72".to_owned());
+    session.forget();
+    let hammer = || shot("War Hammer", BOTH);
+    let steps = steps_of(&mut session, &[hammer(), hammer()]);
+    let own = |step: &Step| step.decision.as_ref().and_then(|own| entry(&own.outcome));
+    assert_eq!(
+        steps.iter().map(own).collect::<Vec<_>>(),
+        [None, Some("neo 50".to_owned())]
+    );
+}
+
+#[test]
+fn the_reading_after_a_refused_one_still_knows_the_card_before_it() {
+    let mut session = Session::default();
+    let keeper = || shot("Lantern Keeper", "U 0071\nSOA EN");
+    let hammer = || shot("War Hammer", BOTH);
+    let steps = steps_of(&mut session, &[keeper(), hammer(), hammer()]);
+    assert_eq!(steps[2].reading, 2);
+    session.forget();
+    let steps = steps_of(&mut session, &[keeper()]);
+    assert_eq!((steps[0].reading, steps[0].unbroken_from), (3, 1));
+}
+
+#[test]
+fn nothing_of_the_refused_reading_is_told_later() {
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let steps = steps_of(&mut session, &vec![shot("Lantern Keeper", ""); 2]);
+    tell(&mut teller, steps);
+    assert!(session.is_here());
+    session.forget();
+    teller.forget();
+    assert!(!session.is_here());
+    let steps = steps_of(&mut session, &[Shot::default(), Shot::default()]);
+    assert_eq!(tell(&mut teller, steps), Vec::<String>::new());
+    let rest = teller
+        .leave(&fake())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(told(rest), Vec::<String>::new());
+}
+
+/// A mesma arte de [`picture`], mais de perto: o zoom mudou de um quadro para o outro.
+fn zoomed(kind: u32, by: f32) -> Option<View> {
+    let mut img = Image::new(630, 880, 1);
+    let mut seed = kind.wrapping_mul(2_654_435_761) | 1;
+    let blocks: Vec<f32> = (0..64 * 90)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 25) as f32
+        })
+        .collect();
+    let (width, height) = (630.0 / by, 880.0 / by);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let at = |own: usize| (own as f32 * by) as usize / 30;
+            img.data[y * 630 + x] = (40.0 + blocks[at(y) * 64 + at(x)]) as u8;
+        }
+    }
+    let card = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)];
+    View::new(img, &card.map(|(x, y)| Point::new(x, y)), 1.0)
+}
+
+#[test]
+fn a_change_of_zoom_keeps_the_reading_and_never_joins_two_cards() {
+    for (before, after) in [(2.0, 1.0), (1.0, 2.0), (1.5, 1.0), (3.0, 1.5)] {
+        let mut watcher = Watcher::default();
+        let mut see = |name: &str, kind, by| watcher.see(look(name, zoomed(kind, by)));
+        assert_eq!(see("Quiet Harbor", 4, before), Change::New);
+        let same = [see("Quiet Harbor", 4, after), see("", 4, before)];
+        assert_eq!(same, [Change::Same; 2], "{before} e {after}");
+        // Outra carta no mesmo instante em que o zoom muda, com o nome lido ou não.
+        assert_ne!(see("", 9, after), Change::Same, "{before} e {after}");
+        assert_eq!(see("War Hammer", 9, before), Change::New);
+    }
+}
+
+#[test]
 fn a_written_proxy_waits_for_the_last_word() {
     let own = shot("Quiet Harbor", "0072 C\nSOA EN");
     let steps = steps_of(&mut Session::default(), &vec![own; 3]);
