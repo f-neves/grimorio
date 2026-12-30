@@ -2718,6 +2718,10 @@ body:has(dialog[open]) .shell-notices {
   overflow-wrap: anywhere;
 }
 
+.scan-title.unsure {
+  color: var(--color-text-dim);
+}
+
 /* Duas linhas, já com uma só: os botões não descem quando a edição chega. */
 .scan-told {
   min-height: 2.8em;

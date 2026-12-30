@@ -29,12 +29,14 @@ const CASES = {
     same('pedidos antes da carta', await t.asked(), ['status', 'open', 'start']);
     await t.read({ leu: 1, nome: 'Raposa do Vale' });
     await t.title('Raposa do Vale');
-    await t.says('Vendo a edição…');
+    await t.says('Ainda não é certo. Lendo…');
+    same('o nome ainda não é certo', await t.run(`!!document.querySelector('.scan-title.unsure')`), true);
     const before = await t.place(`document.querySelector('.scan-acts')`);
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('Gravando…');
     same('gravada antes da resposta', await t.kept(), {});
     await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+    same('agora é certo', await t.run(`!!document.querySelector('.scan-title.unsure')`), false);
     same('os botões', await t.place(`document.querySelector('.scan-acts')`), before);
     same('gravada', await t.kept(), { '1 Raposa do Vale': 1 });
     await t.until('a frase falada', `texto('.scan-page > .unseen') === 'Raposa do Vale, ABC 146, entrou.'`);
@@ -117,7 +119,7 @@ const CASES = {
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.until('a que entrou', `linha('Raposa do Vale').textContent.includes('✓ Entrou.')`);
     await t.title('Coruja do Lago');
-    await t.says('Vendo a edição…');
+    await t.says('Ainda não é certo. Lendo…');
     // Repetida, ou outra para a mesma carta, não muda nada.
     await t.read({ leu: 1, decisao: enter('Ponte Antiga', '201') }, { leu: 1, nome: 'Ponte Antiga' });
     await t.read({ leu: 2, decisao: { ...enter('Coruja do Lago', '12'), is_final: false } });
@@ -1926,7 +1928,7 @@ const CASES = {
         await t.read({ leu: 1, decisao: enter('Lobo da Neblina Que Nunca Dorme', '88') });
         await t.says('Não foi gravada.');
         await t.read({ leu: 2, decisao: enter('Ponte Antiga', '201') }, { leu: 3, nome: 'Raposa do Vale' });
-        await t.says('Vendo a edição…');
+        await t.says('Ainda não é certo. Lendo…');
         const before = await t.place(`document.querySelector('.scan-acts')`);
         await t.read({ leu: 3, decisao: enter('Raposa do Vale', '146') });
         await t.says('✓ Entrou.');
