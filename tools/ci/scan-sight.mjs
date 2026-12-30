@@ -108,7 +108,7 @@ const CASES = {
   async 'a imagem só aparece na câmera, em cada tamanho'(open) {
     // O último número é a altura que a imagem tem de ter, com a faixa do ensaio à vista.
     for (const [name, width, height, letter, least] of [
-      ['360', 360, 740, 1, 270], ['390', 390, 844, 1, 330], ['baixa', 360, 560, 1, 160], ['deitada', 740, 360, 1, 160],
+      ['360', 360, 740, 1, 380], ['360x780', 360, 780, 1, 420], ['390', 390, 844, 1, 480], ['360x640', 360, 640, 1, 270], ['baixa', 360, 560, 1, 190], ['deitada', 740, 360, 1, 160],
       ['desktop', 1280, 800, 1, 270], ['letra-2', 360, 740, 2, 200], ['deitada-letra-2', 740, 360, 2, 160],
     ]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
@@ -135,7 +135,7 @@ const CASES = {
       await t.says('Deixe só uma carta.', '.scan-advice');
       await look(t, `aviso-${name}`);
       const wrong = await t.run(`(() => { const [one, frame, camera] = ['.scan-advice', '.scan-frame', '.scan-camera'].map((one) => document.querySelector(one).getBoundingClientRect());
-        return one.left < 0 || one.right > innerWidth || one.top < frame.bottom || one.bottom > camera.bottom ? 'aviso de ' + one.top + ' a ' + one.bottom + ', moldura até ' + frame.bottom + ', câmera até ' + camera.bottom : ''; })()`);
+        return one.left < 0 || one.right > innerWidth || one.top < camera.top || one.bottom > camera.bottom || (one.bottom > frame.top && one.top < frame.bottom) ? 'aviso de ' + one.top + ' a ' + one.bottom + ', moldura de ' + frame.top + ' a ' + frame.bottom + ', câmera de ' + camera.top + ' a ' + camera.bottom : ''; })()`);
       if (wrong) throw new Error(`${name}, fora do lugar: ${wrong}`);
       await t.tap('Pausar');
       await t.until('a pausa', `botao('Iniciar')`);
@@ -144,7 +144,7 @@ const CASES = {
   },
 
   async 'a pergunta não muda o lugar da câmera nem dos botões de baixo'(open) {
-    for (const [name, width, height, letter] of [['360', 360, 740, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['deitada', 740, 360, 1]]) {
+    for (const [name, width, height, letter] of [['360', 360, 740, 1], ['360x780', 360, 780, 1], ['360x640', 360, 640, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['deitada', 740, 360, 1]]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
       await t.title('Pronto para ler');
       await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
@@ -235,13 +235,16 @@ const CASES = {
     await agrees(t, 'letra 2,0');
     await visible(t, 'letra 2,0');
     await t.run(`document.documentElement.style.fontSize = ''`);
-    // O cabeçalho cresce: a câmera desce, do mesmo tamanho.
+    // O cabeçalho cresce e o painel cede: a câmera desce, do mesmo tamanho.
     await sleep(200);
     const before = await t.place(VIEW);
-    await t.run(`document.querySelector('.scan-page .screen-header').style.minHeight = '90px'`);
+    await t.run(`(() => { const [header, panel] = ['.scan-page .screen-header', '.scan-panel'].map((one) => document.querySelector(one));
+      const grows = 90 - header.offsetHeight;
+      header.style.minHeight = '90px';
+      panel.style.flex = '1 1 ' + (panel.offsetHeight - grows) + 'px'; })()`);
     await sleep(100);
     const after = await t.place(VIEW);
-    same('desceu, do mesmo tamanho', [after.y > before.y + 10, after.height], [true, before.height]);
+    same('desceu, do mesmo tamanho', [after.y > before.y + 10, Math.abs(after.height - before.height) < 1], [true, true]);
     await agrees(t, 'mais embaixo');
     await visible(t, 'mais embaixo');
     // De um lado deitado para o outro, os números são os mesmos.

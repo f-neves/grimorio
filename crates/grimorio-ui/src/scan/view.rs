@@ -1320,7 +1320,7 @@ fn reading(desk: Desk) -> AnyView {
             let paused = "Pausada. Nada é lido até você tocar em Iniciar.";
             return text.unwrap_or_else(|| clock_note(desk).unwrap_or(paused).to_owned());
         }
-        // Com uma pergunta embaixo, é aqui que se vê o que a câmera lê.
+        // Com uma pergunta por cima da imagem, é aqui que se vê o que a câmera lê.
         let batch = batch.read();
         let current = batch.current().filter(|entry| {
             let shown = shown.read();
@@ -1331,7 +1331,8 @@ fn reading(desk: Desk) -> AnyView {
                 format!("✓ {}", name_of(entry))
             }
             Some(entry) if entry.name.is_some() => format!("Lendo: {}", name_of(entry)),
-            _ => "\u{a0}".to_owned(),
+            _ if shown.read().is_some() => "Sigo lendo. Responda quando quiser.".to_owned(),
+            _ => String::new(),
         }
     };
     let below = Signal::derive(move || match &*shown.read() {

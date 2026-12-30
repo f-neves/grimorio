@@ -2505,26 +2505,36 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .scan {
+  /* A imagem na largura toda, e o que tem de sobrar dela com a letra grande. */
+  --widest: 133.33vw;
+  --least: calc(min(200px, 34vh) * 0.82 + var(--line) + var(--space-sm));
+  /* A última carta, os botões dela, a faixa da leva e o pé. */
+  --panel: calc(8.2rem + 160px);
+  /* Uma linha de texto, com a folga. */
+  --line: calc(var(--text-sm) * 1.3 + var(--space-xs) * 2);
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
-.scan-camera {
-  /* A frase de baixo tem sempre o seu lugar: com ela ou sem ela, nada anda. */
-  --line: calc(var(--text-sm) * 1.3);
-  position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  padding: var(--space-sm) var(--space-sm) calc(var(--line) + var(--space-xs) * 2);
 }
 
-/* Cede lugar à letra grande, e é a mesma com uma pergunta embaixo. */
+/* Fica com tudo o que o painel não usa, e é a mesma com uma pergunta por cima. */
+.scan-camera {
+  position: relative;
+  flex: 1000 0 var(--least);
+  max-height: calc(var(--widest) * 0.91 + var(--space-sm));
+}
+
+/* Sobram 9% da imagem acima e abaixo da moldura. Em cima vai a frase, e a imagem desce se ela não
+   couber ali. O que sobra embaixo fica por trás do painel. */
 .scan-sight {
-  flex: none;
-  height: clamp(min(200px, 34vh), calc(58vh - 9.8rem), 48vh);
+  --drop: max(0px, calc(var(--line) - 9%));
+  position: absolute;
+  top: var(--drop);
+  right: 0;
+  left: 0;
+  height: calc((100% - var(--drop) - var(--space-sm)) / 0.91);
+  max-height: var(--widest);
   display: flex;
   justify-content: center;
 }
@@ -2542,6 +2552,10 @@ body:has(dialog[open]) .shell-notices {
 }
 
 @media (orientation: landscape) {
+  .scan {
+    --widest: 75vw;
+  }
+
   .scan-view {
     aspect-ratio: 4 / 3;
   }
@@ -2614,15 +2628,25 @@ body:has(dialog[open]) .shell-notices {
 .scan-hint,
 .scan-advice {
   position: absolute;
-  bottom: var(--space-xs);
+  top: var(--space-xs);
   font-size: var(--text-sm);
   line-height: 1.3;
   text-align: center;
 }
 
+.scan-hint:empty {
+  display: none;
+}
+
 .scan-hint {
-  right: var(--space-sm);
-  left: var(--space-sm);
+  right: 0;
+  left: 0;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2636,6 +2660,7 @@ body:has(dialog[open]) .shell-notices {
 .scan-camera.paused .scan-hint {
   top: 0;
   bottom: 0;
+  background: none;
   display: grid;
   align-content: safe center;
   overflow-y: auto;
@@ -2646,7 +2671,7 @@ body:has(dialog[open]) .shell-notices {
   display: none;
 }
 
-/* Por cima da frase, e por baixo da moldura: o rodapé da carta fica à vista. */
+/* Por cima da frase, e fora da moldura: a carta fica à vista. */
 .scan-advice {
   right: 0;
   left: 0;
@@ -2661,6 +2686,8 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .scan-panel {
+  position: relative;
+  flex: 1 1 var(--panel);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -2675,6 +2702,13 @@ body:has(dialog[open]) .shell-notices {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--space-md);
+}
+
+/* A pergunta sobe por cima da parte de baixo da imagem, que não muda. */
+.scan.asking .scan-body {
+  margin-top: calc(max(var(--least), 100vh - var(--panel) - 87px) * -0.45);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border-gold);
 }
 
 /* O nome cresce com a letra até onde os botões ainda aparecem. */
@@ -3015,16 +3049,34 @@ body:has(dialog[open]) .shell-notices {
 /* Deitado, a câmera fica ao lado. */
 @media (orientation: landscape) and (max-height: 540px) {
   .scan {
-    grid-template: minmax(0, 1fr) / 40% minmax(0, 60%);
+    flex-direction: row;
   }
 
+  .scan-camera {
+    flex: 0 0 40%;
+    max-height: none;
+  }
+
+  /* A frase e o aviso ficam embaixo dela. */
   .scan-sight {
-    flex: 1;
+    inset: var(--space-sm) var(--space-sm) var(--line);
     height: auto;
-    min-height: 0;
+    max-height: none;
+  }
+
+  .scan-hint,
+  .scan-advice {
+    top: auto;
+    bottom: var(--space-xs);
+  }
+
+  .scan.asking .scan-body {
+    margin-top: 0;
+    border-top: 0;
   }
 
   .scan-panel {
+    flex: 1;
     border-top: 0;
     border-left: 1px solid var(--color-border-gold);
   }
