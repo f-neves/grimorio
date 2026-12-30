@@ -63,7 +63,7 @@ use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
 pub use scan::{
     Area, CardReader, LoadPlaces, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
-    StatusReply,
+    StatusReply, Zoom,
 };
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};

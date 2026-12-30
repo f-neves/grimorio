@@ -66,7 +66,7 @@ use grimorio_core::{
 };
 use grimorio_ui::{
     Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
-    StatusReply,
+    StatusReply, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -213,6 +213,15 @@ fn parse(text: &str) -> Option<ReaderEvent> {
         let reading = number(reading)?;
         return Some(ReaderEvent::Gone { reading });
     }
+    if let Some(zoom) = event.get("zoom") {
+        let [now, start] = ["now", "start"].map(|part| zoom.get(part).and_then(Value::as_f64));
+        let choices = zoom.get("choices")?.as_array()?;
+        return Some(ReaderEvent::Zoom(Zoom {
+            now: now?,
+            start: start?,
+            choices: choices.iter().filter_map(Value::as_f64).collect(),
+        }));
+    }
     let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
@@ -350,6 +359,17 @@ impl CardReader for MemoryReader {
     fn focus(&self, at: [f64; 2]) {
         note("focus");
         write("leitor-foco", &to_string(&at).unwrap_or_default());
+    }
+
+    /// O zoom vale já, com os do S21 FE.
+    fn set_zoom(&self, zoom: f64) {
+        note("set_zoom");
+        write("leitor-zoom", &zoom.to_string());
+        self.tell(ReaderEvent::Zoom(Zoom {
+            now: zoom,
+            start: 1.5,
+            choices: vec![1.0, 1.5, 2.0, 3.0],
+        }));
     }
 
     fn start(&self, limits: Limits) {

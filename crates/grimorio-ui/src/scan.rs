@@ -69,7 +69,7 @@ pub enum ReaderHint {
 
 /// O que o leitor conta. `reading` é o número da carta física: a primeira é 1, só cresce, e
 /// recomeça do 1 a cada [`CardReader::open`]. Zero não é carta nenhuma.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ReaderEvent {
     /// Já se sabe o nome, e a edição ainda não.
     Name { reading: u32, name: String },
@@ -90,6 +90,20 @@ pub enum ReaderEvent {
     Hint(Option<ReaderHint>),
     /// O leitor parou sozinho. A frase é para a tela, com ponto.
     Stopped(String),
+    /// Cada vez que a câmera liga, antes ou depois da resposta de [`CardReader::open`], e cada vez que
+    /// o zoom muda. Não é de leitura nenhuma.
+    Zoom(Zoom),
+}
+
+/// O zoom da câmera.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Zoom {
+    /// O que vale na câmera, que pode não ser bem o que se pediu.
+    pub now: f64,
+    /// O em que esta lente começa.
+    pub start: f64,
+    /// Os que se oferecem, do menor ao maior, com o do começo. Pode ser um só.
+    pub choices: Vec<f64>,
 }
 
 /// Esquerda, topo, largura e altura do lugar da câmera na tela, em px da página, a contar do canto
@@ -124,6 +138,9 @@ pub trait CardReader {
     /// Foca neste ponto, da esquerda e do topo, contado como em [`Area`]. Fora da imagem não faz nada.
     /// Uns segundos depois, a câmera volta a medir o centro.
     fn focus(&self, at: [f64; 2]);
+    /// Muda o zoom sem parar a leitura. O que valeu vem em [`ReaderEvent::Zoom`]. O leitor guarda a
+    /// escolha para a próxima abertura. Com a câmera solta não faz nada.
+    fn set_zoom(&self, zoom: f64);
     fn start(&self, limits: Limits);
     /// A pessoa recusou o que saiu desta leitura, tenha a carta entrado ou virado pergunta. O leitor a
     /// esquece: depois da resposta não vem mais nada dela, nem `Gone`. A impressão que tinha entrado

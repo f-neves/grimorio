@@ -16,7 +16,7 @@ use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
     Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
-    StatusReply,
+    StatusReply, Zoom,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
@@ -106,6 +106,11 @@ struct Touch {
 }
 
 #[derive(Serialize)]
+struct Wanted {
+    zoom: f64,
+}
+
+#[derive(Serialize)]
 struct Opening {
     area: Place,
     heard: String,
@@ -187,6 +192,15 @@ impl Reader {
                 Hint::TwoCards => ReaderHint::TwoCards,
             })),
             Heard::Stopped(why) => return self.stop(why),
+            Heard::Zoom(heard::Zoom {
+                now,
+                start,
+                choices,
+            }) => ReaderEvent::Zoom(Zoom {
+                now,
+                start,
+                choices,
+            }),
             Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
                 reading: number(reading),
                 mark,
@@ -310,6 +324,10 @@ impl CardReader for Reader {
 
     fn focus(&self, [left, top]: [f64; 2]) {
         order("camera_focus", &args(&Touch { left, top }));
+    }
+
+    fn set_zoom(&self, zoom: f64) {
+        order("camera_zoom", &args(&Wanted { zoom }));
     }
 
     fn start(&self, limits: Limits) {

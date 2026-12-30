@@ -24,6 +24,8 @@ pub enum Heard {
     Proxy { reading: u32, mark: ProxyMark },
     /// O leitor parou sozinho. A frase é para a tela.
     Stopped(String),
+    /// Cada vez que a câmera liga, e cada vez que o zoom muda.
+    Zoom(Zoom),
     // Estes dois são da tela de medida, que é outra página: o código que os lê não vai na do aplicativo.
     /// Quantos milissegundos se passaram da chegada do primeiro quadro da carta à última palavra sobre
     /// ela, só na tela de medida.
@@ -38,6 +40,16 @@ pub enum Heard {
 pub enum Hint {
     TooFar,
     TwoCards,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Zoom {
+    /// O que vale na câmera.
+    pub now: f64,
+    /// O em que esta lente começa.
+    pub start: f64,
+    /// Os que se oferecem, do menor ao maior, com o do começo.
+    pub choices: Vec<f64>,
 }
 
 /// O que o leitor responde a "ler de novo".

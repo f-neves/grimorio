@@ -1976,6 +1976,41 @@ fn nothing_of_the_refused_reading_is_told_later() {
     assert_eq!(told(rest), Vec::<String>::new());
 }
 
+/// A mesma arte de [`picture`], mais de perto: o zoom mudou de um quadro para o outro.
+fn zoomed(kind: u32, by: f32) -> Option<View> {
+    let mut img = Image::new(630, 880, 1);
+    let mut seed = kind.wrapping_mul(2_654_435_761) | 1;
+    let blocks: Vec<f32> = (0..64 * 90)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 25) as f32
+        })
+        .collect();
+    let (width, height) = (630.0 / by, 880.0 / by);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let at = |own: usize| (own as f32 * by) as usize / 30;
+            img.data[y * 630 + x] = (40.0 + blocks[at(y) * 64 + at(x)]) as u8;
+        }
+    }
+    let card = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)];
+    View::new(img, &card.map(|(x, y)| Point::new(x, y)), 1.0)
+}
+
+#[test]
+fn a_change_of_zoom_keeps_the_reading_and_never_joins_two_cards() {
+    for (before, after) in [(2.0, 1.0), (1.0, 2.0), (1.5, 1.0), (3.0, 1.5)] {
+        let mut watcher = Watcher::default();
+        let mut see = |name: &str, kind, by| watcher.see(look(name, zoomed(kind, by)));
+        assert_eq!(see("Quiet Harbor", 4, before), Change::New);
+        let same = [see("Quiet Harbor", 4, after), see("", 4, before)];
+        assert_eq!(same, [Change::Same; 2], "{before} e {after}");
+        // Outra carta no mesmo instante em que o zoom muda, com o nome lido ou não.
+        assert_ne!(see("", 9, after), Change::Same, "{before} e {after}");
+        assert_eq!(see("War Hammer", 9, before), Change::New);
+    }
+}
+
 #[test]
 fn a_written_proxy_waits_for_the_last_word() {
     let own = shot("Quiet Harbor", "0072 C\nSOA EN");
