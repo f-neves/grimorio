@@ -99,6 +99,17 @@ pub type Area = [f64; 4];
 /// A resposta do leitor sobre o próprio estado.
 pub type StatusReply = Pin<Box<dyn Future<Output = ReaderStatus>>>;
 
+/// O que o leitor responde a [`CardReader::reread`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reread {
+    /// A carta ainda está na câmera, e a leitura nova vem sozinha, com outro número. Se não, a pessoa
+    /// precisa pô-la de novo.
+    pub is_here: bool,
+    /// O que se leu da recusada, quadro a quadro, a resposta e o motivo, para a pessoa copiar. Só
+    /// texto. Vazio se o leitor já não guarda aquela leitura.
+    pub report: String,
+}
+
 /// Quem lê as cartas.
 pub trait CardReader {
     fn status(&self) -> StatusReply;
@@ -114,6 +125,11 @@ pub trait CardReader {
     /// Uns segundos depois, a câmera volta a medir o centro.
     fn focus(&self, at: [f64; 2]);
     fn start(&self, limits: Limits);
+    /// A pessoa recusou o que saiu desta leitura, tenha a carta entrado ou virado pergunta. O leitor a
+    /// esquece: depois da resposta não vem mais nada dela, nem `Gone`. A impressão que tinha entrado
+    /// não entra mais sozinha: se sair de novo, é pergunta. Tirar a carta da leva é de quem chama.
+    /// Pedir de novo a mesma leitura dá a mesma resposta e não mexe na nova.
+    fn reread(&self, reading: u32) -> Reply<Reread>;
     fn pause(&self);
     /// Larga a câmera. Depois disto nada mais chega a quem ouvia.
     fn close(&self);

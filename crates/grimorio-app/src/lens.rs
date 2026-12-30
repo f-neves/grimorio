@@ -83,6 +83,13 @@ struct Start {
     limits: Limits,
 }
 
+/// A leitura recusada, e a impressão que tinha entrado com ela.
+#[derive(Deserialize)]
+struct Refusal {
+    reading: u32,
+    refused: Option<(String, String)>,
+}
+
 #[derive(Deserialize)]
 struct Named {
     name: String,
@@ -199,6 +206,15 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 return false;
             };
             Box::new(move |hands| answer(resolver, hands.start(limits)))
+        }
+        "camera_reread" => {
+            let Some(Refusal { reading, refused }) = args(message) else {
+                return false;
+            };
+            Box::new(move |hands| {
+                let done = move |answer| resolver.resolve(serde_json::json!(answer));
+                hands.camera.reread(reading, refused, done);
+            })
         }
         "camera_pause" => Box::new(move |hands| {
             hands.camera.pause();

@@ -3,6 +3,7 @@
 //!
 //! Um quadro por vez. O que chega com o leitor ocupado se perde, não faz fila.
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +11,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use grimorio_core::scan::{Limits, Moment, Print, ScanIndex, TextLine};
+use grimorio_core::scan::{Decision, Limits, Moment, Outcome, Print, ScanIndex, TextLine};
 use grimorio_core::storage::StoreError;
 use grimorio_frame::{Eye, RawFrame};
 use grimorio_reader::{Hint, News, Session, Shot, Step, Teller};
 
-use crate::heard::{self, Heard, Measure};
+use crate::heard::{self, Heard, Measure, Reread};
 
 /// De quanto em quanto se olha se o prazo de uma carta passou, sem quadro novo.
 const TICK: Duration = Duration::from_millis(100);
@@ -60,6 +61,13 @@ enum Job {
     /// O índice mudou: larga o que está aberto.
     Forget,
     Frame(RawFrame),
+    /// A pessoa recusou o que saiu desta leitura. A impressão, se uma entrou, não entra mais sozinha
+    /// até o aplicativo fechar.
+    Reread {
+        reading: u32,
+        refused: Option<(String, String)>,
+        done: Box<dyn FnOnce(Reread) + Send>,
+    },
     /// Uma consulta da tela ao índice, com a câmera aberta ou não.
     Look(Look),
 }
@@ -125,6 +133,21 @@ impl Camera {
         self.send(Job::Forget);
     }
 
+    /// Esquece esta leitura e lê a carta de novo. Nada mais se diz dela.
+    pub fn reread(
+        &self,
+        reading: u32,
+        refused: Option<(String, String)>,
+        done: impl FnOnce(Reread) + Send + 'static,
+    ) {
+        let done = Box::new(done);
+        self.send(Job::Reread {
+            reading,
+            refused,
+            done,
+        });
+    }
+
     /// Consulta o índice do leitor, entre um quadro e outro: outra cópia dele pesaria na memória.
     pub fn look(&self, look: impl FnOnce(Fallible<&dyn ScanIndex>) + Send + 'static) {
         self.send(Job::Look(Box::new(look)));
@@ -161,6 +184,91 @@ struct Visit {
     heard_from: Instant,
     /// A leitura em curso, e quando o primeiro quadro dela chegou.
     began: Option<(u64, Instant)>,
+    notes: Notes,
+    /// A última recusada, e o que se respondeu.
+    reread: Option<(u64, Reread)>,
+}
+
+/// O que se leu nas últimas leituras, em texto, para a pessoa copiar quando o leitor erra. Só na
+/// memória.
+#[derive(Default)]
+struct Notes(VecDeque<(u64, Vec<String>)>);
+
+impl Notes {
+    /// Quantas leituras se guardam, e quantas linhas de cada uma.
+    const KEPT: usize = 10;
+    const LINES: usize = 60;
+
+    fn add(&mut self, reading: u64, line: impl FnOnce() -> String) {
+        if self.0.back().is_none_or(|(last, _)| *last != reading) {
+            if self.0.len() >= Self::KEPT {
+                self.0.pop_front();
+            }
+            self.0.push_back((reading, Vec::new()));
+        }
+        if let Some((_, lines)) = self.0.back_mut()
+            && lines.len() < Self::LINES
+        {
+            lines.push(line());
+        }
+    }
+
+    fn of(&self, reading: u64) -> String {
+        let own = self.0.iter().find(|(own, _)| *own == reading);
+        own.map_or_else(String::new, |(_, lines)| lines.join("\n"))
+    }
+}
+
+/// O que se leu num quadro, numa linha.
+fn text_of(shot: &Shot) -> String {
+    let join = |lines: &[TextLine]| {
+        let all: Vec<&str> = lines.iter().map(|line| &*line.text).collect();
+        all.join(" / ")
+    };
+    let mut parts = vec![
+        format!("nome [{}]", join(&shot.name)),
+        format!("rodapé [{}]", join(&shot.foot)),
+    ];
+    if !shot.other_foot.is_empty() {
+        parts.push(format!("outro rodapé [{}]", join(&shot.other_foot)));
+    }
+    parts.extend(shot.hint.as_ref().map(|hint| format!("pedaço [{hint}]")));
+    parts.push(if shot.found {
+        format!("altura {:.0}", shot.height)
+    } else {
+        "sem contorno".to_owned()
+    });
+    if shot.has_two {
+        parts.push("duas cartas".to_owned());
+    }
+    parts.join(" ")
+}
+
+/// A resposta e o motivo.
+fn answer_of(decision: &Decision) -> String {
+    let prints = |all: &[Print]| {
+        let all = all.iter();
+        let all: Vec<String> = all
+            .map(|print| format!("{} {} {}", print.name, print.set, print.number))
+            .collect();
+        all.join(", ")
+    };
+    let answer = match &decision.outcome {
+        Outcome::Enter(print) => format!("entra {}", prints(std::slice::from_ref(&**print))),
+        Outcome::AskPrint { prints: all, .. } => format!("pergunta {}", prints(all)),
+        Outcome::AskFinish { prints: all } => format!("pergunta o acabamento {}", prints(&**all)),
+        Outcome::AskProxy(print) => {
+            format!(
+                "pergunta se é proxy {}",
+                prints(std::slice::from_ref(&**print))
+            )
+        }
+        // Do modo do nome, que a câmera não usa.
+        Outcome::EnterCard(_) | Outcome::AskCard { .. } => "só o nome".to_owned(),
+        Outcome::NoAnswer => "nada".to_owned(),
+    };
+    let last = if decision.is_final { ", final" } else { "" };
+    format!("{answer} ({:?}{last})", decision.why)
 }
 
 /// O tempo de leitura. Em pausa ele não anda: senão a carta que estava na câmera perderia o prazo.
@@ -194,6 +302,8 @@ fn attend<S: Sight>(
 ) {
     let mut tools = None;
     let mut visit: Option<Visit> = None;
+    // Fora da abertura: a pessoa pode fechar a câmera e pôr a mesma carta de novo.
+    let mut refused = Vec::new();
     loop {
         let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
         let job = if is_reading {
@@ -206,9 +316,12 @@ fn attend<S: Sight>(
         }
         // Nestes, um quadro pode ter entrado na fila no meio: dizer que o leitor está livre poria outro
         // atrás dele, e dali em diante se leria sempre um quadro velho.
-        let is_aside = matches!(job, Ok(Job::Look(_)) | Err(RecvTimeoutError::Timeout));
+        let is_aside = matches!(
+            job,
+            Ok(Job::Look(_) | Job::Reread { .. }) | Err(RecvTimeoutError::Timeout)
+        );
         // Pânico no meio de um quadro não pode calar a câmera.
-        let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, load));
+        let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, &mut refused, load));
         let done = catch_unwind(work).unwrap_or_else(|_| Err(FELL.to_owned()));
         if let Err(why) = done {
             // O índice ainda serve para a última palavra: as redes é que podem ter ficado pela metade.
@@ -228,12 +341,17 @@ fn step<S: Sight>(
     job: Option<Job>,
     visit: &mut Option<Visit>,
     tools: &mut Option<Tools<S>>,
+    refused: &mut Vec<(String, String)>,
     load: &impl Fn() -> Fallible<Tools<S>>,
 ) -> Fallible<()> {
     match job {
         Some(Job::Open { tell, is_measuring }) => {
             // Antes de abrir as redes: se isso falha, é a quem abriu que se conta.
-            *visit = Some(Visit::new(tell, is_measuring));
+            let mut own = Visit::new(tell, is_measuring);
+            for (set, number) in refused.iter().cloned() {
+                own.session.refuse(set, number);
+            }
+            *visit = Some(own);
             if tools.is_none() {
                 *tools = Some(load()?);
             }
@@ -263,6 +381,21 @@ fn step<S: Sight>(
             if let (Some(visit), Some((sight, index))) = (visit, tools) {
                 visit.frame(&frame, sight, &**index)?;
             }
+        }
+        Some(Job::Reread {
+            reading,
+            refused: print,
+            done,
+        }) => {
+            // Mesmo sem câmera aberta: ela pode voltar com a mesma carta.
+            if let Some((set, number)) = print.filter(|print| !refused.contains(print)) {
+                if let Some(visit) = visit {
+                    visit.session.refuse(set.clone(), number.clone());
+                }
+                refused.push((set, number));
+            }
+            let answer = visit.as_mut().map(|visit| visit.reread(reading.into()));
+            done(answer.unwrap_or_default());
         }
         Some(Job::Look(look)) => {
             if tools.is_none() {
@@ -306,7 +439,30 @@ impl Visit {
             clock: Clock::default(),
             heard_from: Instant::now(),
             began: None,
+            notes: Notes::default(),
+            reread: None,
         }
+    }
+
+    /// Larga esta leitura, se é a de agora. Se já há outra carta na câmera, a dela segue.
+    fn reread(&mut self, reading: u64) -> Reread {
+        // O segundo toque no mesmo botão ouve o mesmo, e não derruba a leitura nova.
+        if let Some((_, answer)) = self.reread.as_ref().filter(|(last, _)| *last == reading) {
+            return answer.clone();
+        }
+        let is_current = reading > 0 && self.session.reading() == reading;
+        let is_here = is_current && self.limits.is_some() && self.session.is_here();
+        if is_current {
+            self.session.forget();
+            self.teller.forget();
+            self.began = None;
+        }
+        let report = self.notes.of(reading);
+        let answer = Reread { is_here, report };
+        if is_current {
+            self.reread = Some((reading, answer.clone()));
+        }
+        answer
     }
 
     /// A última palavra sobre a carta que estava na câmera e, se há um porquê, por que parou. Nunca
@@ -349,9 +505,15 @@ impl Visit {
         };
         let start = Instant::now();
         let shot = Shot { at_ms, ..shot };
+        let text = text_of(&shot);
         let step = self.session.push(shot, index, limits, &today());
         let step: Step = step.map_err(|_| INDEX_FAILED)?;
         let reading = step.reading;
+        self.notes.add(reading, || {
+            let answer = step.decision.as_ref().map(answer_of);
+            let answer = answer.map_or_else(String::new, |answer| format!(" -> {answer}"));
+            format!("{at_ms} ms, {:?}: {text}{answer}", step.change)
+        });
         let news = self.teller.step(step, index).map_err(|_| INDEX_FAILED)?;
         measure.decide = ms(start);
         self.tell(news, Some(arrived));
@@ -359,6 +521,8 @@ impl Visit {
         if let Some(reading) = self.session.wants_maker() {
             let start = Instant::now();
             if let Some(line) = sight.maker(&kept)? {
+                let text = || format!("linha da direita [{}]", line.text);
+                self.notes.add(reading, text);
                 let proxy = self.session.push_maker(reading, &line);
                 let news = self.teller.proxy(proxy);
                 self.tell(news, None);
@@ -385,6 +549,8 @@ impl Visit {
         };
         let late = self.session.answer_late(now, index, limits);
         if let Some(decision) = late.map_err(|_| INDEX_FAILED)? {
+            let text = || format!("{} ms, prazo -> {}", now.ms, answer_of(&decision));
+            self.notes.add(self.session.reading(), text);
             let news = self.teller.decided(decision);
             self.tell(news, None);
         }
@@ -675,6 +841,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_reading_is_forgotten_and_its_text_comes_back() {
+        let (camera, _) = ready();
+        let log = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou"]));
+        let reread = |reading| {
+            let (send, answer) = channel();
+            camera.reread(reading, None, move |own| {
+                let _ = send.send(own);
+            });
+            answer.recv_timeout(Duration::from_secs(5)).ok()
+        };
+        // Uma que não existe não mexe na de agora.
+        assert_eq!(reread(7), Some(Reread::default()));
+        let own = reread(1).unwrap_or_default();
+        assert!(own.is_here);
+        assert!(own.report.contains("nome [Xyzzy Qwfp]"), "{}", own.report);
+        assert_eq!(reread(1).as_ref(), Some(&own), "o segundo toque");
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou", "2 começou"]));
+        assert_eq!(reread(1).as_ref(), Some(&own));
+        show(&camera, 1);
+        assert!(wait(|| camera.is_free()));
+        assert_eq!(said(&log), ["1 começou", "2 começou"]);
+        // Em pausa, a pessoa precisa pôr a carta de novo.
+        camera.pause();
+        assert!(reread(2).is_some_and(|own| !own.is_here && !own.report.is_empty()));
+    }
+
+    #[test]
     fn a_paused_camera_takes_nothing_and_its_clock_stops() {
         let (camera, _) = ready();
         let log = open(&camera, false);
@@ -896,7 +1093,8 @@ mod tests {
         let log = open(&camera, false);
         camera.read(limits(60_000));
         assert!(wait(|| said(&log) == [format!("parou: {SILENT}")]));
-        assert!(!camera.is_free());
+        // A frase sai um instante antes.
+        assert!(wait(|| !camera.is_free()));
     }
 
     #[test]

@@ -122,6 +122,13 @@ await prove(out, {
     if (!/^Leva · 1/.test(count)) throw new Error(`a leva diz "${count}"`);
     await shot('ensaio');
   },
+  'ler de novo responde, e a câmera segue lendo': async () => {
+    // A leitura dita pelo roteiro não é do leitor: ele não a guarda, e diz para pôr a carta de novo.
+    const answer = await run(`__TAURI_INTERNALS__.invoke('camera_reread', { reading: 900001, refused: ['chk', '239'] })`);
+    if (answer.is_here !== false || answer.report !== '') throw new Error(`respondeu ${JSON.stringify(answer)}`);
+    if (!holds()) throw new Error('a câmera fechou');
+    if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
+  },
   'sair da câmera não recarrega a página nem deixa erro': async () => {
     await run('window.isSame = true');
     back();

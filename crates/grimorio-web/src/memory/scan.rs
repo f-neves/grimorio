@@ -64,7 +64,8 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
+    StatusReply,
 };
 use leptos::{
     ev::Custom,
@@ -353,6 +354,21 @@ impl CardReader for MemoryReader {
     fn start(&self, limits: Limits) {
         note("start");
         write("leitor-limites", &to_string(&limits).unwrap_or_default());
+    }
+
+    /// `leitor-saiu` diz que a carta já não está na câmera.
+    fn reread(&self, reading: u32) -> Reply<Reread> {
+        note(&format!("reread:{reading}"));
+        Box::pin(async move {
+            pause("leitor-espera").await;
+            if let Some(error) = planned_failure("reread") {
+                return Err(error);
+            }
+            Ok(Reread {
+                is_here: read("leitor-saiu").is_none(),
+                report: format!("leitura {reading}"),
+            })
+        })
     }
 
     fn pause(&self) {

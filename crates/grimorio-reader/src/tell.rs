@@ -117,6 +117,14 @@ impl Teller {
         })
     }
 
+    /// Larga a leitura em curso sem dizer nada: nada mais vem dela.
+    pub fn forget(&mut self) {
+        *self = Self {
+            newest: self.newest,
+            ..Self::default()
+        };
+    }
+
     /// Acaba a leitura em curso: a carta saiu, ou a câmera vai fechar.
     pub fn leave(&mut self, index: &dyn ScanIndex) -> Result<Vec<News>, StoreError> {
         let reading = std::mem::take(&mut self.reading);
