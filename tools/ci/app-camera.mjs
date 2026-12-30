@@ -114,8 +114,10 @@ await prove(out, {
     if (prints.length < 5) throw new Error(`o índice só tem ${prints.length} edições da carta`);
     await say({ Decision: { reading: 900001, decision: decision({ Enter: prints[0] }) } });
     await until('a carta não entrou', () => run(`document.querySelector('.scan-page').innerText.includes('✓ Entrou.')`), 20_000);
-    // A marca de proxy ainda não tem lugar na tela.
-    await say({ Proxy: { reading: 900001, is_certain: true } });
+    // A marca chega depois de a carta entrar, e aparece nela.
+    const mark = { set: prints[0].set, number: prints[0].number, sign: 'Certain', clue: 'Printed' };
+    await say({ Proxy: { reading: 900001, mark } });
+    await until('a carta não ficou marcada como proxy', () => run(`document.querySelector('.scan-page').innerText.includes('escrito na carta')`), 20_000);
     await say({ Decision: { reading: 900002, decision: decision({ AskPrint: { prints: prints.slice(0, 3), has_more: true } }) } });
     await until('a pergunta não apareceu', async () => (await title()).includes('qual destas?'), 20_000);
     const count = await run(`document.querySelector('.scan-count').textContent`);
