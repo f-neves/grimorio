@@ -2509,7 +2509,7 @@ body:has(dialog[open]) .shell-notices {
   --widest: 133.33vw;
   --least: calc(min(200px, 34vh) * 0.82 + var(--line) + var(--space-sm));
   /* A última carta, os botões dela, a faixa da leva e o pé. */
-  --panel: calc(8.2rem + 160px);
+  --panel: calc(9.1rem + 154px);
   /* Uma linha de texto, com a folga. */
   --line: calc(var(--text-sm) * 1.3 + var(--space-xs) * 2);
   flex: 1;
@@ -2701,7 +2701,7 @@ body:has(dialog[open]) .shell-notices {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--space-md);
+  padding: 6px var(--space-md) var(--space-md);
 }
 
 /* A pergunta sobe por cima da parte de baixo da imagem, que não muda. */
@@ -2716,6 +2716,18 @@ body:has(dialog[open]) .shell-notices {
   font-size: min(var(--text-xl), 11vw);
   line-height: 1.3;
   overflow-wrap: anywhere;
+}
+
+/* O lugar da linha existe sem ela. */
+.scan-whose {
+  min-height: 1.2em;
+  color: var(--color-gold-bright);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+}
+
+.scan-whose.here {
+  color: var(--color-text-dim);
 }
 
 .scan-title.maybe {
@@ -3113,6 +3125,16 @@ body:has(dialog[open]) .shell-notices {
 
   .scan-card h2 {
     font-size: var(--text-lg);
+  }
+
+  /* Não há altura para a linha: à vista fica o nome apagado, e o leitor de tela a diz. */
+  .scan-card .scan-whose {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .scan-acts {

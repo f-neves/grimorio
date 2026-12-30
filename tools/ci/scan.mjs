@@ -1373,13 +1373,71 @@ const CASES = {
     same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos, true);
   },
 
+  async 'a pergunta diz de que carta é, e o nome da que saiu fica apagado'(open) {
+    const whose = (t, what) => t.says(what, '.scan-whose');
+    const faint = (t) => t.run(`!!document.querySelector('.scan-title.maybe')`);
+    for (const [name, height, letter] of [['360x780', 780, 1], ['360x640', 640, 1], ['letra-2', 780, 2], ['360x640-letra-2', 640, 2]]) {
+      const t = await open({ width: 360, height, letter });
+      await t.start();
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      same(`${name}, sem carta`, await t.run(`texto('.scan-whose')`), '');
+      await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+      await t.says('✓ Entrou.');
+      await whose(t, 'Esta carta');
+      same(`${name}, na câmera`, await faint(t), false);
+      const places = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-view, .scan-title, .scan-told, .scan-acts button, .scan-foot button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      const before = await places();
+      await t.read({ saiu: 1 });
+      await whose(t, 'Última carta');
+      same(`${name}, saiu`, await faint(t), true);
+      same(`${name}, nada andou`, await places(), before);
+      await shoot(t, `saiu-${name}`);
+      // Os botões ainda são dela.
+      await t.tap('+1 cópia');
+      await t.says('2 cópias');
+      // A pergunta da que está na câmera, e a mesma com outra por cima.
+      await t.read({ leu: 2, decisao: doubt('Guardião da Ponte', '10', '11', '12') });
+      await t.title('Guardião da Ponte: qual destas?');
+      await whose(t, 'Esta carta');
+      await shoot(t, `pergunta-desta-${name}`);
+      const buttons = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-question button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      const still = await buttons();
+      await t.read({ saiu: 2 });
+      await whose(t, 'Última carta');
+      await t.read({ leu: 3, nome: 'Coruja do Lago' });
+      await whose(t, 'Carta anterior');
+      await t.title('Guardião da Ponte: qual destas?');
+      await t.hint('Lendo: Coruja do Lago');
+      same(`${name}, os botões da pergunta`, await buttons(), still);
+      await shoot(t, `pergunta-anterior-${name}`);
+    }
+  },
+
+  async 'sem o nome lido, "É outra carta" vem antes das opções'(open) {
+    for (const [name, height, letter] of [['360x780', 780, 1], ['360x640', 640, 1], ['letra-2', 780, 2], ['360x640-letra-2', 640, 2]]) {
+      const t = await open({ width: 360, height, letter });
+      await t.start();
+      await t.read({ leu: 1, decisao: { ...doubt('Guardião da Ponte', '10', '11'), why: 'NameNotRead' } });
+      await t.title('Não li o nome. É uma destas?');
+      same(`${name}, cada opção diz a carta`, await t.run(`document.querySelector('.scan-option').textContent.includes('Guardião da Ponte')`), true);
+      const wrong = await t.run(`(() => { const [one, box] = [botao('É outra carta'), document.querySelector('.scan-body')].map((one) => one.getBoundingClientRect());
+        return one.top >= box.top && one.bottom <= box.bottom ? '' : 'o botão vai de ' + one.top + ' a ' + one.bottom + ', e o painel, de ' + box.top + ' a ' + box.bottom; })()`);
+      same(`${name}, à vista`, wrong, '');
+      await shoot(t, `sem-nome-${name}`);
+      if (letter === 1) {
+        await t.tap('É outra carta');
+        await t.title('Que carta é?');
+      }
+    }
+  },
+
   async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {
     const t = await open();
     await t.start();
     await t.read({ leu: 1, nome: 'Raposa do Vale' });
     const prints = [print('Raposa do Vale', '146'), print('Coruja do Lago', '12')];
     await t.read({ leu: 1, decisao: decision({ AskPrint: { prints, has_more: false } }) });
-    await t.title('Qual destas?');
+    await t.title('Não sei que carta é. É uma destas?');
     same('os nomes', JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-option')].map((one) => one.textContent.includes('Raposa do Vale') ? 'Raposa' : one.textContent.includes('Coruja do Lago') ? 'Coruja' : ''))`)), ['Raposa', 'Coruja']);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[1]`);

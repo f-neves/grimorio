@@ -12,7 +12,7 @@ use grimorio_core::{
     },
     collection::CollectionCard,
     csv::CardFinish,
-    scan::{Decision, Outcome, Print, ProxyClue, ProxyMark, ProxySign},
+    scan::{Decision, Outcome, Print, ProxyClue, ProxyMark, ProxySign, Why},
     storage::StoreError,
 };
 
@@ -219,6 +219,11 @@ impl Entry {
     }
 
     /// O que o leitor viu nela de proxy. Nada, se a marca é da pessoa ou da leva.
+    /// Leu-se só o rodapé: a carta que ele diz pode ser outra.
+    pub(super) fn is_name_unread(&self) -> bool {
+        self.read.told.why == format!("{:?}", Why::NameNotRead)
+    }
+
     pub(super) fn proxy_note(&self) -> Option<String> {
         if self.entered().is_some() && !self.has_copy() {
             return None;
@@ -899,6 +904,13 @@ impl Batch {
     pub(super) fn is_current(&self, reading: u32) -> bool {
         let no = self.base + reading;
         self.current().is_some_and(|entry| entry.no == no)
+    }
+
+    /// A da câmera se responde junto com esta?
+    pub(super) fn is_about_current(&self, no: u32) -> bool {
+        let group = self.group(no);
+        self.current()
+            .is_some_and(|entry| group.contains(&entry.no))
     }
 
     /// A pergunta que está na tela.

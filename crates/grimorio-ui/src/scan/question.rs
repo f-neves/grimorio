@@ -9,11 +9,13 @@ use leptos::prelude::*;
 
 use super::{
     Entered, Out, Question,
-    batch::{Block, Copies, ENGLISH, Seen, copy_counts, every_finish, is_of, other_finishes},
+    batch::{
+        Block, Copies, ENGLISH, Entry, Seen, copy_counts, every_finish, is_of, other_finishes,
+    },
     catalog::clock_note,
     hunt::hunt,
     steady::{Act, aim, moved, steady, steady_button},
-    view::{Desk, code, detail, failed, finish_name, lang_name, year},
+    view::{Desk, code, detail, failed, finish_name, lang_name, whose, year},
 };
 use crate::images::{SMALL, card_image};
 
@@ -158,10 +160,18 @@ fn place(desk: Desk, no: u32) -> impl IntoView {
     }
 }
 
-fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) -> AnyView {
+fn frame(
+    desk: Desk,
+    no: u32,
+    title: String,
+    text: AnyView,
+    options: AnyView,
+    buttons: Vec<AnyView>,
+) -> AnyView {
     view! {
         <div class="scan-question">
-            <h2 class="scan-title" tabindex="-1">
+            {whose(desk, Some(no))}
+            <h2 class="scan-title" tabindex="-1" aria-describedby="scan-whose">
                 {title}
             </h2>
             {text}
@@ -191,7 +201,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
 }
 
 fn named(name: Option<String>) -> String {
-    name.unwrap_or_else(|| "Esta carta".to_owned())
+    name.unwrap_or_else(|| "Carta sem nome lido".to_owned())
 }
 
 /// A linha da coleção de onde tirar foi mexida por fora da leva.
@@ -236,6 +246,8 @@ fn blocked(desk: Desk, no: u32, name: Option<String>, block: &Block, copies: u32
         format!("{name}: mexida na coleção")
     };
     frame(
+        desk,
+        no,
         title,
         view! { <p>{text}</p> }.into_any(),
         ().into_any(),
@@ -247,7 +259,7 @@ fn changed(desk: Desk, no: u32, name: Option<String>) -> AnyView {
     let text = view! { <p>"O que se sabe dela mudou enquanto você escolhia. Volte e veja como ela está agora."</p> };
     let title = format!("{} mudou", named(name));
     let buttons = vec![button(desk, no, Act::Back, None)];
-    frame(title, text.into_any(), ().into_any(), buttons)
+    frame(desk, no, title, text.into_any(), ().into_any(), buttons)
 }
 
 fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
@@ -313,7 +325,7 @@ fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -341,7 +353,7 @@ fn first(desk: Desk, no: u32, name: &str, asked: &Copies) -> AnyView {
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -370,7 +382,7 @@ fn finish_of(desk: Desk, no: u32, name: Option<String>, picked: &Entered) -> Any
     buttons.push(button(desk, no, Act::Widen, None));
     buttons.push(button(desk, no, Act::Back, None));
     let text = view! { <p>"Esta edição tem mais de um acabamento. Qual é o seu?"</p> };
-    frame(title, text.into_any(), ().into_any(), buttons)
+    frame(desk, no, title, text.into_any(), ().into_any(), buttons)
 }
 
 fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyView {
@@ -396,7 +408,7 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -425,7 +437,7 @@ fn is_proxy(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyV
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -464,14 +476,32 @@ fn edition(
     repeated: Option<Seen>,
 ) -> AnyView {
     let choices = desk.choices(no, asked);
+    // As opções vêm só do rodapé, que pode ser mal lido.
+    let is_unread = desk
+        .batch
+        .read_untracked()
+        .get(no)
+        .is_some_and(Entry::is_name_unread);
+    let is_known = name.is_some() && !is_unread;
     let title = match (name, choices.is_empty()) {
+        (_, true) if is_unread => "Não li o nome".to_owned(),
+        (_, false) if is_unread && choices.len() == 1 => "Não li o nome. É esta?".to_owned(),
+        (_, false) if is_unread => "Não li o nome. É uma destas?".to_owned(),
         (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
         (Some(name), false) => format!("{name}: qual destas?"),
         (Some(name), true) => format!("{name}: de que edição?"),
-        (None, _) => "Qual destas?".to_owned(),
+        (None, false) => "Não sei que carta é. É uma destas?".to_owned(),
+        (None, true) => "Não sei que carta é".to_owned(),
     };
     let mut buttons = Vec::new();
-    // Sem o nome certo, não há de que carta procurar as edições.
+    let hunt = button(desk, no, Act::Hunt, Some("É outra carta".to_owned()));
+    // Sem o nome certo, pode não ser nenhuma das opções: a saída vem antes delas.
+    let (hunt, way_out) = if is_known {
+        (Some(hunt), None)
+    } else {
+        (None, Some(view! { <div class="scan-acts">{hunt}</div> }))
+    };
+    // Sem nome nenhum, não há de que carta procurar as edições.
     if name.is_some() {
         buttons.push(button(
             desk,
@@ -480,8 +510,7 @@ fn edition(
             choices.is_empty().then(|| "Ver as edições".to_owned()),
         ));
     }
-    let hunt = name.map(|_| "É outra carta".to_owned());
-    buttons.push(button(desk, no, Act::Hunt, hunt));
+    buttons.extend(hunt);
     if asked.asked == AskWhat::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
@@ -490,10 +519,11 @@ fn edition(
         buttons.push(button(desk, no, Act::Copies(seen, 0), label));
     }
     buttons.extend(postpone(desk, no));
-    let text = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let text = view! { {note} {way_out} };
     // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
     let options = view! {
-        {options(desk, no, choices, name.is_none(), true)}
+        {options(desk, no, choices, !is_known, true)}
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
         {move || clock_note(desk).map(|note| view! { <p class="scan-place">{note}</p> })}
@@ -501,7 +531,14 @@ fn edition(
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), options.into_any(), buttons),
+        frame(
+            desk,
+            no,
+            title,
+            text.into_any(),
+            options.into_any(),
+            buttons,
+        ),
     )
 }
 
@@ -583,7 +620,7 @@ fn every_print(
         <div class="scan-acts">{buttons}</div>
         <p role="status">{text}</p>
     };
-    frame(title, text.into_any(), options, Vec::new())
+    frame(desk, no, title, text.into_any(), options, Vec::new())
 }
 
 /// O aviso, se alguma opção não se conhece no idioma que se leu.

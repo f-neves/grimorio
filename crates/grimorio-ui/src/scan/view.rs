@@ -1118,10 +1118,37 @@ fn unreadable(desk: Desk) -> AnyView {
 }
 
 /// A carta da câmera, com os botões dela.
+/// De que carta se fala: a que está na câmera, a última que passou por ela ou uma de antes. `no` vazio
+/// é a da câmera ou a última.
+pub(super) fn whose(desk: Desk, no: Option<u32>) -> impl IntoView {
+    let is_old = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        no.is_some_and(|no| !batch.is_about_current(no))
+    });
+    let is_here = Memo::new(move |_| desk.has_card.get() && !is_old.get());
+    let text = move || {
+        if is_old.get() {
+            "Carta anterior"
+        } else if is_here.get() {
+            "Esta carta"
+        } else if desk.batch.read().current().is_some() {
+            "Última carta"
+        } else {
+            ""
+        }
+    };
+    view! {
+        <div class="scan-whose" class:here=is_here id="scan-whose">
+            {text}
+        </div>
+    }
+}
+
 fn current_card(desk: Desk) -> AnyView {
     let Desk {
         access,
         batch,
+        has_card,
         is_running,
         ..
     } = desk;
@@ -1147,7 +1174,7 @@ fn current_card(desk: Desk) -> AnyView {
             return format!("A leva não terminou. {}", access.explain(error));
         }
         match batch.current() {
-            Some(entry) => told(entry, is_running.get(), access),
+            Some(entry) => told(entry, has_card.get(), access),
             None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
         }
     };
@@ -1159,11 +1186,14 @@ fn current_card(desk: Desk) -> AnyView {
                 entry.entered().is_some() && entry.is_settled() && entry.copies > 0
             })
     };
-    // O nome vem antes da resposta, e pode mudar.
-    let is_unsure = move || {
+    // O nome vem antes da resposta, e pode mudar. E o da que saiu não é o da carta na câmera.
+    let is_faint = move || {
+        let is_here = has_card.get();
         let batch = batch.read();
-        let current = batch.current();
-        current.is_some_and(|entry| entry.name.is_some() && entry.state.is_none())
+        let is_unsure = |entry: &Entry| entry.name.is_some() && entry.state.is_none();
+        batch
+            .current()
+            .is_some_and(|entry| !is_here || is_unsure(entry))
     };
     let offer = move |which: usize| {
         Memo::new(move |_| {
@@ -1176,11 +1206,17 @@ fn current_card(desk: Desk) -> AnyView {
             Some(aim_at(entry, act))
         })
     };
-    let whose = Signal::derive(move || batch.read().current().map(name_of));
-    let button = |which| steady_button("button outline", offer(which), whose, desk.run());
+    let owner = Signal::derive(move || batch.read().current().map(name_of));
+    let button = |which| steady_button("button outline", offer(which), owner, desk.run());
     view! {
         <div class="scan-card">
-            <h2 class="scan-title" class:maybe=is_unsure tabindex="-1">
+            {whose(desk, None)}
+            <h2
+                class="scan-title"
+                class:maybe=is_faint
+                tabindex="-1"
+                aria-describedby="scan-whose"
+            >
                 {title}
             </h2>
             <p class="scan-told" class:entered=has_entered>
