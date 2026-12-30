@@ -5,6 +5,7 @@ use grimorio_core::{
     batch::{BatchAsk, BatchDefaults, BatchId, Kept},
     collection::{CollectionCard, CollectionEdit, LocationId, Place},
     csv::{CardCondition, CardFinish},
+    decks::Printing,
     scan::{Decision, Outcome, Print, PrintLang, ProxyClue, ProxyMark, ProxySign, ReadLang, Why},
     storage::StoreError,
 };
@@ -484,6 +485,7 @@ fn cards(batch: &Batch) -> Vec<(Option<BatchAsk>, Vec<u32>)> {
             seen: None,
             is_auto: false,
             take_anyway: None,
+            as_it_was: false,
         };
         let ask = entry.wanted().map(|card| bank::ask(&card, sending));
         (ask, entry.doubt.clone())
@@ -1192,6 +1194,228 @@ fn a_late_sign_does_not_touch_a_line_that_changed() {
         let suggested = "Pode ser proxy: escrito na carta.";
         assert_eq!(world.note(3).as_deref(), Some(suggested));
         world.open();
+    }
+}
+
+/// A pessoa muda na coleção a linha que há.
+#[derive(Clone, Copy, Debug)]
+enum There {
+    Proxy,
+    Condition,
+    Place,
+    Edition,
+}
+
+const THERE: [There; 4] = [There::Proxy, There::Condition, There::Place, There::Edition];
+
+/// O que a pessoa vê de uma carta.
+type Seen = (String, CardCondition, bool, Option<LocationId>);
+
+fn printing(print: &Print) -> Printing {
+    let id = print.langs[0].id.clone().expect("o id");
+    Printing {
+        id,
+        oracle_id: print.oracle_id.clone(),
+        set_code: print.set.clone(),
+        collector_number: print.number.clone(),
+        lang: "en".to_owned(),
+        name: print.name.clone(),
+        printed_name: None,
+        type_line: String::new(),
+        oracle_text: String::new(),
+        mana_cost: String::new(),
+        mana_value: 0.0,
+        colors: Vec::new(),
+        color_identity: Vec::new(),
+        layout: "normal".to_owned(),
+        has_back: false,
+    }
+}
+
+impl World {
+    fn change_there(&mut self, what: There, place: &LocationId) {
+        let line = self.lines().remove(0);
+        let ids = [line.id.clone()];
+        let mut edit = CollectionEdit {
+            card: line.id.clone(),
+            printing: None,
+            name: None,
+            finish: None,
+            condition: None,
+        };
+        let written = match what {
+            There::Proxy => self.store.set_collection_proxy(&ids, !line.proxy),
+            There::Place => {
+                let to = line.location.is_none().then_some(place);
+                self.store.move_collection(&ids, to)
+            }
+            There::Condition => {
+                let is_new = line.condition == CardCondition::NearMint;
+                edit.condition = Some(if is_new {
+                    CardCondition::SlightlyPlayed
+                } else {
+                    CardCondition::NearMint
+                });
+                self.store.edit_collection(&[edit])
+            }
+            There::Edition => {
+                let is_first = line.printing_id == self.prints[0].langs[0].id;
+                edit.printing = Some(printing(&self.prints[usize::from(is_first)]));
+                self.store.edit_collection(&[edit])
+            }
+        };
+        written.expect("a mudança");
+    }
+
+    fn line_seen(&self) -> Option<Seen> {
+        let lines = self.lines();
+        assert!(lines.len() < 2 && lines.iter().all(|line| line.quantity == 1));
+        let line = lines.into_iter().next()?;
+        let mut prints = self.prints.iter();
+        let print = prints.find(|print| print.langs[0].id == line.printing_id);
+        let number = print.expect("a impressão").number.clone();
+        Some((number, line.condition, line.proxy, line.location))
+    }
+
+    fn card_seen(&self) -> Seen {
+        let entered = self.batch.get(1).and_then(Entry::entered);
+        let entered = entered.expect("a carta").clone();
+        let number = entered.print.number;
+        (number, entered.condition, entered.proxy, entered.location)
+    }
+}
+
+#[test]
+fn a_card_comes_back_as_the_line_was() {
+    for what in THERE {
+        for is_reopened in [false, true] {
+            let mut world = World::new(1);
+            let place = world.store.create_location("Caixa").expect("o local").id;
+            world.enter(1, 0);
+            world.change_there(what, &place);
+            let line = world.lines().remove(0);
+            let trade = world.store.set_for_trade(&[line.id], true);
+            trade.expect("a troca");
+            let before = world.line_seen();
+            world.batch.undo(1);
+            world.send();
+            assert_eq!(world.lines(), [], "{what:?}");
+            // Já desfeita, ela se mostra como vai voltar.
+            assert_eq!(Some(world.card_seen()), before, "{what:?}");
+            if is_reopened {
+                world.open();
+                assert_eq!(Some(world.card_seen()), before, "{what:?}, ao reabrir");
+            }
+            world.batch.redo(1);
+            world.send();
+            assert_eq!(world.line_seen(), before, "{what:?}");
+            assert!(world.lines()[0].for_trade);
+            assert_eq!(Some(world.card_seen()), before, "{what:?}, de volta");
+        }
+    }
+}
+
+#[test]
+fn what_is_chosen_while_it_comes_back_wins() {
+    let mut world = World::new(1);
+    let place = world.store.create_location("Caixa").expect("o local").id;
+    world.enter(1, 0);
+    world.change_there(There::Proxy, &place);
+    world.change_there(There::Condition, &place);
+    // O pedido de desfazer sai, e antes da resposta a pessoa a põe de volta e tira a marca.
+    world.batch.undo(1);
+    let ask = world.batch.next_write(1).expect("o pedido");
+    let id = world.batch.id().clone();
+    let kept = world.store.keep_batch_card(&id, &ask);
+    world.batch.redo(1);
+    assert!(world.batch.wrote(1, kept, &world.prints));
+    assert!(world.batch.get(1).is_some_and(Entry::is_proxy));
+    world.mark(1, false);
+    let worn = CardCondition::SlightlyPlayed;
+    let number = world.prints[0].number.clone();
+    let expected = (number, worn, false, None);
+    assert_eq!(world.line_seen().as_ref(), Some(&expected));
+    assert_eq!(world.card_seen(), expected);
+}
+
+/// A marca que a pessoa tirou na coleção é dela: o leitor não a põe de volta.
+#[test]
+fn a_mark_taken_in_the_collection_stays_taken() {
+    let mut world = World::new(1);
+    let raposa = world.prints[0].clone();
+    let sure = Decision {
+        proxies: vec![footer(&raposa, ProxySign::Certain)],
+        ..enter(raposa.clone())
+    };
+    world.batch.decide(1, sure);
+    world.send();
+    world.mark_line(false);
+    world.batch.undo(1);
+    world.send();
+    world.batch.redo(1);
+    world.send();
+    world.batch.marked(1, printed(&raposa));
+    world.send();
+    assert_eq!(world.told(), [line("Raposa 146", 1, false)]);
+    assert_eq!(world.note(1), None);
+    let entry = world.batch.get(1).expect("a carta");
+    let question = super::question(super::AskWhat::Finish, vec![raposa]);
+    assert!(entry.choices(&question).iter().all(|one| !one.proxy));
+}
+
+/// Toques na leva e na coleção, em qualquer ordem, com respostas perdidas e a leva reaberta: a linha
+/// é sempre a última coisa que a pessoa disse dela.
+#[test]
+fn the_last_word_on_a_card_wins_wherever_it_was_said() {
+    for seed in 0..200 {
+        let mut world = World::new(seed);
+        let place = world.store.create_location("Caixa").expect("o local").id;
+        world.enter(1, 0);
+        let mut last = world.line_seen().expect("a linha");
+        let mut is_in = true;
+        for step in 0..40 {
+            let at = format!("semente {seed}, passo {step}");
+            match world.dice.below(8) {
+                0..2 if is_in => {
+                    let what = THERE[world.dice.below(4)];
+                    world.change_there(what, &place);
+                    last = world.line_seen().expect("a linha");
+                }
+                2 if is_in => {
+                    let entry = world.batch.get(1).expect("a carta");
+                    let next = !entry.is_proxy();
+                    world.mark(1, next);
+                    last.2 = next;
+                }
+                3 if is_in => {
+                    let entry = world.batch.get(1).expect("a carta");
+                    let is_first = entry
+                        .entered()
+                        .is_some_and(|one| one.print == world.prints[0]);
+                    let print = world.prints[usize::from(is_first)].clone();
+                    last.0.clone_from(&print.number);
+                    let question = super::question(super::AskWhat::Edition, vec![print]);
+                    let picked = entry.choices(&question).remove(0);
+                    world.batch.pick(1, picked, false);
+                    world.send();
+                }
+                4 => world.open(),
+                5 | 6 if is_in => {
+                    world.batch.undo(1);
+                    world.send();
+                    is_in = false;
+                    assert_eq!(world.card_seen(), last, "{at}, desfeita");
+                }
+                _ => {
+                    // A que está na coleção não muda com isto.
+                    world.batch.redo(1);
+                    world.send();
+                    is_in = true;
+                }
+            }
+            let expected = is_in.then_some(&last);
+            assert_eq!(world.line_seen().as_ref(), expected, "{at}");
+        }
     }
 }
 

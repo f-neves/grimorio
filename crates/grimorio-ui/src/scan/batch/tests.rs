@@ -98,6 +98,8 @@ fn banked(ask: &BatchAsk, rev: u32) -> BatchCard {
         entry: ask.entry.clone(),
         copies: ask.copies,
         auto: None,
+        was: None,
+        told: None,
         checked_at: None,
     }
 }
@@ -149,6 +151,7 @@ fn sending(no: u32) -> bank::Sending {
         seen: None,
         is_auto: false,
         take_anyway: None,
+        as_it_was: false,
     }
 }
 
