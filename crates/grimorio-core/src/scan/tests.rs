@@ -3000,3 +3000,193 @@ mod four_digits_alone {
         }
     }
 }
+
+/// O idioma da carta que não o traz no rodapé.
+mod spoken {
+    use super::*;
+
+    const HARBOR: u32 = 2;
+    const TERROR: u32 = 40;
+    const LONE: u32 = 41;
+    const JUSTICE: u32 = 42;
+
+    /// Cartas de 1997, com número e total, em inglês e em português.
+    fn old() -> Fake {
+        let names = [
+            ("Quiet Harbor", HARBOR, "en"),
+            ("Porto Calmo", HARBOR, "pt"),
+            // O mesmo nome nos dois idiomas: o índice só guarda o inglês.
+            ("Terror", TERROR, "en"),
+            ("Lonely Road", LONE, "en"),
+            ("Justice", JUSTICE, "en"),
+            ("Justica", JUSTICE, "pt"),
+            ("The Kind Judge", JUSTICE, "en"),
+        ];
+        let print = |card, number| Print {
+            printed_total: Some(215),
+            modern_footer: ModernFooter::Never,
+            ..print(card, "old", number, 1997)
+        };
+        Fake {
+            names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
+            prints: vec![
+                in_portuguese(print(HARBOR, "195")),
+                in_portuguese(print(TERROR, "80")),
+                print(LONE, "31"),
+                in_portuguese(print(JUSTICE, "12")),
+                Print {
+                    titles: vec!["The Kind Judge".to_owned()],
+                    ..in_portuguese(print(JUSTICE, "99"))
+                },
+            ],
+            updated_at: "2026-01-01",
+        }
+    }
+
+    fn read(frames: &[(&str, &str)], mode: ScanMode) -> Decision {
+        let index = old();
+        let limits = Limits { mode, ..limits() };
+        let reading = reading_of(&index, frames);
+        reading.decide(at(1_500), &index, &limits, &[]).unwrap()
+    }
+
+    /// Entrou, e o idioma ou os que a tela pergunta.
+    fn entered(frames: &[(&str, &str)]) -> (Option<String>, Vec<String>) {
+        let decision = read(frames, ScanMode::Printing);
+        assert!(has_entered(&decision), "{frames:?}: {decision:?}");
+        let lang = decision.lang.map(|lang| {
+            assert!(lang.is_known, "{frames:?}");
+            lang.lang
+        });
+        (lang, decision.maybe_langs)
+    }
+
+    fn sure(lang: &str) -> (Option<String>, Vec<String>) {
+        (Some(lang.to_owned()), Vec::new())
+    }
+
+    fn unsure() -> (Option<String>, Vec<String>) {
+        (None, vec!["en".to_owned(), "pt".to_owned()])
+    }
+
+    #[test]
+    fn the_name_says_the_language_the_old_footer_lacks() {
+        assert_eq!(entered(&[("Porto Calmo", "195/215 C")]), sure("pt"));
+        assert_eq!(entered(&[("Quiet Harbor", "195/215 C")]), sure("en"));
+        // Só saiu num dos dois.
+        assert_eq!(entered(&[("Lonely Road", "31/215 C")]), sure("en"));
+    }
+
+    #[test]
+    fn a_name_of_both_languages_says_nothing() {
+        assert_eq!(entered(&[("Terror", "80/215 C")]), unsure());
+        for (name, langs) in [("Terror", unsure()), ("Porto Calmo", sure("pt"))] {
+            let decision = read(&[(name, "")], ScanMode::Name);
+            assert!(matches!(decision.outcome, Outcome::EnterCard(_)));
+            let lang = decision.lang.map(|lang| lang.lang);
+            assert_eq!((lang, decision.maybe_langs), langs, "{name}");
+        }
+    }
+
+    #[test]
+    fn frames_that_disagree_say_nothing() {
+        let own = ("Porto Calmo", "195/215 C");
+        let other = ("Quiet Harbor", "195/215 C");
+        assert_eq!(entered(&[own, own, other]), unsure());
+        // O parecido desmente o inteiro, se é do outro idioma.
+        let own = ("Justice", "12/215 C");
+        assert_eq!(entered(&[own]), sure("en"));
+        assert_eq!(entered(&[own, own, ("Justicaa", "12/215 C")]), unsure());
+    }
+
+    /// O nome alternativo é o mesmo na portuguesa.
+    #[test]
+    fn a_title_says_nothing() {
+        assert_eq!(entered(&[("The Kind Judge", "99/215 C")]), unsure());
+    }
+
+    /// O nome só parecido não dá certeza.
+    #[test]
+    fn a_near_name_says_nothing() {
+        let decision = read(&[("Porto Colmo", "195/215 C")], ScanMode::Printing);
+        assert_eq!(decision.name_distance, Some(1));
+        assert_eq!((decision.lang, decision.maybe_langs), (None, unsure().1));
+    }
+
+    #[test]
+    fn the_question_says_the_language_too() {
+        let decision = read(&[("Porto Calmo", "")], ScanMode::Printing);
+        assert!(matches!(decision.outcome, Outcome::AskPrint { .. }));
+        assert_eq!(decision.lang, Some(lang("pt", false)));
+        assert_eq!(decision.maybe_langs, Vec::<String>::new());
+    }
+
+    /// A lista da pergunta pode não trazer a impressão certa, que é a que saiu em português.
+    #[test]
+    fn a_list_without_the_language_does_not_hide_it() {
+        let mut index = old();
+        index.prints.remove(0);
+        index.prints.extend((0..10).map(|at| {
+            let set = format!("q{at}x");
+            print(HARBOR, &set, "5", 1990 + at)
+        }));
+        let reading = reading_of(&index, &[("Porto Calmo", "")]);
+        let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+        assert!(
+            matches!(decision.outcome, Outcome::AskPrint { .. }),
+            "{decision:?}"
+        );
+        assert_eq!(decision.lang, Some(lang("pt", false)));
+    }
+
+    /// "Porto Calmo" com "EN" são duas cartas à vista.
+    #[test]
+    fn a_footer_the_name_denies_asks() {
+        let mixed = ("Porto Calmo", "123/302 R\nNEO • EN");
+        let own = ("Porto Calmo", "123/302 R\nNEO • PT");
+        let decision = decide(&[mixed, mixed]);
+        assert!(!has_entered(&decision), "{decision:?}");
+        assert_eq!((decision.lang, decision.maybe_langs), (None, unsure().1));
+        // Dois quadros provam a carta, e os outros três não a fazem inglesa.
+        let decision = decide(&[mixed, mixed, mixed, own, own]);
+        assert!(has_entered(&decision), "{decision:?}");
+        assert_eq!((decision.lang, decision.maybe_langs), (None, unsure().1));
+        let decision = decide(&[own, own]);
+        assert_eq!(decision.lang, Some(lang("pt", true)));
+    }
+
+    #[test]
+    fn the_batch_keeps_the_languages_to_ask() {
+        let reading = BatchReading::of(&read(&[("Terror", "80/215 C")], ScanMode::Printing));
+        assert_eq!((reading.lang, reading.maybe_langs), unsure());
+    }
+}
+
+/// "The Recycler" é a Loxodon Warhammer de uma edição só.
+#[test]
+fn the_decision_says_the_other_name_that_was_read() {
+    let title = |frames: &[(&str, &str)], mode| {
+        let decision = decide_with(frames, &Limits { mode, ..limits() }, &[]);
+        assert_ne!(decision.outcome, Outcome::NoAnswer, "{frames:?}");
+        decision.title
+    };
+    let own = Some("The Recycler".to_owned());
+    let footer = "919/302 R\nE1X • EN";
+    for mode in [ScanMode::Printing, ScanMode::Name] {
+        assert_eq!(title(&[("THE RECYCLER", footer)], mode), own);
+        assert_eq!(title(&[("The Recycler", "")], mode), own);
+        // O nome de sempre, um só parecido, ou os dois.
+        assert_eq!(title(&[("War Hammer", "")], mode), None);
+        assert_eq!(title(&[("The Recycier", "")], mode), None);
+        let both = [("The Recycler", ""), ("War Hammer", "")];
+        assert_eq!(title(&both, mode), None);
+    }
+    // A tela já o mostra antes de a resposta fechar.
+    let mut reading = CardReading::default();
+    reading.push(&frame(0, "The Recycler", ""), &index());
+    let early = reading.decide(at(1_100), &index(), &limits(), &[]).unwrap();
+    assert!(!early.is_final && early.card.is_some(), "{early:?}");
+    assert_eq!(early.title, own);
+    // O português também é nome de sempre.
+    assert_eq!(title(&[("Porto Calmo", "")], ScanMode::Name), None);
+}

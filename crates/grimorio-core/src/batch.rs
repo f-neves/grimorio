@@ -145,6 +145,9 @@ pub struct BatchReading {
     pub by_choice: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// Os idiomas entre os quais não se soube decidir. A pergunta deles volta com a leva.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maybe_langs: Vec<String>,
     pub maybe_foil: bool,
     pub maybe_token: bool,
     /// As impressões da resposta, na ordem: edição e número no Scryfall. São as da pergunta, a
@@ -200,6 +203,7 @@ impl BatchReading {
             why: format!("{:?}", decision.why),
             by_choice: decision.by_choice,
             lang: decision.lang.as_ref().map(|read| read.lang.clone()),
+            maybe_langs: decision.maybe_langs.clone(),
             maybe_foil: decision.maybe_foil,
             maybe_token: decision.maybe_token,
             options: options.collect(),
@@ -398,6 +402,8 @@ mod tests {
                 lang: "ja".to_owned(),
                 is_known: true,
             }),
+            maybe_langs: Vec::new(),
+            title: None,
             maybe_foil: false,
             maybe_token: true,
             name_distance: None,
