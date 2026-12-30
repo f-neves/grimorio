@@ -21,6 +21,7 @@
 //! - `local-excluido`: `azul` ou `caixa`, o local que não existe mais;
 //! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias ou
 //!   corrigir, e se a leva aberta já diz que a linha sumiu;
+//! - `linha-proxy`: `sim`, a pessoa marcou na coleção a linha de que as cópias saem agora;
 //! - `leva-ilegivel`: `sim`, o banco não lê a leva aberta, até alguém a fechar;
 //! - `leitor-ensaio`: `sim`, a leva é um ensaio.
 //!
@@ -56,7 +57,7 @@ use std::{
 use grimorio_core::{
     batch::{
         Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchRead, BatchStarted,
-        BatchStep, BatchStore, Kept, LineSeen, auto_after,
+        BatchStep, BatchStore, Kept, LineSeen, LineWas, auto_after,
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
     print_index::{PrintIndex, PrintIndexError, PrintIndexState, PrintIndexStep},
@@ -639,6 +640,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     check(&ask)?;
     legible()?;
     // Corrigir a de uma leva terminada o banco aceita, mas esta tela não chega a pedir.
+    let is_marked_there = read("linha-proxy").is_some();
     let Some(mut read) = kept().filter(|read| read.batch.id == *id) else {
         return Ok(Kept::Closed);
     };
@@ -649,14 +651,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
         // A tela só olha se veio: a coleção de mentira não muda.
         written: has_written.then(Box::default),
     };
-    let is_done = |old: &&BatchCard| {
-        old.step == ask.step
-            && old.name == ask.name
-            && old.reading == ask.reading
-            && old.entry == ask.entry
-            && old.copies == ask.copies
-    };
-    if let Some(old) = old.as_ref().filter(is_done) {
+    if let Some(old) = old.as_ref().filter(|old| old.is_done(&ask)) {
         return Ok(done(old.clone(), false));
     }
     if old.as_ref().map(|old| old.rev) != ask.seen {
@@ -666,6 +661,10 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     if let Some(refused) = old.as_ref().and_then(|old| refuse(old, &ask)) {
         return Ok(refused);
     }
+    let mut ask = ask;
+    if let Some(old) = &old {
+        ask.entry = old.wanted(&ask);
+    }
     let place = ask.entry.as_ref().and_then(|entry| entry.location.as_ref());
     let has_none = old.as_ref().is_none_or(|old| old.copies == 0);
     if has_none && ask.copies > 0 && is_lost(place) {
@@ -674,6 +673,20 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     let auto = auto_after(old.as_ref(), &ask);
     let has_written = old.as_ref().map_or(0, |old| old.copies) != ask.copies
         || ask.copies > 0 && old.as_ref().is_some_and(|old| old.entry != ask.entry);
+    // A coleção de mentira só muda por fora na marca de proxy.
+    let (mut was, told) = old
+        .as_ref()
+        .map_or_default(|old| old.after(&ask, ask.entry.as_ref()));
+    if old.as_ref().is_some_and(|old| old.copies > 0) && ask.copies == 0 {
+        was = ask.entry.clone().map(|entry| LineWas {
+            entry: BatchEntry {
+                proxy: entry.proxy || is_marked_there,
+                ..entry
+            },
+            for_trade: false,
+            tags: Vec::new(),
+        });
+    }
     let card = BatchCard {
         no: ask.no,
         rev: old.map_or(0, |old| old.rev) + 1,
@@ -683,6 +696,8 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
         entry: ask.entry,
         copies: ask.copies,
         auto,
+        was,
+        told,
         checked_at: None,
     };
     match at {

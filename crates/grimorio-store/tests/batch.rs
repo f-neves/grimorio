@@ -44,6 +44,12 @@ battery! {
     correcting_a_card
     a_correction_keeps_what_the_person_changed
     taking_a_card_back
+    a_card_comes_back_as_the_line_was
+    a_card_comes_back_once
+    the_last_choice_wins_over_the_line
+    a_card_comes_back_from_a_shared_line
+    a_card_comes_back_without_what_is_gone
+    proxies_are_never_lost
     what_does_not_make_sense
     a_closed_batch
     a_lost_place
@@ -113,6 +119,7 @@ fn ask(no: u32, seen: Option<u32>, copies: u32, entry: BatchEntry) -> BatchAsk {
         copies,
         is_auto: true,
         take_anyway: None,
+        as_it_was: false,
     }
 }
 
@@ -662,6 +669,289 @@ fn taking_a_card_back(file: &File) {
     };
     keep(&mut store, &back);
     assert_eq!(lines(&store), ["2 s1"]);
+}
+
+/// O "Pôr de volta" como a tela o manda: com a carta que ela tinha.
+fn back(no: u32, seen: u32, entry: BatchEntry) -> BatchAsk {
+    BatchAsk {
+        as_it_was: true,
+        ..ask(no, Some(seen), 1, entry)
+    }
+}
+
+fn only(store: &Store) -> CollectionCard {
+    let [line] = &all(store)[..] else {
+        panic!("{:?}", all(store));
+    };
+    line.clone()
+}
+
+/// A pessoa muda uma coisa da linha na coleção, desfaz a carta na leva e a põe de volta.
+fn a_card_comes_back_as_the_line_was(file: &File) {
+    type Change = fn(&mut Store, &CollectionCardId);
+    let changes: [(&str, Change); 7] = [
+        ("proxy", |store, id| {
+            let ids = std::slice::from_ref(id);
+            store.set_collection_proxy(ids, true).unwrap();
+        }),
+        ("condição", |store, id| {
+            let edit = CollectionEdit {
+                card: id.clone(),
+                printing: None,
+                name: None,
+                finish: None,
+                condition: Some(CardCondition::Damaged),
+            };
+            store.edit_collection(&[edit]).unwrap();
+        }),
+        ("local", |store, id| {
+            let place = store.create_location("Pasta").unwrap().id;
+            let copies = [some(id, 1)];
+            store.move_collection_copies(&copies, Some(&place)).unwrap();
+        }),
+        ("acabamento", |store, id| {
+            become_foil(store, id);
+        }),
+        ("edição", |store, id| {
+            change_print(store, id, 2);
+        }),
+        ("troca", |store, id| {
+            let ids = std::slice::from_ref(id);
+            store.set_for_trade(ids, true).unwrap();
+        }),
+        ("etiquetas", |store, id| {
+            tag(store, id, "ramp");
+        }),
+    ];
+    let mut store = started(file);
+    for (no, (what, change)) in (1..).zip(changes) {
+        keep(&mut store, &ask(no, None, 1, entry(1)));
+        let id = only(&store).id;
+        change(&mut store, &id);
+        let before = only(&store);
+        let card = keep(&mut store, &ask(no, Some(1), 0, entry(1)));
+        assert_eq!(all(&store), [], "{what}");
+        assert_eq!(card.entry, Some(entry(1)), "{what}: a da leva não muda");
+        // A leva reaberta no meio.
+        store = Store::new(store.into_connection()).unwrap();
+        let read = store.open_batch().unwrap().unwrap();
+        assert_eq!(read.cards.last(), Some(&card), "{what}");
+
+        let card = keep(&mut store, &back(no, 2, entry(1)));
+        let after = CollectionCard {
+            id: before.id.clone(),
+            added_at: before.added_at,
+            ..only(&store)
+        };
+        assert_eq!(after, before, "{what}");
+        assert_eq!(card.was, None, "{what}");
+        // O que veio da coleção não conta como correção do que o leitor deu.
+        assert_eq!(card.auto, Some(entry(1)), "{what}");
+        assert_eq!(card.told(), Some(&entry(1)), "{what}");
+        assert_eq!(card.copies, 1, "{what}");
+        // O que a pessoa corrige depois, na leva, conta.
+        let mut fixed = card.entry.clone().unwrap();
+        fixed.condition = CardCondition::HeavilyPlayed;
+        let card = keep(&mut store, &ask(no, Some(3), 1, fixed));
+        let told = BatchEntry {
+            condition: CardCondition::HeavilyPlayed,
+            ..entry(1)
+        };
+        assert_eq!(card.told(), Some(&told), "{what}");
+        store.clear_collection(&Place::Everywhere).unwrap();
+    }
+}
+
+/// A resposta de cada pedido se perde, e ele vem de novo.
+fn a_card_comes_back_once(file: &File) {
+    let mut store = started(file);
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = only(&store).id;
+    store.set_collection_proxy(&[id], true).unwrap();
+    for asked in [ask(1, Some(1), 0, entry(1)), back(1, 2, entry(1))] {
+        let first = keep(&mut store, &asked);
+        let before = all(&store);
+        let again = store.keep_batch_card(&batch(), &asked).unwrap();
+        let Kept::Done { card, written } = again else {
+            panic!("{again:?}");
+        };
+        assert_eq!((*card, written), (first, None));
+        assert_eq!(all(&store), before);
+    }
+    assert!(only(&store).proxy);
+    // A tela que já sabe que ela voltou, e manda a carta antiga, não a troca.
+    let card = keep(&mut store, &back(1, 3, entry(1)));
+    assert!(card.entry.unwrap().proxy && only(&store).proxy);
+    assert_eq!(only(&store).quantity, 1);
+    // O pedido velho, com a carta já noutro ponto, não vale.
+    let kept = store.keep_batch_card(&batch(), &back(1, 2, entry(1)));
+    assert!(matches!(kept, Ok(Kept::Outdated { .. })));
+    // Sem nada guardado, vale a do pedido.
+    let kept = keep(
+        &mut store,
+        &BatchAsk {
+            seen: None,
+            ..back(2, 0, entry(3))
+        },
+    );
+    assert_eq!((kept.entry, kept.told), (Some(entry(3)), None));
+}
+
+/// O que a pessoa escolhe na leva depois de desfazer vale mais que a linha.
+fn the_last_choice_wins_over_the_line(file: &File) {
+    let mut store = started(file);
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = only(&store).id;
+    store
+        .set_collection_proxy(std::slice::from_ref(&id), true)
+        .unwrap();
+    tag(&mut store, &id, "ramp");
+    let card = keep(&mut store, &ask(1, Some(1), 0, entry(1)));
+    let was = card.was.unwrap();
+    assert!(was.entry.proxy);
+    // Ela tira a marca com a carta ainda fora.
+    let original = BatchEntry {
+        proxy: false,
+        ..was.entry
+    };
+    let card = keep(&mut store, &ask(1, Some(2), 0, original.clone()));
+    // O mesmo pedido, com outra leitura, não perde a linha.
+    let mut asked = ask(1, Some(3), 0, original.clone());
+    asked.reading.against = vec![7];
+    asked.as_it_was = true;
+    assert_eq!(keep(&mut store, &asked).was, card.was);
+    assert!(!card.was.as_ref().unwrap().entry.proxy);
+    keep(&mut store, &back(1, 4, original.clone()));
+    let line = only(&store);
+    assert!(!line.proxy);
+    assert_eq!(line.tags, [TagKey("ramp".to_owned())]);
+    // A de outra carta entra sem o que era desta.
+    keep(&mut store, &ask(1, Some(5), 0, original));
+    let shock = BatchEntry {
+        finish: CardFinish::Foil,
+        ..named("Shock")
+    };
+    keep(&mut store, &ask(1, Some(6), 1, shock));
+    assert_eq!(only(&store).tags, []);
+}
+
+fn a_card_comes_back_from_a_shared_line(file: &File) {
+    let mut store = started(file);
+    // A linha juntada: vale aquela em que as cópias estão.
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = put(&mut store, 2, 3);
+    store.set_for_trade(&[id], true).unwrap();
+    let own = line(&store, 1).id;
+    store
+        .set_for_trade(std::slice::from_ref(&own), true)
+        .unwrap();
+    change_print(&mut store, &own, 2);
+    assert_eq!(lines(&store), ["4 s2"]);
+    keep(&mut store, &ask(1, Some(1), 0, entry(1)));
+    assert_eq!(lines(&store), ["3 s2"]);
+    keep(&mut store, &back(1, 2, entry(1)));
+    assert_eq!(lines(&store), ["4 s2"]);
+    assert!(only(&store).for_trade);
+    // Com cópias de outra leitura, só as desta saem e voltam.
+    keep(&mut store, &ask(2, None, 1, entry(3)));
+    keep(&mut store, &ask(3, None, 1, entry(3)));
+    let shared = line(&store, 3).id;
+    store.set_collection_proxy(&[shared], true).unwrap();
+    keep(&mut store, &ask(3, Some(1), 0, entry(3)));
+    assert_eq!((line(&store, 3).quantity, line(&store, 3).proxy), (1, true));
+    keep(&mut store, &back(3, 2, entry(3)));
+    assert_eq!((line(&store, 3).quantity, line(&store, 3).proxy), (2, true));
+}
+
+fn a_card_comes_back_without_what_is_gone(file: &File) {
+    let mut store = started(file);
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = only(&store).id;
+    let place = store.create_location("Pasta").unwrap().id;
+    let key = store.create_tag("Combo", None).unwrap().tag.key;
+    tag(&mut store, &id, &key.0);
+    tag(&mut store, &id, "ramp");
+    store
+        .move_collection_copies(&[some(&id, 1)], Some(&place))
+        .unwrap();
+    keep(&mut store, &ask(1, Some(1), 0, entry(1)));
+    store.delete_tag(&key).unwrap();
+    store.delete_location(&place).unwrap();
+    // Nunca um local inventado: a pessoa diz outro.
+    let asked = back(1, 2, entry(1));
+    let kept = store.keep_batch_card(&batch(), &asked).unwrap();
+    assert_eq!(kept, Kept::PlaceLost);
+    assert_eq!(all(&store), []);
+    keep(&mut store, &ask(1, Some(2), 1, entry(1)));
+    let line = only(&store);
+    assert_eq!(
+        (line.location, line.tags),
+        (None, vec![TagKey("ramp".to_owned())])
+    );
+}
+
+/// Toques sorteados em três cartas, cada uma numa linha: a marca de proxy é sempre a última que a
+/// pessoa pôs, na coleção ou na leva.
+fn proxies_are_never_lost(file: &File) {
+    let mut store = started(file);
+    let mut dice = Dice(61);
+    // A marca, as cópias, e a carta que a tela tem.
+    let mut cards = Vec::new();
+    for no in 1..4 {
+        let card = keep(&mut store, &ask(no, None, 1, entry(no)));
+        cards.push((false, 1, card));
+    }
+    for step in 0..600 {
+        let at = usize::try_from(dice.below(3)).unwrap();
+        let (is_proxy, copies, card) = &mut cards[at];
+        let no = card.no;
+        let own = card.entry.clone().unwrap();
+        let asked = match dice.below(4) {
+            0 if *copies > 0 => {
+                *is_proxy = !*is_proxy;
+                let id = line(&store, no).id;
+                store.set_collection_proxy(&[id], *is_proxy).unwrap();
+                continue;
+            }
+            // Na leva, a partir do que a tela mostra.
+            1 => {
+                let shown = card.was.as_ref().map_or(own, |was| was.entry.clone());
+                let is_shown_proxy = shown.proxy;
+                let to = BatchEntry {
+                    proxy: !is_shown_proxy,
+                    ..shown
+                };
+                *is_proxy = to.proxy;
+                ask(no, Some(card.rev), *copies, to)
+            }
+            _ if *copies > 0 => {
+                *copies = 0;
+                ask(no, Some(card.rev), 0, own)
+            }
+            _ => {
+                *copies = 1;
+                back(no, card.rev, own)
+            }
+        };
+        *card = keep(&mut store, &asked);
+        if dice.below(3) == 0 {
+            assert_eq!(keep(&mut store, &asked), *card, "passo {step}");
+        }
+        if dice.below(5) == 0 {
+            store = Store::new(store.into_connection()).unwrap();
+        }
+        let found = all(&store).into_iter();
+        let found: Vec<_> = found
+            .map(|line| (line.printing_id, line.quantity, line.proxy))
+            .collect();
+        for (at, (is_proxy, copies, card)) in (1..).zip(&cards) {
+            let own = (Some(print_id(at)), 1, *is_proxy);
+            assert_eq!(found.contains(&own), *copies > 0, "passo {step}: {card:?}");
+            assert!(!card.auto.as_ref().unwrap().proxy);
+        }
+        let there = cards.iter().filter(|(_, copies, _)| *copies > 0);
+        assert_eq!(found.len(), there.count());
+    }
 }
 
 fn what_does_not_make_sense(file: &File) {
