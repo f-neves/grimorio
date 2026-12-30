@@ -13,7 +13,7 @@
       #place { position: relative; height: 56vh; }
       /* Em pé, a carta que a enche ocupa 82% do quadro. */
       #guide { position: absolute; inset: 0; margin: auto; height: 82%; max-width: 90%; aspect-ratio: 63 / 88; border: 2px solid #d9b45b; border-radius: 4%; box-sizing: border-box; }
-      button { font: inherit; min-height: 44px; margin: 4px 4px 4px 0; padding: 0 12px; }
+      button, select { font: inherit; min-height: 44px; margin: 4px 4px 4px 0; padding: 0 12px; }
       table { border-collapse: collapse; }
       td, th { text-align: right; padding: 1px 10px 1px 0; font-variant-numeric: tabular-nums; }
       th:first-child { text-align: left; font-weight: normal; }
@@ -27,6 +27,7 @@
     <main>
       <p id="index">Procurando o índice.</p>
       <button id="start">Começar</button><button id="stop" disabled>Parar</button>
+      <label>Foco <select id="follow"><option value="photo">de foto</option><option value="video">de vídeo</option></select></label>
       <p id="state" role="status"></p>
       <div id="numbers"></div>
     </main>

@@ -345,6 +345,11 @@ impl CardReader for MemoryReader {
         draw(Some(area));
     }
 
+    fn focus(&self, at: [f64; 2]) {
+        note("focus");
+        write("leitor-foco", &to_string(&at).unwrap_or_default());
+    }
+
     fn start(&self, limits: Limits) {
         note("start");
         write("leitor-limites", &to_string(&limits).unwrap_or_default());

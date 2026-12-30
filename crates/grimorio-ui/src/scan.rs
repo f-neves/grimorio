@@ -110,6 +110,9 @@ pub trait CardReader {
     fn open(&self, area: Area) -> StatusReply;
     /// O lugar mudou, ou a pessoa girou o aparelho, ainda que o lugar seja o mesmo.
     fn set_area(&self, area: Area);
+    /// Foca neste ponto, da esquerda e do topo, contado como em [`Area`]. Fora da imagem não faz nada.
+    /// Uns segundos depois, a câmera volta a medir o centro.
+    fn focus(&self, at: [f64; 2]);
     fn start(&self, limits: Limits);
     fn pause(&self);
     /// Larga a câmera. Depois disto nada mais chega a quem ouvia.
