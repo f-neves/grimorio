@@ -808,13 +808,13 @@ mod tests {
                 printed_set: "abc".to_owned(),
                 printed_number: "1".to_owned(),
                 printed_total: None,
+                modern_footer: ModernFooter::Yes,
                 has_token: false,
                 has_named_token: false,
                 titles: Vec::new(),
                 langs: Vec::new(),
                 finishes: Vec::new(),
                 look: PrintLook::default(),
-                modern_footer: ModernFooter::Yes,
             }])
         }
         fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError> {
