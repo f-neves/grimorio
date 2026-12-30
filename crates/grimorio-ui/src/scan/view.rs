@@ -148,7 +148,7 @@ pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
     let Some(state) = &entry.state else {
         let is_named = entry.name.is_some();
         return if is_named {
-            "Vendo a edição…"
+            "Ainda não é certo. Lendo…"
         } else {
             "Lendo…"
         }
@@ -1164,6 +1164,12 @@ fn current_card(desk: Desk) -> AnyView {
                 entry.entered().is_some() && entry.is_settled() && entry.copies > 0
             })
     };
+    // O nome vem antes da resposta, e pode mudar.
+    let is_unsure = move || {
+        let batch = batch.read();
+        let current = batch.current();
+        current.is_some_and(|entry| entry.name.is_some() && entry.state.is_none())
+    };
     let offer = move |which: usize| {
         Memo::new(move |_| {
             let batch = batch.read();
@@ -1179,7 +1185,7 @@ fn current_card(desk: Desk) -> AnyView {
     let button = |which| steady_button("button outline", offer(which), whose, desk.run());
     view! {
         <div class="scan-card">
-            <h2 class="scan-title" tabindex="-1">
+            <h2 class="scan-title" class:maybe=is_unsure tabindex="-1">
                 {title}
             </h2>
             <p class="scan-told" class:entered=has_entered>
@@ -1325,7 +1331,7 @@ fn reading(desk: Desk) -> AnyView {
             let paused = "Pausada. Nada é lido até você tocar em Iniciar.";
             return text.unwrap_or_else(|| clock_note(desk).unwrap_or(paused).to_owned());
         }
-        // Com uma pergunta embaixo, é aqui que se vê o que a câmera lê.
+        // Com uma pergunta por cima da imagem, é aqui que se vê o que a câmera lê.
         let batch = batch.read();
         let current = batch.current().filter(|entry| {
             let shown = shown.read();
@@ -1336,7 +1342,8 @@ fn reading(desk: Desk) -> AnyView {
                 format!("✓ {}", name_of(entry))
             }
             Some(entry) if entry.name.is_some() => format!("Lendo: {}", name_of(entry)),
-            _ => "\u{a0}".to_owned(),
+            _ if shown.read().is_some() => "Sigo lendo. Responda quando quiser.".to_owned(),
+            _ => String::new(),
         }
     };
     let below = Signal::derive(move || match &*shown.read() {
