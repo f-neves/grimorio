@@ -1,0 +1,376 @@
+package com.neves.grimorio.dev
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.display.DisplayManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Size
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
+import app.tauri.PermissionState
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
+
+/** O lugar da câmera na página, em px dela, contado do canto do WebView. */
+@InvokeArg
+class AreaArgs {
+  var left = 0.0
+  var top = 0.0
+  var width = 0.0
+  var height = 0.0
+}
+
+@InvokeArg
+class CameraArgs {
+  lateinit var area: AreaArgs
+
+  /** Avisa que a câmera parou sozinha. */
+  lateinit var stopped: Channel
+}
+
+/**
+ * A câmera, atrás da página, e os quadros para o leitor. Nenhuma imagem sai do processo: o quadro vai
+ * ao Rust pela memória e é largado em seguida.
+ */
+@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = CameraPlugin.CAMERA)])
+class CameraPlugin(activity: Activity) : Plugin(activity) {
+  private var webView: WebView? = null
+  private var preview: PreviewView? = null
+  private var provider: ProcessCameraProvider? = null
+
+  /** A imagem da tela e os quadros. Os dois precisam saber para que lado o aparelho está. */
+  private var uses: Pair<Preview, ImageAnalysis>? = null
+  private var stopped: Channel? = null
+
+  /** O estado da câmera aberta, e quem o ouve. */
+  private var watched: Pair<LiveData<CameraState>, Observer<CameraState>>? = null
+
+  /** Cresce a cada abertura e a cada fechamento: a resposta atrasada de uma não mexe na seguinte. */
+  private var turn = 0
+  private val frames = Executors.newSingleThreadExecutor()
+
+  /** A atividade de agora: a que criou o plugin pode ter sido refeita. */
+  private val screen get() = PluginManager.activity as AppCompatActivity
+
+  /** De um lado deitado para o outro, a página não muda de tamanho e não diz nada. */
+  private val turns = object : DisplayManager.DisplayListener {
+    override fun onDisplayChanged(display: Int) = aim()
+    override fun onDisplayAdded(display: Int) = Unit
+    override fun onDisplayRemoved(display: Int) = Unit
+  }
+  private val displays get() = screen.getSystemService(DisplayManager::class.java)
+
+  override fun load(webView: WebView) {
+    this.webView = webView
+  }
+
+  /** Fora da frente nada se lê, nem na volta: a pessoa começa de novo. Vale também enquanto a câmera abre. */
+  override fun onStop(activity: AppCompatActivity) {
+    if (preview != null) stop("Parei porque você saiu desta tela.")
+  }
+
+  @Command
+  fun status(invoke: Invoke) = invoke.resolveObject(status())
+
+  private fun status(): String {
+    if (!screen.packageManager.hasSystemFeature("android.hardware.camera")) return NO_CAMERA
+    return when (getPermissionState(CAMERA)) {
+      PermissionState.GRANTED -> READY
+      PermissionState.DENIED -> DENIED
+      else -> NEEDS_PERMISSION
+    }
+  }
+
+  @Command
+  fun ask(invoke: Invoke) {
+    val status = status()
+    if (status != NEEDS_PERMISSION) return invoke.resolveObject(status)
+    requestPermissionForAlias(CAMERA, invoke, "asked")
+  }
+
+  @PermissionCallback
+  fun asked(invoke: Invoke) = invoke.resolveObject(status())
+
+  @Command
+  fun settings(invoke: Invoke) {
+    val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", screen.packageName, null))
+    screen.startActivity(page)
+    invoke.resolve()
+  }
+
+  /** Onde estão os modelos dentro do APK. O Rust os lê de lá, sem outra cópia no aparelho. */
+  @Command
+  fun models(invoke: Invoke) {
+    val found = JSObject().put("apk", screen.applicationInfo.sourceDir)
+    try {
+      for (name in listOf("achar", "ler")) {
+        screen.assets.openFd("leitor/$name.onnx").use {
+          found.put(name, JSObject().put("start", it.startOffset).put("length", it.length))
+        }
+      }
+      invoke.resolve(found)
+    } catch (error: Exception) {
+      invoke.reject("Esta versão do aplicativo veio sem o leitor de cartas.")
+    }
+  }
+
+  @Command
+  fun open(invoke: Invoke) {
+    val args = invoke.parseArgs(CameraArgs::class.java)
+    screen.runOnUiThread {
+      close()
+      val status = status()
+      if (status != READY) return@runOnUiThread invoke.resolveObject(status)
+      // O pedido chegou depois de a pessoa sair.
+      if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread invoke.resolveObject(BUSY)
+      stopped = args.stopped
+      show(args.area)
+      connect(invoke)
+    }
+  }
+
+  /** Liga a câmera que a pausa soltou. Se ela não soltou, não faz nada. */
+  @Command
+  fun resume(invoke: Invoke) {
+    screen.runOnUiThread {
+      when {
+        provider != null -> invoke.resolveObject(READY)
+        preview == null -> invoke.resolveObject(BUSY)
+        status() != READY -> invoke.resolveObject(status())
+        else -> connect(invoke)
+      }
+    }
+  }
+
+  @Command
+  fun pause(invoke: Invoke) {
+    screen.runOnUiThread {
+      release()
+      invoke.resolve()
+    }
+  }
+
+  private fun connect(invoke: Invoke) {
+    val own = turn
+    val waiting = ProcessCameraProvider.getInstance(screen)
+    waiting.addListener({
+      if (own != turn) return@addListener invoke.resolveObject(BUSY)
+      val answer = try {
+        val provider = waiting.get()
+        this.provider = provider
+        if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) bind(provider, own) else NO_CAMERA
+      } catch (error: Exception) {
+        BUSY
+      }
+      if (answer != READY) close()
+      invoke.resolveObject(answer)
+    }, ContextCompat.getMainExecutor(screen))
+  }
+
+  @Command
+  fun area(invoke: Invoke) {
+    val area = invoke.parseArgs(AreaArgs::class.java)
+    screen.runOnUiThread {
+      preview?.layoutParams = place(area)
+      aim()
+      invoke.resolve()
+    }
+  }
+
+  /** A atividade não se refaz ao girar: sem isto, o leitor receberia a carta deitada. */
+  private fun aim() {
+    val side = preview?.display?.rotation ?: return
+    uses?.run {
+      first.targetRotation = side
+      second.targetRotation = side
+    }
+  }
+
+  @Command
+  fun close(invoke: Invoke) {
+    screen.runOnUiThread {
+      close()
+      invoke.resolve()
+    }
+  }
+
+  /** O calor, como o Android o conta: de 0 (nenhum aperto) a 6, e a bateria em graus. */
+  @Command
+  fun heat(invoke: Invoke) {
+    val battery = screen.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val tenths = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+    val status = if (Build.VERSION.SDK_INT >= 29) screen.getSystemService(PowerManager::class.java).currentThermalStatus else null
+    invoke.resolve(JSObject().put("status", status as Any?).put("battery", tenths / 10.0))
+  }
+
+  /** Põe a câmera atrás da página e deixa a página transparente. O que ela não pinta, mostra a câmera. */
+  private fun show(area: AreaArgs) {
+    val page = webView ?: return
+    val holder = page.parent as? ViewGroup ?: return
+    val view = PreviewView(screen)
+    // Numa textura, ela anda junto da página. A outra forma abre um buraco na janela.
+    view.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+    view.scaleType = PreviewView.ScaleType.FILL_CENTER
+    // Até o primeiro quadro, e depois de uma pausa.
+    view.setBackgroundColor(WAITING)
+    holder.addView(view, 0, place(area))
+    page.setBackgroundColor(Color.TRANSPARENT)
+    preview = view
+    displays.registerDisplayListener(turns, null)
+  }
+
+  private fun place(area: AreaArgs): FrameLayout.LayoutParams {
+    val density = screen.resources.displayMetrics.density
+    fun px(length: Double) = (length * density).roundToInt()
+    return FrameLayout.LayoutParams(px(area.width), px(area.height)).apply {
+      leftMargin = px(area.left)
+      topMargin = px(area.top)
+    }
+  }
+
+  private fun close() {
+    release()
+    stopped = null
+    val view = preview ?: return
+    preview = null
+    displays.unregisterDisplayListener(turns)
+    // O quadro opaco da página pode chegar depois deste pedido: antes dele, veria-se um buraco.
+    view.postDelayed({
+      if (preview == null) webView?.setBackgroundColor(ContextCompat.getColor(screen, R.color.background))
+      (view.parent as? ViewGroup)?.removeView(view)
+    }, LAST_IMAGE_MS)
+  }
+
+  /** Solta a câmera, e deixa o lugar dela na página. */
+  private fun release() {
+    turn++
+    watched?.run { first.removeObserver(second) }
+    watched = null
+    provider?.unbindAll()
+    provider = null
+    uses = null
+  }
+
+  private fun bind(provider: ProcessCameraProvider, own: Int): String {
+    val view = preview ?: return BUSY
+    val ratio = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+    val shown = Preview.Builder()
+      .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
+      .build()
+    val read = ImageAnalysis.Builder()
+      // Com o leitor ocupado, só o quadro mais novo espera.
+      .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+      .setResolutionSelector(
+        ResolutionSelector.Builder()
+          .setAspectRatioStrategy(ratio)
+          .setResolutionStrategy(ResolutionStrategy(FRAME, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+          .build(),
+      )
+      .build()
+    // Um quadro que não passa se perde, e o seguinte tenta.
+    read.setAnalyzer(frames) { image -> image.use { runCatching { FrameLink.send(it) } } }
+    shown.surfaceProvider = view.surfaceProvider
+    provider.unbindAll()
+    uses = Pair(shown, read)
+    val camera = provider.bindToLifecycle(screen, CameraSelector.DEFAULT_BACK_CAMERA, shown, read)
+    camera.cameraControl.setZoomRatio(startZoom(camera).toFloat())
+    val state = camera.cameraInfo.cameraState
+    val observer = Observer<CameraState> { now -> if (own == turn) now.error?.let(::trouble) }
+    state.observe(screen, observer)
+    watched = Pair(state, observer)
+    // O aparelho pode ter girado enquanto ela abria.
+    aim()
+    return READY
+  }
+
+  /** O que se resolve sozinho não conta. O resto fecha a câmera, e a página diz. */
+  private fun trouble(error: CameraState.StateError) {
+    val isTaken = error.code == CameraState.ERROR_CAMERA_IN_USE || error.code == CameraState.ERROR_MAX_CAMERAS_IN_USE
+    if (error.type == CameraState.ErrorType.RECOVERABLE && !isTaken) return
+    val why = when (error.code) {
+      CameraState.ERROR_CAMERA_IN_USE, CameraState.ERROR_MAX_CAMERAS_IN_USE -> "Outro aplicativo está usando a câmera."
+      CameraState.ERROR_CAMERA_DISABLED -> "O Android bloqueou o uso da câmera."
+      CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "O modo Não perturbe está bloqueando a câmera."
+      else -> "A câmera parou."
+    }
+    stop(why)
+  }
+
+  /** Fecha sem a página pedir, e diz por quê. */
+  private fun stop(why: String) {
+    val listener = stopped
+    close()
+    listener?.send(JSObject().put("why", why))
+  }
+
+  @SuppressLint("UnsafeOptInUsageError")
+  @OptIn(ExperimentalCamera2Interop::class)
+  private fun startZoom(camera: Camera): Double {
+    val info = Camera2CameraInfo.from(camera.cameraInfo)
+    val calibration = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
+    val sensor = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+    val lens = Lens(
+      nearestDiopters = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.toDouble(),
+      isCalibrated = calibration != null && calibration != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED,
+      focalMm = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.toDouble(),
+      sensorMm = sensor?.let { maxOf(it.width, it.height).toDouble() },
+    )
+    return lens.startZoom(camera.cameraInfo.zoomState.value?.maxZoomRatio?.toDouble() ?: 1.0)
+  }
+
+  companion object {
+    const val CAMERA = "camera"
+    private const val READY = "ready"
+    private const val NEEDS_PERMISSION = "ask"
+    private const val DENIED = "denied"
+    private const val NO_CAMERA = "none"
+    private const val BUSY = "busy"
+
+    /** O tamanho em que o leitor foi medido. */
+    private val FRAME = Size(1280, 960)
+
+    /** O que se vê no lugar da câmera antes da imagem. A página conta com esta cor. */
+    private val WAITING = Color.rgb(0x23, 0x21, 0x1f)
+    private const val LAST_IMAGE_MS = 150L
+  }
+}

@@ -17,15 +17,19 @@ name = "page"
 path = "src/page.rs"
 
 # Cada lado só traz o que é dele. Fora do Android e do WebAssembly ficam só a thread
-# do banco e a trava de navegação, com os testes, e as conferências do workspace não precisam do Tauri.
+# do banco, o do leitor e a trava de navegação, com os testes, e as conferências do workspace não precisam do Tauri.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 grimorio-core.workspace = true
+grimorio-frame.workspace = true
+grimorio-reader.workspace = true
 grimorio-store.workspace = true
 rusqlite.workspace = true
+serde.workspace = true
 url.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 grimorio-calls = { workspace = true, features = ["store"] }
+serde_json.workspace = true
 tauri.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

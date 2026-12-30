@@ -1,5 +1,6 @@
 package com.neves.grimorio.dev
 
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -75,9 +76,31 @@ class MainActivity : TauriActivity() {
     this.webView = webView
     hideDevice(webView)
     reopen(webView)
+    openMeasure(webView)
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = goBack(webView)
     })
+  }
+
+  /** O atalho do ícone, com o aplicativo já aberto. */
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    webView?.let { measure(it, intent) }
+  }
+
+  /**
+   * O atalho do ícone, com o aplicativo fechado. O Tauri ainda vai abrir a página inicial, por cima
+   * de qualquer endereço que se peça agora: é ela que troca, antes de começar.
+   */
+  private fun openMeasure(webView: WebView) {
+    if (intent?.action != MEASURE) return
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return measure(webView, intent)
+    WebViewCompat.addDocumentStartJavaScript(webView, TO_MEASURE, setOf(ORIGIN))
+  }
+
+  /** A tela de medida da câmera, que só este pacote de teste tem. */
+  private fun measure(webView: WebView, intent: Intent?) {
+    if (intent?.action == MEASURE) webView.post { webView.loadUrl("$ORIGIN/medida.html") }
   }
 
   /**
@@ -129,6 +152,7 @@ class MainActivity : TauriActivity() {
   private companion object {
     /** De onde o Tauri serve a página. */
     const val ORIGIN = "http://tauri.localhost"
+    const val MEASURE = "com.neves.grimorio.dev.MEASURE"
     const val ROUTES = "routes"
     const val MAX_ROUTES = 20
 
@@ -141,6 +165,13 @@ class MainActivity : TauriActivity() {
       history.replaceState(null, '', first);
       for (const route of others) history.pushState(null, '', route);
     }"""
+
+    /** Uma vez só: dali em diante a pessoa vai aonde quiser. */
+    const val TO_MEASURE = """(() => {
+      if (sessionStorage.getItem('medida')) return;
+      sessionStorage.setItem('medida', 'sim');
+      location.replace('/medida.html');
+    })()"""
 
     /** Volta um passo, ou responde `true` se não há para onde voltar. */
     const val STEP_BACK = """(hasPrevious) => {

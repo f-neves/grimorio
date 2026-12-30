@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::collection::{CollectionCard, CollectionWritten, LocationId};
 use crate::csv::{CardCondition, CardFinish};
-use crate::scan::{Decision, Outcome};
+use crate::scan::{Decision, Outcome, ProxyMark, ProxySign, marks_from, marks_text};
 use crate::storage::Reply;
 
 /// Identificador de uma leva, um uuid que a tela cria.
@@ -102,6 +102,8 @@ pub enum AskWhat {
     Finish,
     /// Se é uma ficha.
     Token,
+    /// Se é uma proxy. O resto já se sabe.
+    Proxy,
 }
 
 /// Em que ponto está a pergunta da carta, para a tela a refazer ao retomar a leva. Muda com as
@@ -152,6 +154,14 @@ pub struct BatchReading {
     pub options: Vec<(String, String)>,
     #[serde(default)]
     pub has_more: bool,
+    /// Os sinais de proxy que o leitor deu, pela [`marks_text`]. O que ele só vê depois da resposta
+    /// a tela junta com [`Self::add_proxy`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// A pessoa já mexeu na marca de proxy desta carta, ainda que a tenha deixado como estava. Daí em
+    /// diante nenhum sinal do leitor a muda.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_proxy_chosen: bool,
     /// Os padrões da leva quando a carta passou, com a marca de proxy que a pessoa pôs na pergunta
     /// dela. O local é só anotação: pode já ter sido excluído.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,10 +179,17 @@ pub struct BatchReading {
     pub same_as: Option<BatchSame>,
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "é o que o serde pede")]
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 impl BatchReading {
     pub fn of(decision: &Decision) -> Self {
         let (prints, has_more) = match &decision.outcome {
-            Outcome::Enter(print) => (std::slice::from_ref(&**print), false),
+            Outcome::Enter(print) | Outcome::AskProxy(print) => {
+                (std::slice::from_ref(&**print), false)
+            }
             Outcome::AskPrint { prints, has_more } => (&prints[..], *has_more),
             Outcome::AskFinish { prints } => (&prints[..], false),
             Outcome::EnterCard(_) | Outcome::AskCard { .. } | Outcome::NoAnswer => (&[][..], false),
@@ -187,6 +204,8 @@ impl BatchReading {
             maybe_token: decision.maybe_token,
             options: options.collect(),
             has_more,
+            proxy: marks_text(&decision.proxies),
+            is_proxy_chosen: false,
             defaults: None,
             asking: None,
             against: Vec::new(),
@@ -194,6 +213,40 @@ impl BatchReading {
             same_as: None,
         }
     }
+
+    pub fn proxies(&self) -> Vec<ProxyMark> {
+        self.proxy.as_deref().map_or_default(marks_from)
+    }
+
+    /// Junta um sinal que veio depois. O que já estava fica, para a conta dos erros do leitor.
+    pub fn add_proxy(&mut self, mark: ProxyMark) {
+        let mut marks = self.proxies();
+        if !marks.contains(&mark) {
+            marks.push(mark);
+        }
+        self.proxy = marks_text(&marks);
+    }
+
+    fn has_certain_proxy(&self) -> bool {
+        let marks = self.proxies();
+        marks.iter().any(|mark| mark.sign == ProxySign::Certain)
+    }
+}
+
+/// O que fica em [`BatchCard::auto`] depois do pedido. Não muda com a correção da pessoa. Muda com a
+/// marca de proxy que o leitor deu depois de a carta entrar: é dele, e não da pessoa.
+pub fn auto_after(old: Option<&BatchCard>, ask: &BatchAsk) -> Option<BatchEntry> {
+    let Some(old) = old else {
+        return ask.entry.clone().filter(|_| ask.is_auto);
+    };
+    let mut auto = old.auto.clone()?;
+    let is_new = ask.reading.has_certain_proxy() && !old.reading.has_certain_proxy();
+    // A marca que a pessoa já tinha mudado é dela.
+    let before = old.entry.as_ref();
+    let is_untouched = before.is_some_and(|entry| entry.proxy == auto.proxy);
+    let is_marked = ask.entry.as_ref().is_some_and(|entry| entry.proxy);
+    auto.proxy |= is_new && is_untouched && is_marked;
+    Some(auto)
 }
 
 /// Uma impressão, com o que a coleção precisa. O id é obrigatório: o idioma de que o índice não
@@ -266,7 +319,7 @@ pub struct BatchCard {
     /// Quantas cópias ela tem, as do último pedido. Se a pessoa tirou alguma por outro caminho, a
     /// coleção tem menos, e tirá-las pergunta.
     pub copies: u32,
-    /// O que o leitor deu sem a pessoa responder. Não muda com a correção.
+    /// O que o leitor deu sem a pessoa responder. Não muda com a correção: [`auto_after`].
     pub auto: Option<BatchEntry>,
     /// Quando a pessoa conferiu, em milissegundos desde 1970.
     pub checked_at: Option<i64>,
@@ -322,7 +375,9 @@ pub trait BatchStore {
 mod tests {
     use super::{AskWhat, BatchAsking, BatchDefaults, BatchReading, BatchSame, BatchStep};
     use crate::csv::CardFinish;
-    use crate::scan::{Decision, Outcome, ReadLang, Why};
+    use crate::scan::{
+        Decision, Outcome, ProxyClue, ProxyMark, ProxySign, ReadLang, Why, marks_from, marks_text,
+    };
 
     #[test]
     fn the_codes_come_back() {
@@ -347,6 +402,7 @@ mod tests {
             maybe_token: true,
             name_distance: None,
             card: None,
+            proxies: Vec::new(),
         };
         let reading = BatchReading::of(&decision);
         assert_eq!(reading.why, "NeedsAnotherFrame");
@@ -364,10 +420,40 @@ mod tests {
         let old = r#"{"why":"TwinPrintings","by_choice":false,"lang":"en","maybe_foil":true,"maybe_token":false,"options":[["neo","10"],["pneo","10p"]],"has_more":true}"#;
         let reading: BatchReading = serde_json::from_str(old).unwrap();
         assert_eq!((&reading.defaults, &reading.asking), (&None, &None));
+        assert_eq!((&reading.proxy, reading.proxies()), (&None, Vec::new()));
+        assert!(!reading.is_proxy_chosen);
         assert!(reading.against.is_empty() && reading.same_as.is_none());
         assert_eq!(reading.unbroken_from, None);
         assert_eq!(reading.options.len(), 2);
         assert_eq!(serde_json::to_string(&reading).unwrap(), old);
+    }
+
+    #[test]
+    fn the_proxy_marks_come_back() {
+        let mark = |sign, clue, number: &str| ProxyMark {
+            set: "por".to_owned(),
+            number: number.to_owned(),
+            sign,
+            clue,
+        };
+        let mut reading = BatchReading::default();
+        let doubt = mark(ProxySign::Doubt, ProxyClue::ModernFooter, "195");
+        let certain = mark(ProxySign::Certain, ProxyClue::Printed, "195");
+        reading.add_proxy(doubt.clone());
+        assert!(!reading.has_certain_proxy());
+        reading.add_proxy(certain.clone());
+        // O mesmo aviso, de novo, não muda a leitura.
+        reading.add_proxy(certain.clone());
+        assert_eq!(
+            reading.proxy.as_deref(),
+            Some("Doubt ModernFooter por 195\nCertain Printed por 195")
+        );
+        assert!(reading.has_certain_proxy());
+        assert_eq!(reading.proxies(), [doubt, certain.clone()]);
+        // O que outra versão gravou não atrapalha o resto.
+        let text = "Certain Printed por 195\nMaybe Printed por 1\nCertain\nDoubt Smell por 2";
+        assert_eq!(marks_from(text), [certain]);
+        assert_eq!(marks_text(&[]), None);
     }
 
     #[test]

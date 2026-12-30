@@ -86,7 +86,12 @@ impl NameBook {
         }
     }
 
-    fn cards(&self, key: &str) -> impl Iterator<Item = CardNo> {
+    /// As cartas com este nome exato, ainda que curto demais para se procurar pelo que a câmera leu.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = CardNo> {
+        self.cards(&name_key(name))
+    }
+
+    fn cards(&self, key: &str) -> impl Iterator<Item = CardNo> + use<'_> {
         let cards = self.by_key.get(key).into_iter();
         cards.flat_map(|cards| cards.keys().copied())
     }

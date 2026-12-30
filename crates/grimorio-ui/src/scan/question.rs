@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use super::{
     Entered, Out, Question,
     batch::{Block, Copies, ENGLISH, Seen, copy_counts, every_finish, is_of, other_finishes},
+    catalog::clock_note,
     hunt::hunt,
     steady::{Act, aim, moved, steady, steady_button},
     view::{Desk, code, detail, failed, finish_name, lang_name, year},
@@ -181,6 +182,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked, repeated) => match asked.asked {
             AskWhat::Finish => finish(desk, no, name, &asked),
+            AskWhat::Proxy => is_proxy(desk, no, name, &asked),
             AskWhat::Edition | AskWhat::Token => {
                 edition(desk, no, name.as_deref(), &asked, repeated)
             }
@@ -308,7 +310,11 @@ fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
         {place(desk, no)}
         <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
     };
-    frame(title, text.into_any(), ().into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
 }
 
 /// Perguntava se era a de antes, e a de antes não está mais na leva.
@@ -332,7 +338,11 @@ fn first(desk: Desk, no: u32, name: &str, asked: &Copies) -> AnyView {
         {place(desk, no)}
     };
     let title = format!("Vi {name}, {}.", code(&asked.entered.print));
-    frame(title, text.into_any(), ().into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
 }
 
 /// Um botão para cada acabamento.
@@ -383,7 +393,50 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
         {note}
         {place(desk, no)}
     };
-    frame(title, text.into_any(), ().into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
+}
+
+/// A edição e o acabamento já se sabem.
+fn is_proxy(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyView {
+    let entered = desk.choices(no, asked).into_iter().next();
+    let entered = entered.map(|entered| {
+        let entered = Entered {
+            proxy: false,
+            ..entered
+        };
+        view! { <p>{detail(&entered)}</p> }
+    });
+    let mut buttons = vec![
+        button(desk, no, Act::IsProxy(true), None),
+        button(desk, no, Act::IsProxy(false), None),
+        button(desk, no, Act::Widen, None),
+        button(desk, no, Act::Hunt, Some("É outra carta".to_owned())),
+    ];
+    buttons.extend(postpone(desk, no));
+    let text = view! {
+        {entered}
+        {place(desk, no)}
+    };
+    let title = format!("{}: proxy ou original?", named(name));
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
+}
+
+/// O que o leitor viu de proxy, por baixo de tudo: pode chegar com a pergunta aberta, e os botões
+/// não andam.
+fn with_note(desk: Desk, no: u32, question: AnyView) -> AnyView {
+    view! {
+        {question}
+        <p class="scan-why">{move || desk.batch.read().get(no)?.proxy_note()}</p>
+    }
+    .into_any()
 }
 
 /// "Depois", se há outra pergunta para vir no lugar.
@@ -443,8 +496,13 @@ fn edition(
         {options(desk, no, choices, name.is_none(), true)}
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
+        {move || clock_note(desk).map(|note| view! { <p class="scan-place">{note}</p> })}
     };
-    frame(title, text.into_any(), options.into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), options.into_any(), buttons),
+    )
 }
 
 fn every_print(
@@ -495,6 +553,7 @@ fn every_print(
                 asked: AskWhat::Edition,
                 prints,
                 lang,
+                finish: None,
             };
             let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.
@@ -558,6 +617,17 @@ fn face(print: &Print) -> (String, &str, Option<&'static str>, &str) {
     (code(print), year(print), kind(print), &print.set_name)
 }
 
+/// O que o leitor viu de proxy nesta edição, por cima da imagem: pode chegar com as opções à vista, e
+/// nada anda.
+fn option_note(desk: Desk, no: u32, print: Print) -> AnyView {
+    let note = Memo::new(move |_| desk.batch.read().get(no)?.proxy_note_if(&print));
+    (move || {
+        let note = note.get();
+        note.map(|note| view! { <span class="scan-sign">{note}</span> })
+    })
+    .into_any()
+}
+
 /// As edições, cada uma um botão inteiro. Com `is_ranked`, a primeira é a mais provável.
 fn options(
     desk: Desk,
@@ -570,6 +640,8 @@ fn options(
         return ().into_any();
     }
     let has_langs = choices.iter().any(|one| one.lang != choices[0].lang);
+    // Com uma só, o motivo está por baixo da pergunta.
+    let has_notes = !is_ranked || choices.len() > 1;
     let is_ranked = is_ranked && choices.len() > 1;
     let has_equals = choices.iter().enumerate().any(|(at, one)| {
         let mut rest = choices[at + 1..].iter();
@@ -596,7 +668,10 @@ fn options(
         let words = words.into_iter().flatten().filter(|word| !word.is_empty());
         let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();
         let inside = view! {
-            {picture}
+            <span class="scan-picture">
+                {picture}
+                {has_notes.then(|| option_note(desk, no, print.clone()))}
+            </span>
             <span class="scan-face">
                 <b>{code(print)}</b>
                 {words}
@@ -608,8 +683,15 @@ fn options(
         } else {
             "scan-option"
         };
-        let act = Act::Pick(Box::new(entered));
-        let offer = Memo::new(move |_| Some(aim(no, act.clone())));
+        let offer = Memo::new(move |_| {
+            // O sinal pode chegar com as opções à vista: o toque que já vinha não vale.
+            let batch = desk.batch.read();
+            let entered = Entered {
+                proxy: batch.get(no)?.proxy_if(&entered.print),
+                ..entered.clone()
+            };
+            Some(aim(no, Act::Pick(Box::new(entered))))
+        });
         view! { <li>{steady(class, offer, Signal::stored(None), desk.run(), inside.into_any())}</li> }
     };
     view! {

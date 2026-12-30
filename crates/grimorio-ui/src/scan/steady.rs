@@ -19,6 +19,10 @@ const SETTLE_MS: f64 = 400.0;
 pub(super) enum Act {
     Start,
     Pause,
+    /// Baixa o catálogo.
+    Download {
+        is_again: bool,
+    },
     /// Lê de novo a leva guardada.
     Load,
     OpenList,
@@ -39,6 +43,8 @@ pub(super) enum Act {
     Fix,
     /// Passa a ser proxy, ou deixa de ser. O botão mostra o contrário, que é como ela está.
     Proxy(bool),
+    /// A resposta: é proxy, ou é original.
+    IsProxy(bool),
     /// Traz a pergunta para a tela.
     Answer,
     Pick(Box<Entered>),
@@ -61,7 +67,8 @@ impl Act {
         match self {
             Self::Start => "Iniciar",
             Self::Pause => "Pausar",
-            Self::Load => "Tentar de novo",
+            Self::Download { is_again: false } => "Baixar",
+            Self::Load | Self::Download { .. } => "Tentar de novo",
             Self::OpenList => "Leva",
             Self::OpenTerms => "Escolher o local",
             Self::Hunt => "Buscar nome",
@@ -73,7 +80,8 @@ impl Act {
             Self::Redo => "Pôr de volta",
             Self::Retry => "Tentar",
             Self::Fix => "Corrigir",
-            Self::Proxy(_) => "Proxy",
+            Self::Proxy(_) | Self::IsProxy(true) => "Proxy",
+            Self::IsProxy(false) => "Original",
             Self::Answer => "Responder",
             Self::Pick(_) | Self::PickFinish(_) => "Esta",
             Self::Copies(_, 0) => "É a mesma",

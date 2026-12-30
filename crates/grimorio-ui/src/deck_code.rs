@@ -28,10 +28,7 @@ use leptos::{
 use wasm_bindgen_futures::JsFuture;
 
 #[cfg(any(feature = "scan", debug_assertions))]
-use crate::scan::{
-    ScanStores,
-    screen::{SharedBatch, scan_view},
-};
+use crate::scan::screen::{SharedBatch, scan_view};
 use crate::{
     backup::{BackupView, import_backup},
     card_viewer::{Viewer, open_cards},
@@ -48,6 +45,7 @@ use crate::{
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
+    scan::ScanStores,
 };
 
 /// Traz a busca de cartas, uma só por página. `None` quando o pedaço não chega: vale
@@ -64,6 +62,10 @@ pub type LoadCollection = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Coll
 /// Traz o que importar um arquivo pede, no pedaço de "Trazer meus dados". `None` também se a busca
 /// de cartas, que é uma só, ainda não veio.
 pub type LoadImports = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<ImportStores>>>>>;
+
+/// Traz o que a tela da câmera pede, no pedaço dela. `None` como na busca. Chamada uma vez só, se der
+/// certo: há um leitor por página.
+pub type LoadScan = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<ScanStores>>>>>;
 
 /// O que importar um arquivo de coleção pede.
 #[derive(Clone)]
@@ -172,14 +174,14 @@ async fn scan_code() -> Result<ScanView, SplitLoaderError> {
 #[cfg(any(feature = "scan", debug_assertions))]
 #[derive(Clone, Copy)]
 pub(crate) struct ScanCode {
-    stores: StoredValue<ScanStores, LocalStorage>,
+    stores: StoredValue<LoadScan, LocalStorage>,
     part: Part<(ScanView, ScanStores)>,
     pub(crate) batch: SharedBatch,
 }
 
 #[cfg(any(feature = "scan", debug_assertions))]
 impl ScanCode {
-    pub(crate) fn new(stores: ScanStores) -> Self {
+    pub(crate) fn new(stores: LoadScan) -> Self {
         Self {
             stores: StoredValue::new_local(stores),
             part: Part::new(),
@@ -194,7 +196,7 @@ impl ScanCode {
     pub(crate) fn load(self) {
         let stores = self.stores.get_value();
         self.part
-            .load(async move { Some((scan_code().await.ok()?, stores)) });
+            .load(async move { Some((scan_code().await.ok()?, stores().await?)) });
     }
 }
 

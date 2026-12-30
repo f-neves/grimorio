@@ -12,6 +12,8 @@ mod batch;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod card;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod catalog;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod hunt;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod list;
@@ -33,7 +35,8 @@ use std::{pin::Pin, rc::Rc};
 use grimorio_core::{
     batch::BatchStore,
     collection::LocationId,
-    scan::{Decision, Limits, Print},
+    print_index::PrintIndex,
+    scan::{Decision, Limits, Print, ProxyMark},
     storage::Reply,
 };
 
@@ -77,6 +80,9 @@ pub enum ReaderEvent {
         reading: u32,
         decision: Box<Decision>,
     },
+    /// Um sinal de proxy que não veio com a decisão, quase sempre depois dela. Só vale para a
+    /// impressão que ele diz.
+    Proxy { reading: u32, mark: ProxyMark },
     /// A carta saiu da câmera. A resposta dela ainda pode chegar.
     Gone { reading: u32 },
     /// Só quando muda. `None` apaga o aviso. Outra leitura também o apaga: se ele vale para a carta
@@ -134,6 +140,8 @@ pub struct ScanStores {
     pub places: LoadPlaces,
     /// Nada do que se lê vai para a coleção, e a tela o diz o tempo todo.
     pub is_rehearsal: bool,
+    /// O índice que o leitor consulta. `None` se ele não precisa baixar nenhum.
+    pub prints: Option<Rc<dyn PrintIndex>>,
     /// A busca pelo nome, para a carta que o leitor não soube ou errou.
     pub cards: LoadCards,
 }

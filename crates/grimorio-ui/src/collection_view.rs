@@ -360,6 +360,7 @@ fn shelves_screen(
         label: label.to_owned(),
         icon: Some(icon),
         destructive: false,
+        why_not: String::new(),
         run,
     };
     let actions = vec![

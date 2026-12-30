@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Liga um emulador Android x86_64 sem janela e espera o sistema subir.
 #
-# Uso: tools/ci/emulator.sh <nível da API> <arquivo do registro>
+# Uso: tools/ci/emulator.sh <nível da API> <arquivo do registro> [câmera traseira]
+#
+# A câmera é a do `-camera-back`: `emulated` dá uma cena desenhada. Sem ela, o aparelho não tem
+# câmera nenhuma.
 #
 # O sdkmanager só instala o emulador e a imagem mais novos. Aqui os dois vêm direto do
 # Google, na versão escrita e com a soma conferida. Para subir: o arquivo novo está em
@@ -12,6 +15,7 @@ set -euo pipefail
 
 api=$1
 log=$2
+camera=${3:-none}
 # 37.3.10
 emulator_zip=emulator-linux_x64-16970787.zip
 emulator_sum=a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
@@ -78,7 +82,7 @@ tag.id=default
 EOF
 "$ANDROID_HOME/emulator/emulator" -version | sed -n 1p
 nohup "$ANDROID_HOME/emulator/emulator" -avd prova -no-window -gpu swiftshader_indirect \
-  -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none -memory 4096 \
+  -no-snapshot -no-audio -no-boot-anim -camera-back "$camera" -camera-front none -memory 4096 \
   > "$log" 2>&1 &
 emulator=$!
 
@@ -90,4 +94,12 @@ until [ "$("$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" =
   sleep 2
 done
 "$adb" logcat -G 16M
+if [ "$camera" != none ]; then
+  start_camera=$SECONDS
+  until "$adb" shell dumpsys media.camera | grep -qE 'Number of camera devices: [1-9]'; do
+    [ $((SECONDS - start_camera)) -lt 60 ] || fail 'O Android subiu sem a câmera'
+    sleep 2
+  done
+  echo "Câmera traseira: $camera"
+fi
 echo "Android $("$adb" shell getprop ro.build.version.release | tr -d '\r') (API $api) no ar em $((SECONDS - start)) s"

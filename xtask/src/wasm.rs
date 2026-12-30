@@ -19,12 +19,18 @@ use std::path::{Path, PathBuf};
 /// 1.922.877 a 1.974.323: guardar o que cada gravação mudou, conferir o que a tela devolve e pôr
 /// as linhas de volta. E a 2.042.388 com a leva da câmera: cinco pedidos, a carta gravada com a
 /// coleção, e a conferência das cópias que a pessoa tirou por outro caminho.
+/// Foi de 2.062.505 a 2.113.917 com o limite de cópias cumprido na gravação: o corte de cada pedido,
+/// o da lista importada e a linha do maybeboard que se divide.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
 /// colada o levou a 738.544, e saiu dele: vem no `split-data`, o de "Trazer meus dados". O que
 /// os dois usam fica no `chunk`, que o carregador pede junto. Tinha ido de 534.153 a 568.248
 /// com o passar de carta em carta: a ampliada com as vizinhas, o arrastar e as setas na lista.
+/// E de 359.065 a 369.944 com o limite de cópias do formato, que a tela corta como o banco. O corte
+/// levou o pedaço comum maior de 98.081 a 114.283 e, no aplicativo, a página de 824.533 a 827.698 e
+/// o deck de 335.435 a 346.313. As telas que dizem o limite o levaram a 354.011: quanto cabe, na
+/// quantidade e ao adicionar, a opção de mover apagada e a conferência do corte quando o banco cai.
 ///
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
 /// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
@@ -87,21 +93,24 @@ use std::path::{Path, PathBuf};
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
+/// O `split-scan` foi de 291.403 a 306.909 com a tela do catálogo: o tamanho, o andamento e as falhas.
+/// Com o leitor ligado foi a 428.744, e a 445.297 com a proxy reconhecida: a pergunta, o motivo em cada edição e a marca que chega
+/// depois.
 const MAX_BYTES: [(&str, u64); 14] = [
-    ("grimorio-web-chunk", 101_000),
-    ("grimorio-web-split-data", 481_000),
-    ("grimorio-web-split-deck", 369_000),
+    ("grimorio-web-chunk", 117_000),
+    ("grimorio-web-split-data", 501_000),
+    ("grimorio-web-split-deck", 391_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web-split-viewer", 39_000),
     ("grimorio-web", 852_000),
-    ("page-chunk", 102_000),
-    ("page-split-data", 477_000),
-    ("page-split-deck", 345_000),
+    ("page-chunk", 115_000),
+    ("page-split-data", 498_000),
+    ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 298_000),
+    ("page-split-scan", 455_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
-    ("store-worker", 2_084_000),
+    ("store-worker", 2_157_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
@@ -112,8 +121,14 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
 /// E a do aplicativo a 2.923.032 com remover as cartas de um local, com 7.088 a mais no `split-edit`:
 /// a pergunta, a janela que não fecha enquanto grava e o aviso do desfazer que se perdeu.
-/// E a 3.002.796 com o índice de impressões, na página.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 3_063_000)];
+/// E de 2.971.267 a 3.000.759 com o limite de cópias do formato, que a tela corta como o banco. Com as
+/// telas que o dizem, foi a cerca de 3.017.000, e a do site de 2.728.032 a cerca de 2.772.000.
+/// E a mais cerca de 31.500 com o índice de impressões, na página do aplicativo. Foi a 3.078.275 com a
+/// pergunta "Trocar" que conta o que cabe: a conta do limite passa a ir também no `split-data`.
+/// E a 3.220.850 com o leitor da câmera ligado à tela: 428.744 no `split-scan`, com os pedidos da leva ao
+/// banco e o que o leitor conta. Só baixa quem abre a câmera.
+/// E a 3.237.580 com a proxy reconhecida na câmera.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_303_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

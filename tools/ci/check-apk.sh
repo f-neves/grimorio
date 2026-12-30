@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Recusa o APK que deixaria ver ou copiar os dados do usuário. Olha o APK montado, e não o
-# projeto: dependência e ferramenta também mexem no manifesto.
+# Recusa o APK que deixaria ver ou copiar os dados do usuário, o que não traz o leitor de
+# cartas e o que cresceu demais. Olha o APK montado, e não o projeto: dependência e ferramenta
+# também mexem no manifesto.
 #
 # Uso: tools/ci/check-apk.sh <arquivo.apk>
 # Pede BUILD_TOOLS (android.sh).
@@ -56,5 +57,24 @@ unzip -Z1 "$apk" 'classes*.dex' > /dev/null || { echo '::error::não achei o cla
 unzip -Z1 "$apk" 'lib/*/libgrimorio_app*.so' > /dev/null || { echo '::error::não achei a biblioteca do aplicativo'; exit 1; }
 [ "$(debugs 'lib/*/libgrimorio_app*.so')" = 0 ] || refuse 'a biblioteca foi montada com a depuração do WebView (devtools)'
 
+# O leitor abre os modelos direto de dentro do APK, e comprimidos ele não os lê.
+for model in achar ler; do
+  how=$(unzip -Z "$apk" "assets/leitor/$model.onnx" 2> /dev/null | awk '$NF ~ /[.]onnx$/ { print $6 }' || true)
+  case $how in
+    stor) ;;
+    '') refuse "falta o modelo $model.onnx do leitor de cartas" ;;
+    *) refuse "o modelo $model.onnx está comprimido ($how): falta o noCompress" ;;
+  esac
+done
+
+unzip -Z1 "$apk" assets/leitor/LICENSE.txt > /dev/null 2>&1 || refuse 'falta a licença dos modelos (assets/leitor/LICENSE.txt)'
+
+# O celular é arm64. O x86_64 é só do emulador.
+most=40000000
+size=$(stat -c %s "$apk")
+if unzip -Z1 "$apk" 'lib/arm64-v8a/*' > /dev/null 2>&1 && [ "$size" -gt $most ]; then
+  refuse "o APK tem $size bytes, e o teto é $most"
+fi
+
 [ $failed = 0 ] || exit 1
-echo 'APK fechado: sem depuração, sem cópia e sem tráfego aberto'
+echo "APK fechado: sem depuração, sem cópia e sem tráfego aberto; com o leitor, e $size bytes"

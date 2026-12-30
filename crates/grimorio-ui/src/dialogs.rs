@@ -148,6 +148,8 @@ pub struct Action {
     pub icon: Option<&'static str>,
     /// Apaga algo: aparece na cor de perigo.
     pub destructive: bool,
+    /// Por que não dá agora. Vazio quando dá.
+    pub why_not: String,
     /// Roda depois que o menu fecha.
     pub run: Callback<()>,
 }
@@ -167,15 +169,28 @@ pub fn ActionMenu(
     let rows = move || {
         let row = |action: Action| {
             let run = action.run;
+            let can = action.why_not.is_empty();
+            // O espaço separa as duas partes para o leitor de tela.
+            let why_not = if can {
+                String::new()
+            } else {
+                format!(" {}", action.why_not)
+            };
+            let pick = move |_| {
+                if can {
+                    modal.close_then(move || run.run(()));
+                }
+            };
             view! {
                 <button
                     type="button"
                     class="action"
                     class:destructive=action.destructive
-                    on:click=move |_| modal.close_then(move || run.run(()))
+                    aria-disabled=(!can).then_some("true")
+                    on:click=pick
                 >
                     {action.icon.map(|path| view! { <Icon path/> })}
-                    <span>{action.label}</span>
+                    <span>{action.label} <span class="action-why">{why_not}</span></span>
                 </button>
             }
         };
