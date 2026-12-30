@@ -559,7 +559,7 @@ impl Desk {
             return;
         }
         match event {
-            ReaderEvent::Name { reading, name } => {
+            ReaderEvent::Name { reading, name, .. } => {
                 self.batch.update(|batch| batch.named(reading, name));
                 self.see(reading);
             }
