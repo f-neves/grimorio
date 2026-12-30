@@ -385,7 +385,7 @@ const CASES = {
     const limits = async () => JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`));
     await t.until('a faixa', `texto('.scan-strip') === 'sem local · comum · NM'`);
     await t.start();
-    same('sem promessa', [(await limits()).no_promos, (await limits()).set, (await limits()).finish], [false, null, 'Nonfoil']);
+    same('os limites', [(await limits()).no_promos, (await limits()).set, (await limits()).finish], [false, null, 'Nonfoil']);
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('✓ Entrou.');
     await openTerms();
@@ -394,7 +394,6 @@ const CASES = {
     await choose('Condição', 'SP');
     await choose('Acabamento', 'Misturadas');
     await tick('São proxies');
-    await tick('Nenhuma é promocional');
     const set = (code) => t.run(`(() => { const one = document.querySelector('.scan-terms input[type=text]'); one.value = '${code}'; one.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await set('Edição!');
     await t.says('O código da edição tem', '.scan-foot p');
@@ -410,11 +409,11 @@ const CASES = {
     await t.tap('Gravar');
     for (let at = 0; at < 3; at += 1) await t.quick(`document.elementFromPoint(${x + 5}, ${y + 5})`);
     await t.until('a faixa nova', `document.querySelector('.scan-strip')`);
-    same('a faixa', await strip(), 'sem promos · só ABC · Caixa da estante · comum ou foil · SP · proxies');
+    same('a faixa', await strip(), 'só ABC · Caixa da estante · comum ou foil · SP · proxies');
     await sleep(300);
     same('ainda parada', (await t.asked()).at(-1), 'pause');
     await t.start();
-    same('a promessa', [(await limits()).no_promos, (await limits()).set, (await limits()).finish], [true, 'abc', null]);
+    same('os limites novos', [(await limits()).no_promos, (await limits()).set, (await limits()).finish], [false, 'abc', null]);
     // Misturadas: pergunta. E a de antes fica como estava.
     await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
     await t.tap('Foil');
@@ -439,11 +438,44 @@ const CASES = {
       const { print: { number }, location, condition, proxy } = (await t.card(1)).state.In;
       return [number, location, condition, proxy];
     }, ['149', null, 'NearMint', false]);
-    // A leva seguinte guarda o lugar, e não a promessa.
+    // A leva seguinte guarda o lugar, e não a edição travada.
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-count')`);
     await t.tap('Terminar a leva');
     await t.until('a faixa da outra', `texto('.scan-strip') === 'Caixa da estante · comum ou foil · SP · proxies'`);
+  },
+
+  async 'a leva que prometia não ter promos vale como as outras'(open) {
+    const defaults = { location: null, condition: 'NearMint', finish: 'Nonfoil', lang: 'en', proxy: false, no_promos: true, set: null };
+    const t = await open({ storage: { 'leva-gravada': JSON.stringify({ batch: { id: 'uma', opened_at: 0, closed_at: null, defaults, is_place_lost: false }, cards: [] }) } });
+    await t.until('a faixa', `texto('.scan-strip') === 'sem local · comum · NM'`);
+    await t.start();
+    const promised = async () => JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos;
+    same('o leitor', await promised(), false);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.until('os padrões', `document.querySelector('.scan-terms input[type=checkbox]')`);
+    same('sem a opção', await t.run(`document.querySelectorAll('.scan-terms input[type=checkbox]').length`), 1);
+    await t.tap('Gravar');
+    await t.until('a faixa outra vez', `document.querySelector('.scan-strip')`);
+    same('no banco', (await t.batch()).defaults.no_promos, false);
+  },
+
+  async 'cada opção diz se é promocional ou reimpressão'(open) {
+    for (const [name, width, height, letter] of [['360', 360, 780, 1], ['letra-2', 360, 740, 2], ['deitada', 740, 360, 1]]) {
+      const t = await open({ width, height, letter });
+      await t.start();
+      const prints = [print('Raposa do Vale', '146'), print('Raposa do Vale', '146', { set: 'pabc', kind: 'Promo' }), print('Raposa do Vale', '146', { set: 'plst', kind: 'Reprint' })];
+      await t.read({ leu: 1, decisao: decision({ AskPrint: { prints, has_more: false } }) });
+      await t.title('Raposa do Vale: qual destas?');
+      const kinds = await t.run(`JSON.stringify([...document.querySelectorAll('.scan-option')].map((one) => one.querySelector('b + b')?.textContent ?? ''))`);
+      same(`${name}, os rótulos`, JSON.parse(kinds), ['', 'Promocional', 'Reimpressão marcada']);
+      // Nenhuma palavra se parte no meio.
+      const lines = await t.run(`JSON.stringify([...document.querySelectorAll('.scan-option b + b')].map((one) => Math.round(one.offsetHeight / parseFloat(getComputedStyle(one).lineHeight))))`);
+      const most = JSON.parse(lines);
+      if (most[0] !== 1 || most[1] > 2) throw new Error(`${name}: o rótulo se parte, em ${most} linhas`);
+      await shoot(t, `promos-${name}`);
+    }
   },
 
   async 'o local excluído no meio da leva'(open) {
@@ -1114,7 +1146,7 @@ const CASES = {
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-strip')`);
     await t.until('os padrões', `document.querySelectorAll('.scan-terms select').length === 4`);
-    await t.run(`document.querySelectorAll('.scan-terms input[type=checkbox]')[1].click()`);
+    await t.run(`(() => { const one = document.querySelector('.scan-terms input[type=text]'); one.value = 'ABC'; one.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await t.set('banco-espera', '1500');
     await t.tap('Gravar', '.scan-foot button');
     await t.run('history.back()');
@@ -1127,8 +1159,8 @@ const CASES = {
     await t.hint('Gravando o que vale para esta leva');
     same('ainda sem', await t.run(`!!botao('Iniciar')`), false);
     await t.start();
-    same('a faixa', (await t.run(`texto('.scan-strip')`)).startsWith('sem promos'), true);
-    same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos, true);
+    same('a faixa', (await t.run(`texto('.scan-strip')`)).startsWith('só ABC'), true);
+    same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).set, 'abc');
   },
 
   async 'a resposta atrasada dos padrões troca "Tentar de novo" por "Recarregar"'(open) {
@@ -1358,7 +1390,7 @@ const CASES = {
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-strip')`);
     await t.until('os padrões', `document.querySelectorAll('.scan-terms select').length === 4`);
-    await t.run(`document.querySelectorAll('.scan-terms input[type=checkbox]')[1].click()`);
+    await t.run(`(() => { const one = document.querySelector('.scan-terms input[type=text]'); one.value = 'ABC'; one.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await t.set('banco-espera', '1500');
     for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'set_defaults'], ['falha', 'set_defaults']]) await t.set(`banco-${key}`, value);
     await t.tap('Gravar', '.scan-foot button');
@@ -1367,8 +1399,8 @@ const CASES = {
     same('nem se grava de novo', await t.run(`botao('Gravar').getAttribute('aria-disabled')`), 'true');
     await t.run('history.back()');
     await t.start();
-    same('a faixa', (await t.run(`texto('.scan-strip')`)).startsWith('sem promos'), true);
-    same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos, true);
+    same('a faixa', (await t.run(`texto('.scan-strip')`)).startsWith('só ABC'), true);
+    same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).set, 'abc');
   },
 
   async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {

@@ -1,5 +1,5 @@
 //! O que vale para as próximas cartas da leva: para onde vão, em que estado e o que a pessoa
-//! garante sobre a pilha.
+//! diz da pilha.
 
 use grimorio_core::{
     csv::{CardCondition, CardFinish},
@@ -25,7 +25,7 @@ const FINISHES: [(Option<CardFinish>, &str); 3] = [
     (None, "Misturadas: pergunto em cada uma"),
 ];
 
-/// "Sem promos · Caixa A · comum · NM". O que muda a leitura vem primeiro.
+/// "Só MH2 · Caixa A · comum · NM". O que muda a leitura vem primeiro.
 pub(super) fn summary(desk: Desk) -> String {
     let batch = desk.batch.read();
     let defaults = batch.defaults();
@@ -44,7 +44,6 @@ pub(super) fn summary(desk: Desk) -> String {
     };
     let set = defaults.set.as_ref();
     let parts = [
-        defaults.no_promos.then(|| "sem promos".to_owned()),
         set.map(|set| format!("só {}", set.to_uppercase())),
         Some(place),
         Some(
@@ -229,6 +228,8 @@ pub(super) fn terms(desk: Desk) -> AnyView {
         if let Ok(set) = set.with_untracked(|set| read_set(set)) {
             let defaults = Defaults {
                 set,
+                // Uma leva antiga pode tê-la ligada.
+                no_promos: false,
                 ..draft.get_untracked()
             };
             save(desk, defaults, trouble);
@@ -254,15 +255,6 @@ pub(super) fn terms(desk: Desk) -> AnyView {
                 draft,
             )}
             {tick("São proxies", |now| now.proxy, |now, to| now.proxy = to, draft)}
-            {tick(
-                "Nenhuma é promocional nem reimpressão marcada",
-                |now| now.no_promos,
-                |now, to| now.no_promos = to,
-                draft,
-            )}
-            <p class="scan-place">
-                "Ligue só se nenhuma tem carimbo na figura, data ou nome de evento, nem um pequeno sinal branco no canto de baixo, à esquerda. Eu pergunto menos. Se uma passar, entra com a edição errada."
-            </p>
             <label class="field-label">
                 <span>"Ler só uma edição, pelo código. Vazio lê todas"</span>
                 <input

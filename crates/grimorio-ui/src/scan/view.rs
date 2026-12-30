@@ -767,7 +767,8 @@ impl Desk {
         self.reader().start(Limits {
             mode: ScanMode::Printing,
             set: defaults.set,
-            no_promos: defaults.no_promos,
+            // A promo e a comum podem ter o mesmo rodapé: quem as separa é a pessoa, na pergunta.
+            no_promos: false,
             finish: defaults.finish,
             patience_ms: PATIENCE_MS,
         });
