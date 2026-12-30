@@ -170,7 +170,7 @@ pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
         CardState::In(_) if !entry.is_settled() => "Gravando…".to_owned(),
         CardState::In(entered) => match entry.copies {
             // É assim que ela volta.
-            0 => format!("Desfeita. Não está na coleção. {}", detail(entered)),
+            0 => format!("Desfeita. {}", detail(entered)),
             1 => format!("✓ Entrou. {}", detail(entered)),
             copies => format!("✓ Entrou. {} · {copies} cópias", detail(entered)),
         },

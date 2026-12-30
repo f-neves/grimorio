@@ -54,7 +54,7 @@ const CASES = {
     const { x, y } = await t.place(`botao('Desfazer')`);
     await t.tap('Desfazer');
     for (let at = 0; at < 3; at += 1) await t.quick(`document.elementFromPoint(${x + 5}, ${y + 5})`);
-    await t.says('Desfeita. Não está na coleção.');
+    await t.says('Desfeita. ABC 146');
     await sleep(SETTLED);
     same('nenhuma', await t.kept(), { '1 Raposa do Vale': 0 });
     await t.tap('Pôr de volta');
@@ -771,7 +771,7 @@ const CASES = {
     same('a primeira ainda não respondeu', await t.kept(), {});
     same('ainda não desfeita', await t.run(`texto('.scan-told').includes('Desfeita')`), false);
     await t.set('banco-espera', '0');
-    await t.says('Desfeita. Não está na coleção.');
+    await t.says('Desfeita. ABC 146');
     same('zero', await t.kept(), { '1 Raposa do Vale': 0 });
     const { state, auto, name } = await t.card(1);
     same('a carta', [name, state.In.print.set, state.In.print.number, state.In.finish, state.In.lang], ['Raposa do Vale', 'abc', '146', 'Nonfoil', 'pt']);
@@ -1694,14 +1694,17 @@ const CASES = {
       await t.start();
       await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
       await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+      const row = `document.querySelector('.scan-acts')`;
+      const before = (await t.place(row)).y;
       await t.tap('Desfazer');
-      await t.says('Desfeita. Não está na coleção. ABC 146 · 2009 · comum · proxy');
+      await t.says('Desfeita. ABC 146 · 2009 · comum · proxy');
+      same('os botões ficam no lugar', (await t.place(row)).y, before);
       await shoot(t, `desfeita-${letter}`);
       if (letter === 1) {
         await t.reload();
         await t.start();
         await t.quick(`document.querySelector('.scan-count')`);
-        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. Não está na coleção. ABC 146 · 2009 · comum · proxy')`);
+        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. ABC 146 · 2009 · comum · proxy')`);
         // A resposta se perde, e o segundo pedido não soma.
         for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'keep'], ['falha', 'keep']]) await t.set(`banco-${key}`, value);
         await t.tap('Pôr de volta');
