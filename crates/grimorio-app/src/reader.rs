@@ -94,6 +94,12 @@ struct Place {
 }
 
 #[derive(Serialize)]
+struct Touch {
+    left: f64,
+    top: f64,
+}
+
+#[derive(Serialize)]
 struct Opening {
     area: Place,
     heard: String,
@@ -266,6 +272,10 @@ impl CardReader for Reader {
     fn set_area(&self, area: Area) {
         self.0.area.set(area);
         order("camera_area", &args(&place(area)));
+    }
+
+    fn focus(&self, [left, top]: [f64; 2]) {
+        order("camera_focus", &args(&Touch { left, top }));
     }
 
     fn start(&self, limits: Limits) {

@@ -162,6 +162,23 @@ await prove(out, {
     adb('shell', 'screencap -p /data/local/tmp/tela.png');
     adb('pull', '/data/local/tmp/tela.png', at('camera.png'));
   },
+  'o foco mede o centro, o toque o leva a outro lugar, e ele volta': async () => {
+    const lens = () => run(`__TAURI_INTERNALS__.invoke('camera_lens')`);
+    // 4 é o contínuo de foto, e 1, o que procura uma vez e fica.
+    const isFollowing = async () => { const now = await lens(); return now.is_centered === true && now.mode === 4; };
+    await until('o foco não mede o centro', isFollowing);
+    const touch = (part) => run(`(() => { const at = document.getElementById('place').getBoundingClientRect();
+      return __TAURI_INTERNALS__.invoke('camera_focus', { left: at.left + at.width / 2, top: at.top + at.height * ${part} }); })()`);
+    await touch(1.2);
+    await sleep(1_000);
+    if (!(await isFollowing())) throw new Error('o toque fora da imagem mudou o foco');
+    await touch(0.3);
+    await until('o toque não mudou o foco', async () => { const now = await lens(); return now.is_centered === false && now.mode === 1; }, 2_500);
+    await until('o foco não voltou ao centro', isFollowing);
+    await reads();
+    const { zoom, diopters } = await lens();
+    return `zoom ${zoom}, ${diopters} dioptrias`;
+  },
   'girar não para a leitura': async () => {
     const own = pid();
     shell('settings put system accelerometer_rotation 0');
@@ -171,6 +188,7 @@ await prove(out, {
         shell(`settings put system user_rotation ${side}`);
         await sleep(2_000);
         await reads();
+        if (!(await run(`__TAURI_INTERNALS__.invoke('camera_lens')`)).is_centered) throw new Error('o foco saiu do centro ao girar');
       }
     } finally {
       shell('settings put system user_rotation 0');
