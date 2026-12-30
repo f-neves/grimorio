@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use grimorio_core::scan::Decision;
+use grimorio_core::scan::{Decision, ProxyMark};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,8 +20,8 @@ pub enum Heard {
     Gone { reading: u32 },
     /// Só quando muda, e de novo a cada leitura. `None` apaga o aviso. A carta que sai o apaga sem ele.
     Hint(Option<Hint>),
-    /// A linha da direita diz "Proxy".
-    Proxy { reading: u32, is_certain: bool },
+    /// Um sinal de proxy que não veio na última palavra, sempre depois dela.
+    Proxy { reading: u32, mark: ProxyMark },
     /// O leitor parou sozinho. A frase é para a tela.
     Stopped(String),
     /// Cada vez que a câmera liga, e cada vez que o zoom muda.

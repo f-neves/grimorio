@@ -620,12 +620,9 @@ fn heard(news: News) -> Heard {
             Hint::TooFar => heard::Hint::TooFar,
             Hint::TwoCards => heard::Hint::TwoCards,
         })),
-        News::Proxy {
-            reading,
-            is_certain,
-        } => Heard::Proxy {
+        News::Proxy { reading, mark } => Heard::Proxy {
             reading: number(reading),
-            is_certain,
+            mark,
         },
     }
 }

@@ -201,8 +201,10 @@ impl Reader {
                 start,
                 choices,
             }),
-            // A marca de proxy ainda não tem lugar na tela.
-            Heard::Proxy { .. } => return,
+            Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
+                reading: number(reading),
+                mark,
+            },
         };
         let own = match event {
             ReaderEvent::Name { reading, .. }
