@@ -5065,7 +5065,7 @@ const importing = {
     await t.must('Importar');
     await tells(t, 'o fim', 'Na coleção: 3 cartas');
     await t.must('Fechar');
-    await t.run(`document.querySelector('.deck-tile a, a.deck-tile').click()`);
+    await t.place('Toda a coleção');
     const mine = `[...document.querySelectorAll('.line')].filter((line) => ui.text(line.querySelector('.card-name')) === 'Bilíngue')`;
     await t.until('as duas', `${mine}.length === 2`, 20_000);
     expect('à vista', 'EN,PT', await t.run(`${mine}.map((line) => ui.text(line.querySelector('.line-lang'))).sort().join()`));
