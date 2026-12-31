@@ -30,7 +30,7 @@ on:
       previous:
         description: Montagem antiga, para instalar por cima. Vazio é a última do main antes da outra ou, nas provas da página, a do "Baixar o APK"
       api:
-        description: 'Nível da API. Não vale no "WebView antigo", que passa por 28, 30, 31, 32 e 33, nem nas provas da página, que são na 34 e só do main'
+        description: 'Nível da API. Não vale no "WebView antigo", que passa por 26, 28, 30, 31, 32 e 33, nem nas provas da página, que são na 34 e só do main'
         type: choice
         default: '34'
         options: ['33', '34', '35']
@@ -107,7 +107,7 @@ jobs:
         # A busca fica à parte: sem o Scryfall ela não diz nada. A lista colada vai com ela.
         # A câmera também: só o aparelho dela tem câmera. Os três nomes são lidos pelo apk-page.mjs.
         script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca", "câmera"]' || inputs.script == 'importar' && '["importar arquivos", "importar repetidas", "importar morte", "importar telas", "importar 20 mil linhas"]' || format('["{0}"]', inputs.script)) }}
-        api: ${{ fromJSON(needs.page.result == 'success' && '[34]' || inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
+        api: ${{ fromJSON(needs.page.result == 'success' && '[34]' || inputs.script == 'WebView antigo' && '[26, 28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

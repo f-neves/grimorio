@@ -8,6 +8,8 @@
 set -euo pipefail
 
 apk=$1
+scratch=$(mktemp)
+trap 'rm -f "$scratch"' EXIT
 failed=0
 refuse() {
   echo "::error::$1"
@@ -56,6 +58,16 @@ debugs() { unzip -p "$apk" "$1" | grep -c setWebContentsDebuggingEnabled || true
 unzip -Z1 "$apk" 'classes*.dex' > /dev/null || { echo '::error::não achei o classes.dex'; exit 1; }
 unzip -Z1 "$apk" 'lib/*/libgrimorio_app*.so' > /dev/null || { echo '::error::não achei a biblioteca do aplicativo'; exit 1; }
 [ "$(debugs 'lib/*/libgrimorio_app*.so')" = 0 ] || refuse 'a biblioteca foi montada com a depuração do WebView (devtools)'
+
+# O Android 8 não lê a tabela de endereços em RELR (as marcas do Android vêm do 9, as oficiais do
+# 11): a biblioteca não abriria, e só nele.
+while read -r library; do
+  unzip -p "$apk" "$library" > "$scratch"
+  tags=$(readelf -Wd "$scratch" | awk '$1 ~ /^0x/ { sub(/^0x0*/, "", $1); print $1 }')
+  # O 5 é a tabela de nomes, que toda biblioteca tem.
+  grep -qx 5 <<< "$tags" || refuse "não li a tabela de $library"
+  ! grep -qxE '24|6fffe000' <<< "$tags" || refuse "$library está em RELR, que o Android 8 não abre"
+done < <(unzip -Z1 "$apk" 'lib/*.so')
 
 # O leitor abre os modelos direto de dentro do APK, e comprimidos ele não os lê.
 for model in achar ler; do
