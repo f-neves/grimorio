@@ -245,8 +245,8 @@ impl Entry {
         }
     }
 
-    /// O nome impresso nela, se não é o de sempre. Sem saber a edição, o que se leu ou, na pergunta, o
-    /// que todas as opções trazem.
+    /// O nome impresso nela, se não é o de sempre. Sem saber a edição, o que todas as opções da pergunta
+    /// trazem ou, se não é um só, o que se leu.
     pub(super) fn printed(&self) -> Option<&str> {
         if let Some(own) = self.state.as_ref().and_then(CardState::entered) {
             return printed_name(&own.print);
@@ -1378,8 +1378,12 @@ impl Batch {
         let no = entry.no;
         entry.read = read;
         entry.is_provisional = false;
-        let title = title.zip(name.as_deref());
-        entry.title = title.and_then(|(title, name)| front_name(&title, name));
+        // Sem outro na decisão, vale o que se leu antes, se a carta é a mesma.
+        entry.title = match (title, &name) {
+            (Some(title), Some(name)) => front_name(&title, name),
+            (None, Some(_)) if entry.name == name => entry.title.take(),
+            _ => None,
+        };
         entry.name = name;
         entry.state = Some(state);
         if entry.entered().is_some() {

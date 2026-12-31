@@ -2596,3 +2596,38 @@ fn the_printed_name_is_the_one_in_front() {
     assert_eq!(printed_name(&titled(&[back])), Some(back));
     assert_eq!(printed_name(&titled(&[])), None);
 }
+
+/// O impresso aparece assim que se lê, e some com a decisão de outra carta.
+#[test]
+fn the_title_read_shows_before_the_edition_is_known() {
+    let with = |title: Option<&str>, name: &str| {
+        let mut batch = opened();
+        batch.named(1, "Raposa".to_owned(), Some("Cavaleiro do Vale"));
+        assert_eq!(
+            batch.get(1).and_then(|entry| entry.printed()),
+            Some("Cavaleiro do Vale")
+        );
+        let title = title.map(str::to_owned);
+        batch.decide(
+            1,
+            Decision {
+                title,
+                ..doubt(name)
+            },
+        );
+        batch
+            .get(1)
+            .and_then(|entry| entry.printed())
+            .map(str::to_owned)
+    };
+    assert_eq!(with(None, "Raposa").as_deref(), Some("Cavaleiro do Vale"));
+    assert_eq!(
+        with(Some("Amigo Fiel"), "Raposa").as_deref(),
+        Some("Amigo Fiel")
+    );
+    assert_eq!(with(None, "Coruja"), None);
+
+    let mut batch = opened();
+    batch.named(1, "Raposa // Lobo".to_owned(), Some("Raposa"));
+    assert_eq!(batch.get(1).and_then(|entry| entry.printed()), None);
+}
