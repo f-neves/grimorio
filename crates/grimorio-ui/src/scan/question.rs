@@ -761,13 +761,18 @@ fn option_note(desk: Desk, no: u32, print: Print) -> AnyView {
 
 /// A imagem da edição, em inglês se houver.
 pub(super) fn picture(print: &Print) -> Option<AnyView> {
+    let src = picture_at(print)?;
+    let image = view! { <img src=src alt="" loading="lazy" width="146" height="204"/> };
+    Some(image.into_any())
+}
+
+/// O endereço dela. `None` se nenhuma versão diz qual é.
+pub(super) fn picture_at(print: &Print) -> Option<String> {
     let langs = &print.langs;
     let english = langs.iter().find(|lang| lang.lang == ENGLISH);
     let id = english.and_then(|lang| lang.id.as_deref());
     let id = id.or_else(|| langs.iter().find_map(|lang| lang.id.as_deref()));
-    let src = card_image(id?, SMALL, false)?;
-    let image = view! { <img src=src alt="" loading="lazy" width="146" height="204"/> };
-    Some(image.into_any())
+    card_image(id?, SMALL, false)
 }
 
 /// As edições, cada uma um botão inteiro. Com `is_ranked`, a primeira é a mais provável.
