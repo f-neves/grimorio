@@ -1722,7 +1722,14 @@ fn add_likely(
         let total = print.printed_total;
         total.is_some_and(|total| reading.totals.contains(&total))
     };
-    list.add(own.iter().filter(has_total).cloned());
+    // A que traz também o número vai na frente: um terreno tem dezenas com o mesmo total.
+    let has_number = |print: &&Print| {
+        let mut footers = reading.footers.iter();
+        footers.any(|(footer, _)| footer.number.literal.as_ref() == Some(&print.printed_number))
+    };
+    let mut same: Vec<_> = own.iter().filter(has_total).collect();
+    same.sort_by_key(|print| !has_number(print));
+    list.add(same.into_iter().cloned());
     // Só o número, ou só a edição.
     let is_read = |print: &&Print, footer: &FooterReading| {
         let mut sets = footer.set.literal.iter().chain(&footer.set.guesses);

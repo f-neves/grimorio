@@ -651,6 +651,19 @@ fn the_total_alone_only_orders_the_list() {
     assert_eq!(prints(&answer("/303")), prints(&without));
 }
 
+/// Um terreno tem dezenas de impressões na mesma edição: a do número lido vem na frente.
+#[test]
+fn the_number_goes_before_the_others_of_the_same_total() {
+    let mut index = index();
+    let many = (250..262).map(|number| print(8, "neo", &number.to_string(), 2022));
+    index.prints.extend(many);
+    // Com o código a dizer outra edição, só o número e o total apontam a impressão.
+    let reading = reading_of(&index, &[("Endless Reprint", "261/302 L\nZZZ • EN")]);
+    let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+    assert!(!has_entered(&decision));
+    assert_eq!(prints(&decision)[0], "neo 261");
+}
+
 #[test]
 fn only_the_name() {
     let limits = Limits {
