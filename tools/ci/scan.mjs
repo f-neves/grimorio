@@ -35,7 +35,7 @@ const CASES = {
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('Gravando…');
     same('gravada antes da resposta', await t.kept(), {});
-    await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum');
     same('agora é certo', await t.run(`!!document.querySelector('.scan-title.maybe')`), false);
     same('os botões', await t.place(`document.querySelector('.scan-acts')`), before);
     same('gravada', await t.kept(), { '1 Raposa do Vale': 1 });
@@ -192,7 +192,7 @@ const CASES = {
     await t.read({ leu: 1, decisao: { ...enter('Raposa do Vale', '146'), maybe_foil: true } });
     await t.says('Qual é a sua?', '.scan-question');
     await t.tap('Foil');
-    await t.says('✓ Entrou. ABC 146 · 2009 · foil');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · foil');
     same('foil', (await t.card(1)).state.In.finish, 'Foil');
     // A estrela lida junto com a dúvida da edição: pergunta uma, e depois a outra.
     await t.read({ leu: 2, decisao: { ...doubt('Coruja do Lago', '12', '15'), maybe_foil: true } });
@@ -201,7 +201,7 @@ const CASES = {
     await t.quick(`document.querySelectorAll('.scan-option')[1]`);
     await t.title('Coruja do Lago, ABC 15');
     await t.tap('Comum');
-    await t.says('✓ Entrou. ABC 15 · 2009 · comum');
+    await t.says('✓ Entrou. ABC 15 · 2009 · inglês · comum');
     await t.read({ leu: 3, decisao: { ...enter('Lobo da Neblina', '88'), maybe_token: true } });
     await t.tap('É uma ficha');
     await t.says('É uma ficha. Não entra na coleção.');
@@ -259,18 +259,18 @@ const CASES = {
     await t.until('as edições', `document.querySelectorAll('.scan-option').length === 4`);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[3]`);
-    await t.says('✓ Entrou. ABC 301 · 2009 · comum · 2 cópias');
+    await t.says('✓ Entrou. ABC 301 · 2009 · inglês · comum · 2 cópias');
     const { state, auto, copies } = await t.card(1);
     same('a correção', [state.In.print.number, auto.print.number, copies], ['301', '146', 2]);
     // O acabamento também se corrige, e a edição nova fica com ele.
     await t.tap('Corrigir');
     await t.tap('É foil');
-    await t.says('✓ Entrou. ABC 301 · 2009 · foil · 2 cópias');
+    await t.says('✓ Entrou. ABC 301 · 2009 · inglês · foil · 2 cópias');
     await t.tap('Corrigir');
     await t.until('as edições', `document.querySelectorAll('.scan-option').length === 4`);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[1]`);
-    await t.says('✓ Entrou. ABC 149 · 2009 · foil · 2 cópias');
+    await t.says('✓ Entrou. ABC 149 · 2009 · inglês · foil · 2 cópias');
     // De uma dúvida: a certa não estava entre as três.
     await t.start();
     await t.read({ leu: 2, decisao: enter('Ponte Antiga', '201') }, { leu: 3, decisao: doubt('Raposa do Vale', '146', '149') });
@@ -358,7 +358,7 @@ const CASES = {
     same('o acabamento da outra', await t.run(`!!botao('É foil')`), false);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[1]`);
-    await t.says('✓ Entrou. ABC 149 · 2009 · comum · 2 cópias');
+    await t.says('✓ Entrou. ABC 149 · 2009 · inglês · comum · 2 cópias');
     await t.will('as três', t.kept, { '1 Shock': 1, '2 Shock': 1, '3 Shock': 2 });
     const { auto, state } = await t.card(3);
     same('a correção', [auto.print.name, state.In.print.name], ['Lobo da Neblina', 'Shock']);
@@ -420,7 +420,7 @@ const CASES = {
     // Misturadas: pergunta. E a de antes fica como estava.
     await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
     await t.tap('Foil');
-    await t.says('✓ Entrou. ABC 12 · 2009 · foil · SP · proxy');
+    await t.says('✓ Entrou. ABC 12 · 2009 · inglês · foil · SP · proxy');
     const [one, two] = [(await t.card(1)).state.In, (await t.card(2)).state.In];
     same('a de antes', [one.location, one.condition, one.proxy], [null, 'NearMint', false]);
     same('a de agora', [two.location, two.condition, two.proxy], ['caixa', 'SlightlyPlayed', true]);
@@ -558,7 +558,7 @@ const CASES = {
     await t.says('Posso pôr 2 como novas', '.scan-question');
     await shoot(t, 'linha-que-sumiu');
     await t.tap('Pôr de novo');
-    await t.says('✓ Entrou. ABC 88 · 2009 · comum · 2 cópias');
+    await t.says('✓ Entrou. ABC 88 · 2009 · inglês · comum · 2 cópias');
     same('de novo', (await t.kept())['3 Lobo da Neblina'], 2);
     same('uma licença por resposta', await t.run(`sessionStorage.getItem('banco-permissoes')`), '1 2 3 ');
   },
@@ -587,7 +587,7 @@ const CASES = {
     same('a mesma leva', (await t.batch()).id, id);
     await t.foot('Leva · 11 pergunta');
     await t.tap('Foil');
-    await t.says('✓ Entrou. ABC 13 · 2009 · foil');
+    await t.says('✓ Entrou. ABC 13 · 2009 · inglês · foil');
     same('em português', (await t.card(1)).state.In.lang, 'pt');
     same('as duas', await t.kept(), { '1 Raposa do Vale': 1, '2 Coruja do Lago': 1 });
   },
@@ -614,7 +614,7 @@ const CASES = {
     await t.tap('Responder');
     await t.says('Posso pôr 2 como novas', '.scan-question');
     await t.tap('Pôr de novo');
-    await t.says('✓ Entrou. ABC 12 · 2009 · comum · 2 cópias');
+    await t.says('✓ Entrou. ABC 12 · 2009 · inglês · comum · 2 cópias');
     await t.foot('Leva · 2');
     // Desfeita, a outra fica sem cópias também no banco.
     await sleep(SETTLED);
@@ -756,7 +756,7 @@ const CASES = {
     await t.says('✓ Entrou.');
     await t.change(1, 3);
     await t.tap('Desfazer');
-    await t.says('Ela já tinha mudado, e mostro como está. ✓ Entrou. ABC 146 · 2009 · comum · 3 cópias');
+    await t.says('Ela já tinha mudado, e mostro como está. ✓ Entrou. ABC 146 · 2009 · inglês · comum · 3 cópias');
     await t.tap('Desfazer');
     await t.says('Desfeita.');
     same('agora sim', await t.kept(), { '1 Raposa do Vale': 0 });
@@ -868,7 +868,7 @@ const CASES = {
     await t.says('agora são 5', '.scan-question');
     await t.change(1, 3);
     await t.tap('Tirar assim mesmo');
-    await t.says('Ela já tinha mudado, e mostro como está. ✓ Entrou. ABC 146 · 2009 · comum · 3 cópias');
+    await t.says('Ela já tinha mudado, e mostro como está. ✓ Entrou. ABC 146 · 2009 · inglês · comum · 3 cópias');
     await t.tap('Desfazer');
     await t.says('agora são 5', '.scan-question');
     same('nada saiu', await t.kept(), { '1 Raposa do Vale': 3 });
@@ -1170,7 +1170,7 @@ const CASES = {
     await t.title('Shock, ABC 156');
     same('nada entrou', await t.kept(), {});
     await t.tap('Foil');
-    await t.says('✓ Entrou. ABC 156 · 2009 · foil · português');
+    await t.says('✓ Entrou. ABC 156 · 2009 · português · foil');
   },
 
   async 'a edição escolhida vale para uma leitura, e não cala a pergunta das cópias'(open) {
@@ -1373,13 +1373,129 @@ const CASES = {
     same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos, true);
   },
 
+  async 'a pergunta diz de que carta é, e o nome da que saiu fica apagado'(open) {
+    const whose = (t, what) => t.says(what, '.scan-whose');
+    const faint = (t) => t.run(`!!document.querySelector('.scan-title.maybe')`);
+    for (const [name, height, letter] of [['360x780', 780, 1], ['360x640', 640, 1], ['letra-2', 780, 2], ['360x640-letra-2', 640, 2]]) {
+      const t = await open({ width: 360, height, letter });
+      await t.start();
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      same(`${name}, sem carta`, await t.run(`texto('.scan-whose')`), '');
+      await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+      await t.says('✓ Entrou.');
+      await whose(t, 'Esta carta');
+      same(`${name}, na câmera`, await faint(t), false);
+      const places = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-view, .scan-title, .scan-told, .scan-acts button, .scan-foot button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      const before = await places();
+      await t.read({ saiu: 1 });
+      await whose(t, 'Última carta');
+      same(`${name}, saiu`, await faint(t), true);
+      same(`${name}, nada andou`, await places(), before);
+      await shoot(t, `saiu-${name}`);
+      // Os botões ainda são dela.
+      await t.tap('+1 cópia');
+      await t.says('2 cópias');
+      // A pergunta da que está na câmera, e a mesma com outra por cima.
+      await t.read({ leu: 2, decisao: doubt('Guardião da Ponte', '10', '11', '12') });
+      await t.title('Guardião da Ponte: qual destas?');
+      await whose(t, 'Esta carta');
+      await shoot(t, `pergunta-desta-${name}`);
+      const buttons = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-question button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      // A letra só se pede quando a tela se desenha: antes disso, `status` ainda diz que está tudo aqui.
+      await t.run(`document.body.offsetHeight`);
+      await sleep(100);
+      await t.until('as fontes da pergunta', `document.fonts.status === 'loaded'`);
+      const still = await buttons();
+      await t.read({ saiu: 2 });
+      await whose(t, 'Última carta');
+      await t.read({ leu: 3, nome: 'Coruja do Lago' });
+      await whose(t, 'Carta anterior');
+      await t.title('Guardião da Ponte: qual destas?');
+      await t.hint('Lendo: Coruja do Lago');
+      same(`${name}, os botões da pergunta`, await buttons(), still);
+      await shoot(t, `pergunta-anterior-${name}`);
+    }
+  },
+
+  async 'sem o nome lido, "É outra carta" vem antes das opções'(open) {
+    for (const [name, height, letter] of [['360x780', 780, 1], ['360x640', 640, 1], ['letra-2', 780, 2], ['360x640-letra-2', 640, 2]]) {
+      const t = await open({ width: 360, height, letter });
+      await t.start();
+      await t.read({ leu: 1, decisao: { ...doubt('Guardião da Ponte', '10', '11'), why: 'NameNotRead' } });
+      await t.title('Não li o nome. É uma destas?');
+      same(`${name}, cada opção diz a carta`, await t.run(`document.querySelector('.scan-option').textContent.includes('Guardião da Ponte')`), true);
+      const wrong = await t.run(`(() => { const [one, box] = [botao('É outra carta'), document.querySelector('.scan-body')].map((one) => one.getBoundingClientRect());
+        return one.top >= box.top && one.bottom <= box.bottom ? '' : 'o botão vai de ' + one.top + ' a ' + one.bottom + ', e o painel, de ' + box.top + ' a ' + box.bottom; })()`);
+      same(`${name}, à vista`, wrong, '');
+      await shoot(t, `sem-nome-${name}`);
+      if (letter === 1) {
+        await t.tap('É outra carta');
+        await t.title('Que carta é?');
+      }
+    }
+  },
+
+  async 'a carta com outro nome impresso mostra os dois'(open) {
+    const titled = { titles: ['Sentinela da Aurora Que Não Se Apaga'] };
+    const fox = (number, more = titled) => print('Raposa do Vale', number, { langs: ['pt'], ...more });
+    for (const [name, height, letter] of [['360x780', 780, 1], ['360x640-letra-2', 640, 2]]) {
+      const editions = [fox('146'), fox('149', {})];
+      const t = await open({ width: 360, height, letter, storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+      await t.start();
+      // O que se leu aparece antes de se saber a edição.
+      await t.read({ leu: 1, nome: 'Raposa do Vale', impresso: 'Sentinela da Aurora Que Não Se Apaga' });
+      await t.title('Sentinela da Aurora Que Não Se Apaga');
+      await t.says('É a Raposa do Vale', '.scan-alias');
+      await t.read({ leu: 1, decisao: decision({ Enter: fox('146') }, { lang: LANG }) });
+      await t.title('Sentinela da Aurora Que Não Se Apaga');
+      await t.says('É a Raposa do Vale', '.scan-alias');
+      await t.says('✓ Entrou. ABC 146 · 2009 · português · comum');
+      await t.until('a frase falada', `texto('.scan-page > .unseen').startsWith('Sentinela da Aurora Que Não Se Apaga, que é a Raposa do Vale, ABC 146')`);
+      await t.will('o nome da coleção', t.kept, { '1 Raposa do Vale': 1 });
+      await shoot(t, `dois-nomes-${name}`);
+      await reach(t, `${name}, os botões`, '.scan-body', '.scan-card + .scan-alias, .scan-card + .scan-acts .button:not(.away)');
+      await t.tap('Desfazer');
+      await t.says('Desfeita.');
+      await t.says('É a Raposa do Vale', '.scan-alias');
+      await t.tap('Pôr de volta');
+      await t.says('✓ Entrou.');
+      // Todas as edições são da carta de sempre, e só a que traz o outro nome o mostra.
+      await t.tap('Corrigir');
+      await t.title('Raposa do Vale: todas as edições');
+      await t.until('as edições', `document.querySelectorAll('.scan-option').length === 2`);
+      const shows = () => t.run(`[...document.querySelectorAll('.scan-option')].map((one) => one.textContent.includes('Sentinela da Aurora')).join()`);
+      same(`${name}, as opções`, await shows(), 'true,false');
+      await t.tap('Voltar');
+      // Na lista, também depois de recarregar.
+      await t.reload();
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-count')`);
+      await t.until('a lista', `document.querySelector('.scan-list .scan-line')`);
+      await t.until('os dois na lista', `linha('Sentinela da Aurora Que Não Se Apaga')?.textContent.includes('É a Raposa do Vale')`);
+      await shoot(t, `dois-nomes-lista-${name}`);
+      await t.run('history.back()');
+      await t.start();
+      // Na pergunta: no título se todas o trazem, e na opção se só uma.
+      await t.read({ leu: 1, decisao: decision({ AskPrint: { prints: [fox('146'), fox('150')], has_more: false } }) });
+      await t.title('Sentinela da Aurora Que Não Se Apaga: qual destas?');
+      await t.says('É a Raposa do Vale', '.scan-alias');
+      await shoot(t, `dois-nomes-pergunta-${name}`);
+      await t.tap('Deixar de fora');
+      await t.read({ leu: 2, decisao: decision({ AskPrint: { prints: [fox('146'), fox('149', {})], has_more: false } }) });
+      await t.title('Raposa do Vale: qual destas?');
+      same(`${name}, uma só o traz`, await shows(), 'true,false');
+      await shoot(t, `dois-nomes-opcao-${name}`);
+      await reach(t, `${name}, pergunta`, '.scan-body', '.scan-question button:not(.away)');
+    }
+  },
+
   async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {
     const t = await open();
     await t.start();
     await t.read({ leu: 1, nome: 'Raposa do Vale' });
     const prints = [print('Raposa do Vale', '146'), print('Coruja do Lago', '12')];
     await t.read({ leu: 1, decisao: decision({ AskPrint: { prints, has_more: false } }) });
-    await t.title('Qual destas?');
+    await t.title('Não sei que carta é. É uma destas?');
     same('os nomes', JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-option')].map((one) => one.textContent.includes('Raposa do Vale') ? 'Raposa' : one.textContent.includes('Coruja do Lago') ? 'Coruja' : ''))`)), ['Raposa', 'Coruja']);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[1]`);
@@ -1402,7 +1518,7 @@ const CASES = {
     same('nada mudou', (await t.card(1)).state.In.print.number, '146');
     await shoot(t, 'acabamento-na-correcao');
     await t.tap('Etched');
-    await t.says('✓ Entrou. ABC 149 · 2009 · etched · 2 cópias');
+    await t.says('✓ Entrou. ABC 149 · 2009 · inglês · etched · 2 cópias');
     const { state, copies } = await t.card(1);
     same('a correção', [state.In.print.number, state.In.finish, copies], ['149', 'Etched', 2]);
   },
@@ -1419,7 +1535,7 @@ const CASES = {
     await t.says('Qual é a sua?', '.scan-question');
     same('nada entrou', await t.kept(), {});
     await t.tap('Foil');
-    await t.says('✓ Entrou. ABC 146 · 2009 · foil');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · foil');
   },
 
   async 'falha ao gravar, e tentar'(open) {
@@ -1653,7 +1769,7 @@ const CASES = {
     // O dedo que sobra não desmarca.
     await t.tap('Proxy');
     await t.again(mark);
-    await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy');
     same('marcado', await pressed(mark), 'true');
     same('o lugar', await t.place(mark), before);
     same('só ela', await proxies(), [false, true]);
@@ -1695,27 +1811,27 @@ const CASES = {
       const t = await open({ letter, storage: { 'linha-proxy': 'sim', 'banco-espera': '100' } });
       await t.start();
       await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
-      await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+      await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum');
       const row = `document.querySelector('.scan-acts')`;
       const before = (await t.place(row)).y;
       await t.tap('Desfazer');
-      await t.says('Desfeita. ABC 146 · 2009 · comum · proxy');
+      await t.says('Desfeita. ABC 146 · 2009 · inglês · comum · proxy');
       same('os botões ficam no lugar', (await t.place(row)).y, before);
       await shoot(t, `desfeita-${letter}`);
       if (letter === 1) {
         await t.reload();
         await t.start();
         await t.quick(`document.querySelector('.scan-count')`);
-        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. ABC 146 · 2009 · comum · proxy')`);
+        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. ABC 146 · 2009 · inglês · comum · proxy')`);
         // A resposta se perde, e o segundo pedido não soma.
         for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'keep'], ['falha', 'keep']]) await t.set(`banco-${key}`, value);
         await t.tap('Pôr de volta');
         await t.until('a dúvida', `linha('Raposa do Vale').textContent.includes('Não sei se foi gravada.')`);
         await t.tap('Tentar');
-        await t.until('de volta', `linha('Raposa do Vale').textContent.includes('✓ Entrou. ABC 146 · 2009 · comum · proxy')`);
+        await t.until('de volta', `linha('Raposa do Vale').textContent.includes('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy')`);
       } else {
         await t.tap('Pôr de volta');
-        await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+        await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy');
       }
       same('uma, e proxy', [(await t.card(1)).copies, (await t.card(1)).state.In.proxy], [1, true]);
       await shoot(t, `de-volta-${letter}`);
@@ -1726,7 +1842,7 @@ const CASES = {
     const t = await open();
     await t.start();
     await t.read({ leu: 1, decisao: { ...enter('Raposa do Vale', '146'), proxies: [sign('146')] } });
-    await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy');
     await t.says('Proxy: rodapé moderno em carta antiga.', '.scan-card ~ .scan-why');
     await t.until('a frase falada', `texto('.scan-page > .unseen') === 'Raposa do Vale, ABC 146, entrou. Proxy: rodapé moderno em carta antiga.'`);
     await shoot(t, 'proxy-certa');
@@ -1794,7 +1910,7 @@ const CASES = {
       await t.title('Raposa do Vale: proxy ou original?');
       same(`${name}, os botões da pergunta`, await buttons(), still);
       await t.tap(name === '390' ? 'Proxy' : 'Original');
-      await t.says(name === '390' ? '✓ Entrou. ABC 146 · 2009 · comum · proxy' : '✓ Entrou. ABC 146 · 2009 · comum');
+      await t.says(name === '390' ? '✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy' : '✓ Entrou. ABC 146 · 2009 · inglês · comum');
       same(`${name}, a marca`, (await t.card(1)).state.In.proxy, name === '390');
     }
   },
@@ -1815,7 +1931,7 @@ const CASES = {
     await t.will('a pergunta guardada', async () => (await t.card(1)).state.Ask?.asked, 'Proxy');
     await t.reload();
     await t.title('Raposa do Vale: proxy ou original?');
-    await t.says('ABC 146 · 2009 · foil', '.scan-question');
+    await t.says('ABC 146 · 2009 · inglês · foil', '.scan-question');
     // Três toques seguidos respondem uma vez.
     await sleep(SETTLED);
     const { x, y, width, height } = await t.place(`botao('Proxy')`);
@@ -1823,7 +1939,7 @@ const CASES = {
       await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + width / 2, y: y + height / 2 }] });
       await t.up();
     }
-    await t.says('✓ Entrou. ABC 146 · 2009 · foil · proxy');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · foil · proxy');
     same('uma cópia', await t.kept(), { '1 Raposa do Vale': 1 });
     await t.agree();
   },
@@ -1849,7 +1965,7 @@ const CASES = {
       same(`${name}, o aviso já estava lá`, await t.run('globalThis.hadSign'), true);
       same(`${name}, ainda pergunta`, await t.asks(), [1]);
       await t.quick(`document.querySelectorAll('.scan-option')[1]`);
-      await t.says('✓ Entrou. ABC 149 · 2009 · comum · proxy');
+      await t.says('✓ Entrou. ABC 149 · 2009 · inglês · comum · proxy');
       await t.says('Proxy: escrito na carta.', '.scan-why');
     }
   },
@@ -1882,7 +1998,7 @@ const CASES = {
     same('a leva', (await t.batch()).defaults.proxy, false);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[1]`);
-    await t.says('✓ Entrou. ABC 149 · 2009 · comum · proxy');
+    await t.says('✓ Entrou. ABC 149 · 2009 · inglês · comum · proxy');
     // No acabamento, "Comum" e "Foil" ficam onde estão.
     await t.start();
     await t.read({ leu: 1, decisao: { ...enter('Coruja do Lago', '12'), maybe_foil: true } });
@@ -1894,7 +2010,7 @@ const CASES = {
     same('nada andou', await places(), finish);
     await shoot(t, 'proxy-acabamento');
     await t.tap('Foil');
-    await t.says('✓ Entrou. ABC 12 · 2009 · foil · proxy');
+    await t.says('✓ Entrou. ABC 12 · 2009 · inglês · foil · proxy');
     // A marca segue até "Outra edição".
     await t.read({ leu: 2, decisao: doubt('Lobo da Neblina', '146', '149') });
     await t.title('Lobo da Neblina: qual destas?');
@@ -1903,7 +2019,7 @@ const CASES = {
     await t.until('as edições', `document.querySelectorAll('.scan-option').length === 3`);
     await sleep(SETTLED);
     await t.quick(`document.querySelectorAll('.scan-option')[2]`);
-    await t.says('✓ Entrou. ABC 152 · 2009 · comum · proxy');
+    await t.says('✓ Entrou. ABC 152 · 2009 · inglês · comum · proxy');
   },
 
   async 'a marca que não se grava, a leva de proxies e a linha mexida'(open) {
@@ -1916,7 +2032,7 @@ const CASES = {
     await t.tap('Proxy');
     await t.says('A correção não foi gravada.');
     await t.tap('Tentar');
-    await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum · proxy');
     // Mexida na coleção: pergunta, e deixar como está devolve a marca de antes.
     await t.set('banco-linha', 'mexida');
     await t.tap('Proxy');
@@ -1925,7 +2041,7 @@ const CASES = {
     await t.says('· proxy');
     await t.tap('Proxy');
     await t.tap('Corrigir assim mesmo');
-    await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · comum');
     same('desmarcada', (await t.card(1)).state.In.proxy, false);
     await t.set('banco-linha', '');
     // Na leva de proxies, desmarcar uma não muda a seguinte.
@@ -1941,7 +2057,7 @@ const CASES = {
     await t.tap('Proxy');
     await t.will('desmarcada', async () => (await t.card(2)).state.In.proxy, false);
     await t.read({ leu: 3, decisao: enter('Lobo da Neblina', '88') });
-    await t.says('✓ Entrou. ABC 88 · 2009 · comum · proxy');
+    await t.says('✓ Entrou. ABC 88 · 2009 · inglês · comum · proxy');
     // Lida de novo, a proxy ainda pergunta se é a mesma.
     await t.read({ saiu: 3 }, { leu: 4, decisao: enter('Lobo da Neblina', '88') });
     await t.title('Vi Lobo da Neblina outra vez.');

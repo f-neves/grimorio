@@ -222,7 +222,7 @@ impl World {
         };
         let (outcome, proxies) = self.signs(outcome);
         if self.dice.has(50) {
-            self.batch.named(reading, print.name);
+            self.batch.named(reading, print.name, None);
         }
         if self.dice.has(20) {
             self.batch
@@ -240,6 +240,8 @@ impl World {
             is_final: true,
             by_choice: false,
             lang,
+            maybe_langs: Vec::new(),
+            title: None,
             maybe_foil: self.dice.has(15),
             maybe_token: self.dice.has(5),
             name_distance: Some(0),
@@ -895,6 +897,8 @@ fn enter(print: Print) -> Decision {
         is_final: true,
         by_choice: false,
         lang: None,
+        maybe_langs: Vec::new(),
+        title: None,
         maybe_foil: false,
         maybe_token: false,
         name_distance: Some(0),

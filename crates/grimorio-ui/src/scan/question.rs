@@ -9,11 +9,14 @@ use leptos::prelude::*;
 
 use super::{
     Entered, Out, Question,
-    batch::{Block, Copies, ENGLISH, Seen, copy_counts, every_finish, is_of, other_finishes},
+    batch::{
+        Block, Copies, ENGLISH, Entry, Seen, copy_counts, every_finish, is_of, other_finishes,
+    },
+    card::printed_name,
     catalog::clock_note,
     hunt::hunt,
     steady::{Act, aim, moved, steady, steady_button},
-    view::{Desk, code, detail, failed, finish_name, lang_name, year},
+    view::{Desk, alias, code, detail, failed, finish_name, lang_name, whose, year},
 };
 use crate::images::{SMALL, card_image};
 
@@ -158,12 +161,27 @@ fn place(desk: Desk, no: u32) -> impl IntoView {
     }
 }
 
-fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) -> AnyView {
+fn frame(
+    desk: Desk,
+    no: u32,
+    title: String,
+    text: AnyView,
+    options: AnyView,
+    buttons: Vec<AnyView>,
+) -> AnyView {
+    let batch = desk.batch.read_untracked();
+    let entry = batch.get(no);
+    let printed = entry.and_then(Entry::printed);
+    let is_titled = printed.is_some_and(|printed| title.contains(printed));
+    let other_name = entry.filter(|_| is_titled).and_then(alias);
+    drop(batch);
     view! {
         <div class="scan-question">
-            <h2 class="scan-title" tabindex="-1">
+            {whose(desk, Some(no))}
+            <h2 class="scan-title" tabindex="-1" aria-describedby="scan-whose">
                 {title}
             </h2>
+            {other_name.map(|name| view! { <p class="scan-alias">{name}</p> })}
             {text}
             {options}
             <div class="scan-acts">{buttons}</div>
@@ -174,6 +192,15 @@ fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) 
 
 pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
+    // Das edições todas, e na busca, vale o nome de sempre.
+    let is_common = matches!(what, What::Wide(..) | What::Hunt);
+    let batch = desk.batch.read_untracked();
+    let printed = batch
+        .get(no)
+        .filter(|_| !is_common)
+        .and_then(Entry::printed);
+    let name = printed.map(str::to_owned).or(name);
+    drop(batch);
     match what {
         What::Hunt => hunt(desk, no),
         What::Changed => changed(desk, no, name),
@@ -191,7 +218,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
 }
 
 fn named(name: Option<String>) -> String {
-    name.unwrap_or_else(|| "Esta carta".to_owned())
+    name.unwrap_or_else(|| "Carta sem nome lido".to_owned())
 }
 
 /// A linha da coleção de onde tirar foi mexida por fora da leva.
@@ -236,6 +263,8 @@ fn blocked(desk: Desk, no: u32, name: Option<String>, block: &Block, copies: u32
         format!("{name}: mexida na coleção")
     };
     frame(
+        desk,
+        no,
         title,
         view! { <p>{text}</p> }.into_any(),
         ().into_any(),
@@ -247,7 +276,7 @@ fn changed(desk: Desk, no: u32, name: Option<String>) -> AnyView {
     let text = view! { <p>"O que se sabe dela mudou enquanto você escolhia. Volte e veja como ela está agora."</p> };
     let title = format!("{} mudou", named(name));
     let buttons = vec![button(desk, no, Act::Back, None)];
-    frame(title, text.into_any(), ().into_any(), buttons)
+    frame(desk, no, title, text.into_any(), ().into_any(), buttons)
 }
 
 fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
@@ -299,12 +328,8 @@ fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
         };
         view! { <p>{note}</p> }
     });
-    // Noutro idioma, costuma ser outra.
-    let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
-    let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });
     let text = view! {
         <p>{detail(entered)}</p>
-        {lang}
         {place_note}
         <p>{ask}</p>
         {place(desk, no)}
@@ -313,7 +338,7 @@ fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -341,7 +366,7 @@ fn first(desk: Desk, no: u32, name: &str, asked: &Copies) -> AnyView {
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -365,19 +390,23 @@ fn finish_buttons(desk: Desk, no: u32, choices: Vec<Entered>) -> Vec<AnyView> {
 
 /// Corrigir para uma edição que não diz sozinha o acabamento. A carta fica como está até a resposta.
 fn finish_of(desk: Desk, no: u32, name: Option<String>, picked: &Entered) -> AnyView {
-    let title = format!("{}, {}", named(name), code(&picked.print));
+    let printed = printed_name(&picked.print).map(str::to_owned);
+    let title = format!("{}, {}", named(printed.or(name)), code(&picked.print));
     let mut buttons = finish_buttons(desk, no, every_finish(picked));
     buttons.push(button(desk, no, Act::Widen, None));
     buttons.push(button(desk, no, Act::Back, None));
     let text = view! { <p>"Esta edição tem mais de um acabamento. Qual é o seu?"</p> };
-    frame(title, text.into_any(), ().into_any(), buttons)
+    frame(desk, no, title, text.into_any(), ().into_any(), buttons)
 }
 
 fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyView {
     let choices = desk.choices(no, asked);
     let print = choices.first().map(|entered| code(&entered.print));
     let title = format!("{}, {}", named(name), print.unwrap_or_default());
-    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let lang = choices.first().and_then(|one| one.lang.as_deref());
+    let lang = lang.map(|lang| format!("Idioma: {}.", lang_name(lang)));
+    let lang = in_english(asked, &choices).or(lang);
+    let lang = lang.map(|lang| view! { <p>{lang}</p> });
     let mut buttons = finish_buttons(desk, no, choices);
     buttons.push(proxy(desk, no));
     buttons.push(button(desk, no, Act::Widen, None));
@@ -389,14 +418,14 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
     ));
     buttons.extend(postpone(desk, no));
     let text = view! {
+        {lang}
         <p>"O número é o mesmo na comum e na foil. Qual é a sua?"</p>
-        {note}
         {place(desk, no)}
     };
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -425,7 +454,7 @@ fn is_proxy(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyV
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), ().into_any(), buttons),
+        frame(desk, no, title, text.into_any(), ().into_any(), buttons),
     )
 }
 
@@ -464,14 +493,32 @@ fn edition(
     repeated: Option<Seen>,
 ) -> AnyView {
     let choices = desk.choices(no, asked);
+    // As opções vêm só do rodapé, que pode ser mal lido.
+    let is_unread = desk
+        .batch
+        .read_untracked()
+        .get(no)
+        .is_some_and(Entry::is_name_unread);
+    let is_known = name.is_some() && !is_unread;
     let title = match (name, choices.is_empty()) {
+        (_, true) if is_unread => "Não li o nome".to_owned(),
+        (_, false) if is_unread && choices.len() == 1 => "Não li o nome. É esta?".to_owned(),
+        (_, false) if is_unread => "Não li o nome. É uma destas?".to_owned(),
         (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
         (Some(name), false) => format!("{name}: qual destas?"),
         (Some(name), true) => format!("{name}: de que edição?"),
-        (None, _) => "Qual destas?".to_owned(),
+        (None, false) => "Não sei que carta é. É uma destas?".to_owned(),
+        (None, true) => "Não sei que carta é".to_owned(),
     };
     let mut buttons = Vec::new();
-    // Sem o nome certo, não há de que carta procurar as edições.
+    let hunt = button(desk, no, Act::Hunt, Some("É outra carta".to_owned()));
+    // Sem o nome certo, pode não ser nenhuma das opções: a saída vem antes delas.
+    let (hunt, way_out) = if is_known {
+        (Some(hunt), None)
+    } else {
+        (None, Some(view! { <div class="scan-acts">{hunt}</div> }))
+    };
+    // Sem nome nenhum, não há de que carta procurar as edições.
     if name.is_some() {
         buttons.push(button(
             desk,
@@ -480,8 +527,7 @@ fn edition(
             choices.is_empty().then(|| "Ver as edições".to_owned()),
         ));
     }
-    let hunt = name.map(|_| "É outra carta".to_owned());
-    buttons.push(button(desk, no, Act::Hunt, hunt));
+    buttons.extend(hunt);
     if asked.asked == AskWhat::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
@@ -490,10 +536,11 @@ fn edition(
         buttons.push(button(desk, no, Act::Copies(seen, 0), label));
     }
     buttons.extend(postpone(desk, no));
-    let text = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let text = view! { {note} {way_out} };
     // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
     let options = view! {
-        {options(desk, no, choices, name.is_none(), true)}
+        {options(desk, no, choices, !is_known, true)}
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
         {move || clock_note(desk).map(|note| view! { <p class="scan-place">{note}</p> })}
@@ -501,7 +548,14 @@ fn edition(
     with_note(
         desk,
         no,
-        frame(title, text.into_any(), options.into_any(), buttons),
+        frame(
+            desk,
+            no,
+            title,
+            text.into_any(),
+            options.into_any(),
+            buttons,
+        ),
     )
 }
 
@@ -583,7 +637,7 @@ fn every_print(
         <div class="scan-acts">{buttons}</div>
         <p role="status">{text}</p>
     };
-    frame(title, text.into_any(), options, Vec::new())
+    frame(desk, no, title, text.into_any(), options, Vec::new())
 }
 
 /// O aviso, se alguma opção não se conhece no idioma que se leu.
@@ -599,7 +653,7 @@ fn in_english(asked: &Question, choices: &[Entered]) -> Option<String> {
         let other = lang_name(choices[0].lang.as_deref().unwrap_or(ENGLISH));
         format!("Idioma: {lang}. Não a conheço nele. Se escolher, ela entra como {other}.")
     } else {
-        format!("Idioma: {lang}. As marcadas com \"em inglês\" não conheço nele.")
+        format!("Idioma: {lang}. As que dizem \"inglês\" não conheço nele.")
     })
 }
 
@@ -639,7 +693,10 @@ fn options(
     if choices.is_empty() {
         return ().into_any();
     }
-    let has_langs = choices.iter().any(|one| one.lang != choices[0].lang);
+    let first_name = printed_name(&choices[0].print).map(str::to_owned);
+    let is_shared = choices
+        .iter()
+        .all(|one| printed_name(&one.print) == first_name.as_deref());
     // Com uma só, o motivo está por baixo da pergunta.
     let has_notes = !is_ranked || choices.len() > 1;
     let is_ranked = is_ranked && choices.len() > 1;
@@ -650,6 +707,7 @@ fn options(
     let option = |(at, entered): (usize, Entered)| {
         let print = &entered.print;
         let is_first = is_ranked && at == 0;
+        let lang = lang_name(entered.lang.as_deref().unwrap_or(ENGLISH));
         let langs = &print.langs;
         let english = langs.iter().find(|lang| lang.lang == "en");
         let id = english.and_then(|lang| lang.id.as_deref());
@@ -659,11 +717,14 @@ fn options(
             view! { <img src=src alt="" loading="lazy" width="146" height="204"/> }
         });
         let words = [
+            // O nome impresso, se as outras não o trazem também: com todas, ele está no título.
+            printed_name(print)
+                .filter(|_| has_names || !is_shared)
+                .map(str::to_owned),
             has_names.then(|| print.name.clone()),
-            Some(year(print).to_owned()),
+            Some(format!("{} · {lang}", year(print))),
             Some(print.set_name.clone()),
             kind(print).map(str::to_owned),
-            (has_langs && entered.lang.as_deref() == Some(ENGLISH)).then(|| "Em inglês".to_owned()),
         ];
         let words = words.into_iter().flatten().filter(|word| !word.is_empty());
         let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();
