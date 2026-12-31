@@ -534,8 +534,8 @@ fn is_sure_proxy(decision: &Decision) -> bool {
     marks.any(|mark| mark.sign == ProxySign::Certain)
 }
 
-/// A mesma resposta com o sinal de proxy em dúvida. Quem responde é a pessoa, e só depois do prazo:
-/// outro quadro ainda pode dar a certeza.
+/// A mesma resposta com o sinal de proxy em dúvida. Ainda não é a última: outro quadro pode dar a
+/// certeza. Se ele não vem, a pergunta sai no prazo, como as outras.
 fn doubtful(mut decision: Decision) -> Decision {
     decision.doubt_proxies();
     decision.outcome = match decision.outcome {

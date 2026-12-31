@@ -2258,6 +2258,35 @@ fn a_card_a_bit_small_needs_three_frames_to_be_a_proxy() {
     assert_eq!(last(620.0, &[old, old, old]), (true, Vec::new()));
     assert_eq!(last(620.0, &[modern; 3]), (true, sure.clone()));
     assert_eq!(last(620.0, &[old, modern, modern, modern]), (true, sure));
+
+    // Com a carta parada, a pergunta sai no prazo, sem quadro novo. Uma vez só, e o terceiro quadro
+    // ainda traz a certeza.
+    let mut session = Session::default();
+    let own = |foot: &str| Shot {
+        height: 620.0,
+        ..shot("Quiet Harbor", foot)
+    };
+    steps_in(&index, &mut session, &[own(old), own(modern), own(modern)]);
+    let mut late = |ms| {
+        let now = Moment {
+            ms,
+            today: "2026-01-02",
+        };
+        let got = session.answer_late(now, &index, &printing());
+        got.unwrap_or_else(|error| panic!("{error}"))
+    };
+    assert!(late(1_900).is_none());
+    let asked = late(2_000).unwrap_or_else(|| panic!("sem pergunta no prazo"));
+    assert!(asked.is_final && matches!(asked.outcome, Outcome::AskProxy(_)));
+    assert!(late(2_100).is_none());
+    let more = Shot {
+        at_ms: 2_200,
+        ..own(modern)
+    };
+    let step = session.push(more, &index, &printing(), "2026-01-02");
+    let step = step.unwrap_or_else(|error| panic!("{error}"));
+    let decision = step.decision.unwrap_or_else(|| panic!("sem decisão"));
+    assert!(decision.is_final && matches!(decision.outcome, Outcome::Enter(_)));
 }
 
 /// O rodapé moderno numa carta antiga, que só se leu depois de ela entrar.
