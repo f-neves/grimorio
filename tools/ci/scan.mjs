@@ -1401,6 +1401,9 @@ const CASES = {
       await whose(t, 'Esta carta');
       await shoot(t, `pergunta-desta-${name}`);
       const buttons = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-question button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      // A letra só se pede quando a tela se desenha: antes disso, `status` ainda diz que está tudo aqui.
+      await t.run(`document.body.offsetHeight`);
+      await sleep(100);
       await t.until('as fontes da pergunta', `document.fonts.status === 'loaded'`);
       const still = await buttons();
       await t.read({ saiu: 2 });
