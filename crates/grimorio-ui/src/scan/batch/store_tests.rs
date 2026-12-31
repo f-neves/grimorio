@@ -14,7 +14,7 @@ use grimorio_core::{
 use grimorio_store::Store;
 use rusqlite::Connection;
 
-use super::{Batch, Entry, Stuck, bank, first_defaults, tests::print};
+use super::{Batch, Entry, Stuck, bank, first_defaults, tests::print, tests::unsaid};
 use crate::scan::{CardState, Defaults, Entered, Out};
 
 struct World {
@@ -255,6 +255,12 @@ impl World {
             lang: "pt".to_owned(),
             is_known: true,
         });
+        let (only, maybe_langs) = unsaid(&outcome);
+        let maybe_langs = if lang.is_none() {
+            maybe_langs
+        } else {
+            Vec::new()
+        };
         let decision = Decision {
             outcome,
             card: None,
@@ -262,8 +268,8 @@ impl World {
             why: Why::FooterAndName,
             is_final: true,
             by_choice: false,
-            lang,
-            maybe_langs: Vec::new(),
+            lang: lang.or(only),
+            maybe_langs,
             title: None,
             maybe_foil: self.dice.has(15),
             maybe_token: self.dice.has(5),
@@ -700,6 +706,34 @@ fn line(told: &str, quantity: u32, is_proxy: bool) -> (String, u32, bool) {
     (told.to_owned(), quantity, is_proxy)
 }
 
+/// A pergunta do idioma leva um provisório ao banco, e ele não fica em lugar nenhum.
+#[test]
+fn the_language_of_the_question_is_not_the_answer() {
+    let mut world = World::new(1);
+    world.batch.set_defaults(&first_defaults());
+    let print = &mut world.prints[0];
+    let id = "00000000-0000-4000-8000-0000000000aa".to_owned();
+    print.langs.retain(|known| known.lang == "en");
+    print.langs.push(PrintLang {
+        lang: "pt".to_owned(),
+        id: Some(id.clone()),
+        finishes: Vec::new(),
+    });
+    let print = print.clone();
+    world.batch.decide(1, enter(print));
+    world.send();
+    assert_eq!(world.lines().len(), 0);
+    world.open();
+    assert_eq!(world.batch.waiting(), [(super::Doubt::Lang, 1)]);
+    world.batch.answer_lang(1, "pt");
+    world.send();
+    let lines = world.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].printing_id.as_ref(), Some(&id));
+    let read = world.store.open_batch().expect("a leitura");
+    assert!(read.expect("a leva").cards.remove(0).auto.is_none());
+}
+
 #[test]
 fn a_card_becomes_a_proxy_and_back() {
     let mut world = World::new(1);
@@ -935,15 +969,17 @@ fn a_mark_from_the_collection_stays() {
 }
 
 fn enter(print: Print) -> Decision {
+    let outcome = Outcome::Enter(Box::new(print));
+    let (lang, maybe_langs) = unsaid(&outcome);
     Decision {
-        outcome: Outcome::Enter(Box::new(print)),
+        outcome,
         card: None,
         proxies: Vec::new(),
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,
-        lang: None,
-        maybe_langs: Vec::new(),
+        lang,
+        maybe_langs,
         title: None,
         maybe_foil: false,
         maybe_token: false,

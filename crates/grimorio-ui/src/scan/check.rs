@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use super::{
     CardState, Entered, Out,
     batch::{Answer, Doubt, ENGLISH, Entry},
-    question::{options, picture},
+    question::{lang_note, options, picture},
     steady::{Act, aim, aim_at, moved, steady, steady_button},
     view::{Desk, alias, code, detail, failed, finish_name, lang_name, name_of, undo_button, year},
 };
@@ -177,6 +177,8 @@ fn line(desk: Desk, doubt: Doubt, entry: &Entry) -> AnyView {
     let inside = is_inside.then(|| view! { <p>"Já entrou. Se for a mesma carta, eu a tiro."</p> });
     let answers = answers(desk, entry, doubt, &choices);
     let known = known(entry, doubt, &choices);
+    let other = (doubt == Doubt::Edition).then(|| lang_note(entry, &choices));
+    let other = other.flatten().map(|note| view! { <p>{note}</p> });
     let failed = failed(entry, desk.access).map(|text| view! { <p>{text}</p> });
     let first: Vec<_> = choices.into_iter().take(AT_HAND).collect();
     let tiles = is_many.then(|| {
@@ -196,6 +198,7 @@ fn line(desk: Desk, doubt: Doubt, entry: &Entry) -> AnyView {
                 {alias(entry).map(|alias| view! { <p>{alias}</p> })}
                 <p>{known}</p>
                 {inside}
+                {other}
                 {entry.proxy_note().map(|note| view! { <p>{note}</p> })}
                 {failed}
                 {tiles}

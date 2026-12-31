@@ -330,8 +330,27 @@ impl Entry {
 
     /// A primeira das edições é a mais provável? Só aqui se decide se há palpite.
     pub(super) fn is_first_likely(&self) -> bool {
-        // Sem o nome lido, pode não ser nenhuma delas.
-        self.name.is_some() && !self.is_name_unread()
+        // Entre várias, a resposta não diz se há um sinal a mais ou se empataram. E sem o nome lido
+        // pode não ser nenhuma delas.
+        let only = self.question().map(|asked| &asked.prints[..]);
+        matches!(only, Some([print]) if !self.is_other_lang(print))
+            && self.name.is_some()
+            && !self.is_name_unread()
+    }
+
+    /// O que se leu na carta diz um idioma que esta impressão não tem?
+    fn is_other_lang(&self, print: &Print) -> bool {
+        is_other_lang(&self.read, print)
+    }
+
+    /// O leitor deixou mais de um idioma em aberto?
+    pub(super) fn has_open_langs(&self) -> bool {
+        !self.read.told.maybe_langs.is_empty()
+    }
+
+    /// E o leitor não soube dizer qual?
+    pub(super) fn is_unnamed_lang(&self, print: &Print) -> bool {
+        self.read.told.lang.is_none() && self.is_other_lang(print)
     }
 
     /// O idioma que a pessoa disse, o lido ou o da leva. `None` se ninguém sabe.
@@ -2202,6 +2221,16 @@ pub(super) fn lang_id<'a>(print: &'a Print, lang: &str) -> Option<&'a str> {
     known?.id.as_deref()
 }
 
+/// O que se leu na carta diz um idioma que esta impressão não tem? O leitor manda o idioma, também
+/// quando só há um possível, ou os que podem ser. Sem nenhum, o nome é de um que falta nela.
+fn is_other_lang(read: &ReadMarks, print: &Print) -> bool {
+    let has = |lang: &String| lang_id(print, lang).is_some();
+    match &read.told.lang {
+        Some(lang) => !has(lang),
+        None => read.told.maybe_langs.is_empty() || !read.told.maybe_langs.iter().all(has),
+    }
+}
+
 /// O idioma lido ou, sem ele, o da leva. `None` se nem um nem outro: a tela pergunta.
 fn likely_lang(read: &ReadMarks, defaults: &Defaults) -> Option<String> {
     let lang = read.told.lang.as_ref();
@@ -2344,6 +2373,9 @@ fn judge(
             }
             let state = if maybe_token {
                 ask(AskWhat::Token, vec![*print])
+            } else if is_other_lang(read, &print) {
+                // O da leva não responde por ele, e nada entra calado noutro idioma.
+                ask(AskWhat::Edition, vec![*print])
             } else if !is_sure(&print, defaults, maybe_foil) {
                 ask(AskWhat::Finish, vec![*print])
             } else if lang

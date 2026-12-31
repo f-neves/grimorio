@@ -186,7 +186,7 @@ const CASES = {
     same('a câmera parou', (await t.asked()).at(-1), 'pause');
     await t.title('Raposa do Vale: qual destas?');
     await t.says('A 2ª desta leva, depois de Ponte Antiga.', '.scan-place');
-    await t.until('o palpite', `document.querySelector('.scan-question .scan-option.likely').textContent.includes('ABC 146')`);
+    same('sem palpite entre várias', await t.run(`!!document.querySelector('.scan-option.likely')`), false);
     await sleep(SETTLED);
     const second = `document.querySelectorAll('.scan-question .scan-option')[1]`;
     const place = await t.place(second);
@@ -2293,6 +2293,19 @@ const CASES = {
     await t.tap('Inglês');
     await t.told('✓ Entrou. ABC 201 · 2009 · inglês · comum');
     await t.will('em inglês', async () => (await t.card(4)).state.In?.lang, 'en');
+  },
+
+  async 'a carta que diz outro idioma não entra calada'(open) {
+    const t = await open();
+    await t.start();
+    // O nome em português, e a edição só em inglês: o leitor não diz nenhum dos dois.
+    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146') }, { maybe_langs: [] }) });
+    await t.says('Ficou para conferir: falta a edição.');
+    await t.check();
+    await t.until('o aviso', `conferir('Raposa do Vale').textContent.includes('O que li nela é de outro idioma. Se escolher, ela entra como inglês.')`);
+    await shoot(t, 'outro-idioma');
+    await t.answer('Raposa do Vale', 'ABC 146 · 2009');
+    await t.will('em inglês', async () => (await t.card(1)).state.In?.lang, 'en');
   },
 
   async 'a decisão que melhora depois da pergunta entra uma vez'(open) {

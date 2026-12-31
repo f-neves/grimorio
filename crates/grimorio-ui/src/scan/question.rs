@@ -556,6 +556,7 @@ fn edition(
     let entry = batch.get(no);
     let is_unread = entry.is_some_and(Entry::is_name_unread);
     let is_likely = entry.is_some_and(Entry::is_first_likely);
+    let note = entry.and_then(|entry| lang_note(entry, &choices));
     drop(batch);
     let is_known = name.is_some() && !is_unread;
     let title = match (name, choices.is_empty()) {
@@ -594,7 +595,7 @@ fn edition(
         buttons.push(button(desk, no, Act::Copies(seen, 0), label));
     }
     buttons.extend(postpone(desk, no));
-    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let note = note.map(|note| view! { <p>{note}</p> });
     let text = view! { {note} {way_out} };
     // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
     let options = view! {
@@ -696,6 +697,22 @@ fn every_print(
         <p role="status">{text}</p>
     };
     frame(desk, no, title, text.into_any(), options, Vec::new())
+}
+
+/// O aviso da edição que não consta no idioma que se leu na carta.
+pub(super) fn lang_note(entry: &Entry, choices: &[Entered]) -> Option<String> {
+    if let [only] = choices
+        && entry.is_unnamed_lang(&only.print)
+    {
+        let other = lang_name(only.lang.as_deref().unwrap_or(ENGLISH));
+        let why = if entry.has_open_langs() {
+            "Não sei ao certo o idioma dela"
+        } else {
+            "O que li nela é de outro idioma"
+        };
+        return Some(format!("{why}. Se escolher, ela entra como {other}."));
+    }
+    in_english(entry.question()?, choices)
 }
 
 /// O aviso, se alguma opção não se conhece no idioma que se leu.

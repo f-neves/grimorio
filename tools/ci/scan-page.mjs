@@ -15,9 +15,19 @@ export const print = (name, number, { langs = [], set = 'abc', finishes = ['Nonf
   modern_footer: 'Yes',
   langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang), finishes })), ...more,
 });
-export const decision = (outcome, more = {}) => ({
+/** O que o leitor diz do idioma quando nem o nome nem o rodapé dizem: o único que a impressão tem
+ * ou, se são dois, nenhum, com os dois. */
+const unsaid = ({ Enter, AskProxy, AskPrint }) => {
+  // A certa pode estar fora da lista.
+  if (AskPrint) return { maybe_langs: ['en', 'pt'] };
+  const own = (Enter ?? AskProxy)?.langs.map(({ lang }) => lang);
+  const langs = own ? ['en', 'pt'].filter((lang) => own.includes(lang)) : [];
+  return langs.length === 1 ? { lang: { lang: langs[0], is_known: true } } : { maybe_langs: langs };
+};
+export const decision = (outcome, { lang, maybe_langs, ...more } = {}) => ({
   outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_langs: [], title: null,
   maybe_foil: false, maybe_token: false, name_distance: 0, proxies: [], ...more,
+  ...(lang ? { lang } : maybe_langs ? { maybe_langs } : unsaid(outcome)),
 });
 export const enter = (name, number) => decision({ Enter: print(name, number) });
 

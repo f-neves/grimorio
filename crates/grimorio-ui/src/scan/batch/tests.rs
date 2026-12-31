@@ -43,14 +43,32 @@ pub(super) fn print(name: &str, number: &str) -> Print {
     }
 }
 
+/// O que o leitor diz do idioma quando nem o nome nem o rodapé dizem: o único que ela tem ou, se são
+/// dois, nenhum, com os dois.
+pub(super) fn unsaid(outcome: &Outcome) -> (Option<ReadLang>, Vec<String>) {
+    let (Outcome::Enter(print) | Outcome::AskProxy(print)) = outcome else {
+        return (None, Vec::new());
+    };
+    let has = |lang: &&str| print.langs.iter().any(|known| known.lang == **lang);
+    let langs: Vec<_> = ["en", "pt"].into_iter().filter(has).collect();
+    match langs[..] {
+        [lang] => {
+            let (lang, is_known) = (lang.to_owned(), true);
+            (Some(ReadLang { lang, is_known }), Vec::new())
+        }
+        _ => (None, langs.into_iter().map(str::to_owned).collect()),
+    }
+}
+
 fn decision(outcome: Outcome) -> Decision {
+    let (lang, maybe_langs) = unsaid(&outcome);
     Decision {
         outcome,
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,
-        lang: None,
-        maybe_langs: Vec::new(),
+        lang,
+        maybe_langs,
         title: None,
         maybe_foil: false,
         maybe_token: false,
@@ -724,6 +742,7 @@ fn in_lang(mut decision: Decision, lang: &str) -> Decision {
             })
             .into();
     }
+    decision.maybe_langs = Vec::new();
     decision.lang = Some(ReadLang {
         lang: lang.to_owned(),
         is_known: true,
@@ -921,8 +940,8 @@ fn a_mixed_batch_asks_every_finish() {
 
 #[test]
 fn a_default_language_the_index_lacks_asks_too() {
-    let mut batch = with(|defaults| defaults.lang = Some("pt".to_owned()));
-    batch.decide(1, enter("Raposa", "146"));
+    let mut batch = with(|defaults| defaults.lang = Some("es".to_owned()));
+    batch.decide(1, either("Raposa", &["en", "pt"]));
     assert_eq!(asked(&batch, 1), Some(&AskWhat::Edition));
 }
 
@@ -2636,12 +2655,11 @@ fn the_title_read_shows_before_the_edition_is_known() {
 
 /// A de um idioma só entre os dois que o leitor deixou em aberto, ou a que tem os dois.
 fn either(name: &str, langs: &[&str]) -> Decision {
-    let mut decision = in_lang(enter(name, "146"), "en");
-    decision.lang = None;
-    if let Outcome::Enter(print) = &mut decision.outcome {
+    let mut outcome = in_lang(enter(name, "146"), "en").outcome;
+    if let Outcome::Enter(print) = &mut outcome {
         print.langs.retain(|known| langs.contains(&&*known.lang));
     }
-    decision
+    decision(outcome)
 }
 
 fn some_prints(numbers: &[&str]) -> Decision {
@@ -2719,6 +2737,47 @@ fn the_language_is_asked_only_when_nobody_knows_it() {
     batch.decide(2, in_lang(enter("Lobo", "88"), "pt"));
     assert_eq!(lang(&batch, 1).as_deref(), Some("en"));
     assert_eq!(lang(&batch, 2).as_deref(), Some("pt"));
+}
+
+/// O nome, ou o rodapé, em português numa edição que só consta em inglês.
+#[test]
+fn a_card_that_says_another_language_does_not_enter() {
+    for lang in [None, Some("en")] {
+        for maybe in [vec![], vec!["en", "pt"]] {
+            let mut batch = opened();
+            batch.set_defaults(&Defaults {
+                lang: lang.map(str::to_owned),
+                ..first_defaults()
+            });
+            let mut other = either("Raposa", &["en"]);
+            other.lang = None;
+            other.maybe_langs = maybe.into_iter().map(str::to_owned).collect();
+            batch.decide(1, other);
+            assert_eq!(batch.waiting(), [(Doubt::Edition, 1)]);
+            assert!(batch.get(1).is_some_and(|entry| !entry.is_first_likely()));
+            pick(&mut batch, 1, 0);
+            let lang = batch.get(1).and_then(|entry| entry.entered()?.lang.clone());
+            assert_eq!(lang.as_deref(), Some("en"));
+        }
+    }
+}
+
+#[test]
+fn only_a_single_edition_of_a_name_read_comes_marked() {
+    let is_marked = |mut decision: Decision| {
+        decision.lang = Some(ReadLang {
+            lang: "en".to_owned(),
+            is_known: false,
+        });
+        let mut batch = opened();
+        batch.decide(1, decision);
+        batch.get(1).is_some_and(super::Entry::is_first_likely)
+    };
+    assert!(is_marked(some_prints(&["146"])));
+    assert!(!is_marked(some_prints(&["146", "149"])));
+    let mut unread = some_prints(&["146"]);
+    unread.why = Why::NameNotRead;
+    assert!(!is_marked(unread));
 }
 
 #[test]
