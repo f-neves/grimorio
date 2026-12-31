@@ -16,7 +16,7 @@ use crate::{
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
     CardNo, Decision, Limits, ModernFooter, Moment, NameBook, Outcome, Print, PrintKind, PrintLang,
-    PrintLook, ProxySign, ScanIndex, ScanMode, TextLine,
+    PrintLook, ProxySign, ScanCard, ScanIndex, ScanMode, TextLine,
 };
 use grimorio_core::storage::StoreError;
 
@@ -1369,8 +1369,10 @@ fn a_small_card_never_enters_alone() {
             .collect();
         assert!(ends.iter().all(|own| entry(&own.outcome).is_none()));
         assert!(!ends[2].is_final);
-        let last = ends.last().unwrap_or_else(|| panic!("sem resposta"));
-        assert!(last.is_final);
+        // Depois do prazo a pergunta já saiu, e o que vem a seguir precisa da prova inteira.
+        let last = ends.iter().find(|own| own.is_final);
+        let last = last.unwrap_or_else(|| panic!("sem resposta"));
+        assert!(ends.last().is_some_and(|own| !own.is_final));
         let Outcome::AskPrint { prints, .. } = &last.outcome else {
             panic!("{:?}", last.outcome);
         };
@@ -1420,8 +1422,9 @@ fn weak_frames_never_mark_a_proxy() {
     };
     let last = |shots: &[Shot]| {
         let steps = steps_in(&index, &mut Session::default(), shots);
-        let mut ends = steps.into_iter().filter_map(|step| step.decision);
-        ends.next_back().unwrap_or_else(|| panic!("sem resposta"))
+        let ends: Vec<_> = steps.into_iter().filter_map(|step| step.decision).collect();
+        let own = ends.iter().find(|own| own.is_final).or(ends.last());
+        own.unwrap_or_else(|| panic!("sem resposta")).clone()
     };
     let signs = |decision: &Decision| -> Vec<_> {
         let marks = decision.proxies.iter();
@@ -1730,7 +1733,14 @@ fn a_second_code_opens_its_line() {
 /// O que a tela ouve, em poucas palavras.
 fn told(news: Vec<News>) -> Vec<String> {
     let tell = |news| match news {
-        News::Name { reading, name } => format!("{reading} nome {name}"),
+        News::Name {
+            reading,
+            name,
+            title,
+        } => {
+            let title = title.map(|title| format!(", impresso {title}"));
+            format!("{reading} nome {name}{}", title.unwrap_or_default())
+        }
         News::Unbroken { reading, from } => format!("{reading} desde {from}"),
         News::Decision { reading, decision } => {
             assert!(decision.is_final);
@@ -1893,6 +1903,127 @@ fn the_last_word_comes_once() {
     }
     let heard = tell(&mut Teller::default(), steps);
     assert_eq!(heard, ["1 desde 1", "1 pergunta soa 71 neo 50"]);
+}
+
+/// O prazo faz perguntar, e a carta continua na câmera: com as provas inteiras, ela entra.
+#[test]
+fn a_card_in_doubt_enters_when_the_proof_comes() {
+    let good = || shot("Quiet Harbor", SOA);
+    let small = || Shot {
+        height: 500.0,
+        ..good()
+    };
+    let heard = |rest: &[Shot]| {
+        let shots = [vec![small(); 30], rest.to_vec()].concat();
+        let steps = steps_of(&mut Session::default(), &shots);
+        let heard = tell(&mut Teller::default(), steps).into_iter();
+        let own = heard.filter(|own| !own.starts_with("aviso"));
+        own.collect::<Vec<_>>()
+    };
+    let asked = [
+        "1 desde 1",
+        "1 nome Quiet Harbor",
+        "1 pergunta soa 72 neo 123",
+    ];
+    assert_eq!(heard(&[good()]), asked, "um quadro bom só não basta");
+    let entered = heard(&[good(), good(), good()]);
+    assert_eq!(entered[..3], asked);
+    assert_eq!(entered[3..], ["1 entra soa 72"]);
+    // A que desmente segue desmentindo.
+    let other = shot("Quiet Harbor", NEO);
+    assert_eq!(heard(&[other, good(), good(), good()]), asked);
+}
+
+/// O que a tela ouve se estas forem as respostas de uma leitura só, todas finais.
+fn told_after(outcomes: Vec<(Outcome, bool)>) -> Vec<String> {
+    let index = fake();
+    let steps = steps_of(&mut Session::default(), &[shot("Quiet Harbor", SOA)]);
+    let step = |(outcome, is_named): (Outcome, bool)| {
+        let mut decision = steps[0].decision.clone().unwrap_or_else(|| panic!("?"));
+        let first = match &outcome {
+            Outcome::Enter(print) | Outcome::AskProxy(print) => Some(print.card),
+            Outcome::AskPrint { prints, .. } => prints.first().map(|print| print.card),
+            _ => None,
+        };
+        let card = first.filter(|_| is_named);
+        decision.card = card.map(|card| ScanCard {
+            card,
+            ..decision.card.clone().unwrap_or_else(|| panic!("?"))
+        });
+        (decision.outcome, decision.is_final) = (outcome, true);
+        Step {
+            decision: Some(decision),
+            ..steps[0].clone()
+        }
+    };
+    let steps = outcomes.into_iter().map(step).collect();
+    let mut heard = tell_in(&index, &mut Teller::default(), steps);
+    assert_eq!(heard.remove(0), "1 desde 1");
+    heard
+}
+
+#[test]
+fn a_doubt_only_changes_for_the_better() {
+    let all = fake().prints;
+    let find = |set: &str, number: &str| {
+        let mut all = all.iter();
+        let own = all.find(|print| print.set == set && print.number == number);
+        own.unwrap_or_else(|| panic!("{set} {number}")).clone()
+    };
+    let enter = |set, number| (Outcome::Enter(Box::new(find(set, number))), true);
+    let ask = |prints: &[(&str, &str)], has_more, is_named| {
+        let prints = prints.iter().map(|(set, number)| find(set, number));
+        let prints = prints.collect();
+        (Outcome::AskPrint { prints, has_more }, is_named)
+    };
+    let harbor = [("soa", "72"), ("neo", "123")];
+    let both = [("soa", "71"), ("soa", "72"), ("neo", "123")];
+    let question = "1 pergunta soa 72 neo 123";
+    // A mesma carta entra, ainda que por uma impressão que não estava na lista.
+    let heard = told_after(vec![ask(&harbor[..1], false, true), enter("neo", "123")]);
+    assert_eq!(heard, ["1 pergunta soa 72", "1 entra neo 123"]);
+    // Outra carta, posta no lugar sem a câmera ver, não apaga a pergunta: com o nome, sem ele, e com a
+    // lista cortada.
+    for (has_more, is_named) in [(false, true), (false, false), (true, true), (true, false)] {
+        let doubt = ask(&harbor, has_more, is_named);
+        let heard = told_after(vec![doubt.clone(), enter("soa", "71")]);
+        assert_eq!(heard, [question], "{has_more} {is_named}");
+        assert_eq!(told_after(vec![doubt, enter("soa", "72")]).len(), 2);
+    }
+    // Sem nome e com duas cartas na lista, só a impressão que estava nela.
+    let doubt = || ask(&both, false, false);
+    assert_eq!(told_after(vec![doubt(), enter("neo", "50")]).len(), 1);
+    assert_eq!(told_after(vec![doubt(), enter("soa", "71")]).len(), 2);
+    // A pergunta encolhe uma vez, e depois só a entrada a muda. O que entrou não muda mais.
+    let heard = told_after(vec![
+        (Outcome::NoAnswer, false),
+        doubt(),
+        ask(&harbor, false, true),
+        ask(&harbor[..1], false, true),
+        enter("soa", "72"),
+        enter("neo", "123"),
+        doubt(),
+        (Outcome::NoAnswer, false),
+    ]);
+    let last = [question, "1 entra soa 72"];
+    assert_eq!(heard[heard.len() - 2..], last);
+    assert_eq!(heard.len(), 4, "{heard:?}");
+    // Nem maior, nem igual, nem com outra opção.
+    let small = || ask(&harbor, false, true);
+    for other in [small(), doubt(), ask(&[("soa", "71")], false, true)] {
+        assert_eq!(told_after(vec![small(), other]), [question]);
+    }
+    // Cortada, a lista de duas cartas não encolhe; a de uma, sim.
+    let cut = ask(&both, true, false);
+    assert_eq!(told_after(vec![cut, small()]).len(), 1);
+    let cut = ask(&harbor, true, true);
+    assert_eq!(
+        told_after(vec![cut, ask(&harbor[..1], false, true)]).len(),
+        2
+    );
+    let proxy = || (Outcome::AskProxy(Box::new(find("soa", "72"))), true);
+    let heard = told_after(vec![small(), proxy(), proxy(), enter("soa", "72")]);
+    assert_eq!(heard.len(), 3, "{heard:?}");
 }
 
 #[test]
@@ -2095,4 +2226,29 @@ fn a_modern_foot_read_after_the_entry_is_told() {
     );
     // O sinal que já veio com a resposta não se repete.
     assert_eq!(heard(&[modern, modern, modern]), [enters]);
+}
+
+/// Uma carta que saiu também com outro nome impresso, numa edição só.
+#[test]
+fn the_printed_name_goes_with_the_usual_one() {
+    let mut index = fake();
+    index.names = NameBook::new([
+        ("Quiet Harbor", CardNo(2), "en"),
+        ("Moonlit Bastion", CardNo(2), "en"),
+    ]);
+    index.prints.retain(|print| print.card == CardNo(2));
+    index.prints[1].titles = vec!["Moonlit Bastion".to_owned()];
+    let first_name = |names: &[&str]| {
+        let (mut session, mut teller) = (Session::default(), Teller::default());
+        let shots: Vec<Shot> = names.iter().map(|name| shot(name, "")).collect();
+        let steps = steps_in(&index, &mut session, &shots);
+        let heard = tell(&mut teller, steps);
+        heard.into_iter().find(|own| own.contains("nome"))
+    };
+    let usual = Some("1 nome Quiet Harbor".to_owned());
+    let printed = Some("1 nome Quiet Harbor, impresso Moonlit Bastion".to_owned());
+    assert_eq!(first_name(&["Moonlit Bastion"]), printed);
+    assert_eq!(first_name(&["Quiet Harbor"]), usual);
+    // Com uma letra de diferença não se diz qual está na carta.
+    assert_eq!(first_name(&["Moonlit Bastiom"]), usual);
 }

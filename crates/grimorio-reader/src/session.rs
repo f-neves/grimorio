@@ -363,6 +363,13 @@ impl Session {
         index: &dyn ScanIndex,
         limits: &Limits,
     ) -> Result<Decision, StoreError> {
+        // O prazo já passou, e a pergunta já saiu. O que vier depois precisa das provas inteiras, sem ele.
+        let patient = Limits {
+            patience_ms: u64::MAX,
+            ..limits.clone()
+        };
+        let is_again = self.is_answered;
+        let limits = if is_again { &patient } else { limits };
         let mut decision = self.card.decide(now, index, limits, &[])?;
         let is_proved = matches!(
             decision.outcome,

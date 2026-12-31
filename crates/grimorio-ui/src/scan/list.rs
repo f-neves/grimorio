@@ -5,8 +5,9 @@ use leptos::prelude::*;
 use super::{
     CardState, Out,
     batch::Entry,
+    card::printed_name,
     steady::{Act, aim, aim_at, steady_button},
-    view::{Desk, code, name_of, proxy, told},
+    view::{Desk, alias, code, name_of, proxy, told},
 };
 use crate::{collection_list::counted, shell::ScreenHeader};
 
@@ -101,6 +102,7 @@ fn line(desk: Desk, no: u32) -> impl IntoView {
         <li class="scan-line">
             <div>
                 <h3>{name}</h3>
+                {move || entry.read().as_ref().and_then(alias).map(|alias| view! { <p>{alias}</p> })}
                 <p>{place} {text}</p>
             </div>
             <div class="scan-acts">{button(0)} {button(1)} {button(2)} {button(3)}</div>
@@ -149,7 +151,10 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         let batch = batch.read();
         let many = batch.many();
         let many = many.iter();
-        let many = many.map(|(print, copies)| format!("{}, {}: {copies}", print.name, code(print)));
+        let many = many.map(|(print, copies)| {
+            let name = printed_name(print).unwrap_or(&print.name);
+            format!("{name}, {}: {copies}", code(print))
+        });
         let many = many.collect::<Vec<_>>().join(" · ");
         (!many.is_empty()).then(|| view! { <p>{format!("Entraram mais de uma vez: {many}.")}</p> })
     };

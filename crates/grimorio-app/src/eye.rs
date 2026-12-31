@@ -575,7 +575,8 @@ impl Visit {
                 _ => {}
             }
             (self.tell)(heard(one));
-            let began = self.began.filter(|(own, _)| Some(*own) == answered);
+            // A resposta melhor, que pode vir depois, não conta outra vez.
+            let began = self.began.take_if(|(own, _)| Some(*own) == answered);
             if let Some((reading, began)) = began.filter(|_| self.is_measuring) {
                 (self.tell)(Heard::Took {
                     reading: number(reading),
@@ -601,9 +602,14 @@ const INDEX_FAILED: &str = "O índice de cartas da câmera não abriu.";
 
 fn heard(news: News) -> Heard {
     match news {
-        News::Name { reading, name } => Heard::Name {
+        News::Name {
+            reading,
+            name,
+            title,
+        } => Heard::Name {
             reading: number(reading),
             name,
+            title,
         },
         News::Unbroken { reading, from } => Heard::Unbroken {
             reading: number(reading),

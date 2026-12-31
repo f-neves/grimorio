@@ -11,7 +11,7 @@ use leptos::{ev, prelude::*, task::spawn_local_scoped_with_cancellation};
 
 use super::{
     steady::{Act, aim, steady},
-    view::Desk,
+    view::{Desk, whose},
 };
 use crate::add_card::trouble;
 
@@ -114,7 +114,8 @@ pub(super) fn hunt(desk: Desk, no: u32) -> AnyView {
     };
     view! {
         <div class="scan-question">
-            <h2 class="scan-title" tabindex="-1">
+            {whose(desk, Some(no))}
+            <h2 class="scan-title" tabindex="-1" aria-describedby="scan-whose">
                 "Que carta é?"
             </h2>
             <form class="scan-hunt" on:submit=submit>
