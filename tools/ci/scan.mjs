@@ -1439,6 +1439,10 @@ const CASES = {
       const editions = [fox('146'), fox('149', {})];
       const t = await open({ width: 360, height, letter, storage: { 'leitor-edicoes': JSON.stringify(editions) } });
       await t.start();
+      // O que se leu aparece antes de se saber a edição.
+      await t.read({ leu: 1, nome: 'Raposa do Vale', impresso: 'Sentinela da Aurora Que Não Se Apaga' });
+      await t.title('Sentinela da Aurora Que Não Se Apaga');
+      await t.says('É a Raposa do Vale', '.scan-alias');
       await t.read({ leu: 1, decisao: decision({ Enter: fox('146') }, { lang: LANG }) });
       await t.title('Sentinela da Aurora Que Não Se Apaga');
       await t.says('É a Raposa do Vale', '.scan-alias');

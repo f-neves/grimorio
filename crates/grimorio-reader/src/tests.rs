@@ -1731,7 +1731,14 @@ fn a_second_code_opens_its_line() {
 /// O que a tela ouve, em poucas palavras.
 fn told(news: Vec<News>) -> Vec<String> {
     let tell = |news| match news {
-        News::Name { reading, name } => format!("{reading} nome {name}"),
+        News::Name {
+            reading,
+            name,
+            title,
+        } => {
+            let title = title.map(|title| format!(", impresso {title}"));
+            format!("{reading} nome {name}{}", title.unwrap_or_default())
+        }
         News::Unbroken { reading, from } => format!("{reading} desde {from}"),
         News::Decision { reading, decision } => {
             assert!(decision.is_final);
@@ -2096,4 +2103,29 @@ fn a_modern_foot_read_after_the_entry_is_told() {
     );
     // O sinal que já veio com a resposta não se repete.
     assert_eq!(heard(&[modern, modern, modern]), [enters]);
+}
+
+/// Uma carta que saiu também com outro nome impresso, numa edição só.
+#[test]
+fn the_printed_name_goes_with_the_usual_one() {
+    let mut index = fake();
+    index.names = NameBook::new([
+        ("Quiet Harbor", CardNo(2), "en"),
+        ("Moonlit Bastion", CardNo(2), "en"),
+    ]);
+    index.prints.retain(|print| print.card == CardNo(2));
+    index.prints[1].titles = vec!["Moonlit Bastion".to_owned()];
+    let first_name = |names: &[&str]| {
+        let (mut session, mut teller) = (Session::default(), Teller::default());
+        let shots: Vec<Shot> = names.iter().map(|name| shot(name, "")).collect();
+        let steps = steps_in(&index, &mut session, &shots);
+        let heard = tell(&mut teller, steps);
+        heard.into_iter().find(|own| own.contains("nome"))
+    };
+    let usual = Some("1 nome Quiet Harbor".to_owned());
+    let printed = Some("1 nome Quiet Harbor, impresso Moonlit Bastion".to_owned());
+    assert_eq!(first_name(&["Moonlit Bastion"]), printed);
+    assert_eq!(first_name(&["Quiet Harbor"]), usual);
+    // Com uma letra de diferença não se diz qual está na carta.
+    assert_eq!(first_name(&["Moonlit Bastiom"]), usual);
 }

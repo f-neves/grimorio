@@ -239,7 +239,7 @@ fn decide(batch: &mut Batch, reading: u32, decision: Decision) -> Option<u32> {
 }
 
 fn named(batch: &mut Batch, reading: u32, name: String) -> Option<u32> {
-    moved(batch, reading, |batch| batch.named(reading, name))
+    moved(batch, reading, |batch| batch.named(reading, name, None))
 }
 
 fn gone(batch: &mut Batch, reading: u32) -> Option<u32> {
@@ -270,7 +270,7 @@ fn pick(batch: &mut Batch, no: u32, at: usize) {
 #[test]
 fn a_sure_card_enters_once() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     assert_eq!(decide(&mut batch, 1, enter("Raposa", "146")), Some(1));
     assert_eq!(save(&mut batch, 1), [1]);
     // A mesma resposta de novo, ou outra, não mexe na que entrou.
@@ -292,8 +292,8 @@ fn an_answer_that_may_still_change_is_not_used() {
 #[test]
 fn a_late_answer_goes_to_its_own_card() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
-    batch.named(2, "Coruja".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
+    batch.named(2, "Coruja".to_owned(), None);
     assert_eq!(decide(&mut batch, 1, enter("Raposa", "146")), Some(1));
     let current = batch
         .current()
@@ -302,22 +302,22 @@ fn a_late_answer_goes_to_its_own_card() {
     assert!(is_in(&batch, 1));
     // Até a de uma carta de que ainda não se tinha ouvido falar.
     let mut batch = opened();
-    batch.named(2, "Coruja".to_owned());
-    batch.named(1, "Raposa".to_owned());
+    batch.named(2, "Coruja".to_owned(), None);
+    batch.named(1, "Raposa".to_owned(), None);
     assert_eq!(batch.current().map(|entry| entry.no), Some(2));
 }
 
 #[test]
 fn a_card_that_left_becomes_a_question_until_the_answer_comes() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     assert_eq!(gone(&mut batch, 1), Some(1));
     assert_eq!(batch.asking(), Some(1));
     assert_eq!(decide(&mut batch, 1, enter("Raposa", "146")), Some(1));
     assert_eq!(batch.asking(), None);
     assert!(is_in(&batch, 1));
     // Respondida pela pessoa, a resposta atrasada não vale mais.
-    batch.named(2, "Coruja".to_owned());
+    batch.named(2, "Coruja".to_owned(), None);
     batch.gone(2);
     batch.drop_card(2, Out::Dropped);
     assert_eq!(decide(&mut batch, 2, enter("Coruja", "12")), None);
@@ -349,12 +349,12 @@ fn the_same_card_twice_in_a_row_is_one_question() {
     batch.decide(1, enter("Raposa", "146"));
     // Uma leitura sem nome entre as duas, como a da mão na frente, não as separa.
     batch.decide(2, decision(Outcome::NoAnswer));
-    batch.named(3, "Raposa".to_owned());
+    batch.named(3, "Raposa".to_owned(), None);
     batch.decide(3, enter("Raposa", "146"));
     assert_eq!(repeats(&batch, 3), Some(1));
     // As vezes seguintes só contam.
     for reading in [4, 5] {
-        batch.named(reading, "Raposa".to_owned());
+        batch.named(reading, "Raposa".to_owned(), None);
         batch.decide(reading, enter("Raposa", "146"));
         batch.gone(reading);
         batch.decide(reading, enter("Raposa", "146"));
@@ -395,7 +395,7 @@ fn nothing_enters_beside_the_same_name_without_an_edition() {
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
     // Da segunda só o nome chegou, até agora.
-    batch.named(2, "Raposa".to_owned());
+    batch.named(2, "Raposa".to_owned(), None);
     batch.decide(3, enter("Raposa", "146"));
     assert_eq!(repeats(&batch, 3), Some(1));
     batch.decide(2, enter("Raposa", "146"));
@@ -410,7 +410,7 @@ fn nothing_enters_beside_the_same_name_without_an_edition() {
     );
     // Sem outra antes, a que esperava é a primeira, e a de depois é que é a repetida.
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     batch.decide(2, enter("Raposa", "146"));
     assert_eq!(repeats(&batch, 2), Some(1));
     batch.decide(1, enter("Raposa", "146"));
@@ -702,7 +702,7 @@ fn a_batch_ends_only_with_everything_answered_and_saved() {
     assert!(!batch.can_finish());
     save(&mut batch, 1);
     assert!(batch.can_finish());
-    batch.named(2, "Coruja".to_owned());
+    batch.named(2, "Coruja".to_owned(), None);
     assert!(!batch.can_finish());
     batch.take_touched();
     batch.leave();
@@ -970,7 +970,7 @@ fn copies(batch: &Batch) -> u32 {
 fn among_equals_one_never_asks_if_it_is_the_same() {
     // Da primeira só o nome chegou, e a decisão dela vem depois da segunda, noutro idioma.
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     batch.decide(2, in_lang(enter("Raposa", "146"), "pt"));
     assert_eq!(repeats(&batch, 2), Some(1));
     batch.decide(1, enter("Raposa", "146"));
@@ -979,8 +979,8 @@ fn among_equals_one_never_asks_if_it_is_the_same() {
     assert_eq!(copies(&batch), 1);
     // A segunda ainda se lê quando a primeira se decide: é ela que se compara depois.
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
-    batch.named(2, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
+    batch.named(2, "Raposa".to_owned(), None);
     batch.decide(1, enter("Raposa", "146"));
     assert!(is_in(&batch, 1));
     batch.decide(2, enter("Raposa", "146"));
@@ -999,7 +999,7 @@ fn among_equals_one_never_asks_if_it_is_the_same() {
 #[test]
 fn the_repeated_of_a_card_that_was_another_still_asks() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     batch.decide(2, enter("Raposa", "146"));
     assert!(batch.repeated(2).is_some());
     batch.decide(1, enter("Coruja", "12"));
@@ -1055,7 +1055,7 @@ fn an_edition_from_the_search_still_asks_the_copies() {
 #[test]
 fn prints_of_different_cards_have_no_name() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     let prints = vec![print("Raposa", "146"), print("Coruja", "12")];
     let has_more = false;
     batch.decide(1, decision(Outcome::AskPrint { prints, has_more }));
@@ -1203,7 +1203,7 @@ fn a_correction_changes_only_what_was_asked() {
 #[test]
 fn new_defaults_are_for_the_next_cards() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     let mut defaults = first_defaults();
     worn(&mut defaults);
     batch.set_defaults(&defaults);
@@ -1632,7 +1632,7 @@ fn what_was_read_of_an_unknown_card_stays_with_it() {
     // Leu-se mais dela, e isso se guarda. O mesmo de novo, não.
     assert_eq!(decide(&mut batch, 1, read.clone()), Some(1));
     assert_eq!(decide(&mut batch, 1, read.clone()), None);
-    batch.named(2, "Raposa".to_owned());
+    batch.named(2, "Raposa".to_owned(), None);
     batch.decide(2, read);
     for no in [1, 2] {
         save(&mut batch, no);
@@ -1676,9 +1676,9 @@ fn only_the_name_read_still_has_the_language_of_the_batch() {
         lang: Some(lang.clone()),
         ..first_defaults()
     });
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     batch.gone(1);
-    batch.named(2, "Coruja".to_owned());
+    batch.named(2, "Coruja".to_owned(), None);
     batch.decide(2, decision(Outcome::NoAnswer));
     for no in [1, 2] {
         let question = batch.get(no).and_then(|entry| entry.question());
@@ -1781,7 +1781,7 @@ fn a_late_answer_between_two_equals_asks_for_both() {
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
     save(&mut batch, 1);
-    batch.named(2, "Coruja".to_owned());
+    batch.named(2, "Coruja".to_owned(), None);
     batch.decide(3, enter("Raposa", "146"));
     // A do meio ainda pode mudar: não separa as duas.
     assert_eq!(repeats(&batch, 3), Some(1));
@@ -1817,7 +1817,7 @@ fn a_card_that_came_back_is_followed_to_the_first() {
 fn the_same_as_a_card_that_changed_asks_again() {
     // E
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     batch.decide(2, enter("Raposa", "146"));
     count(&mut batch, 2, 0);
     assert_eq!((same(&batch, 2), batch.asking()), (Some(1), None));
@@ -1861,7 +1861,7 @@ fn undoing_a_card_asks_about_the_same_ones() {
 #[test]
 fn the_same_never_goes_around() {
     let mut batch = opened();
-    batch.named(1, "Raposa".to_owned());
+    batch.named(1, "Raposa".to_owned(), None);
     batch.decide(2, enter("Raposa", "146"));
     count(&mut batch, 2, 0);
     // A primeira nunca se pergunta se é a segunda, que já é ela.
@@ -1924,7 +1924,7 @@ fn an_edition_is_for_one_reading() {
     // H
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
-    batch.named(2, "Raposa".to_owned());
+    batch.named(2, "Raposa".to_owned(), None);
     batch.decide(2, enter("Raposa", "146"));
     let seen = batch.copies_asked(2).expect("a pergunta").seen;
     batch.decide(3, enter("Raposa", "146"));
@@ -2078,7 +2078,7 @@ fn the_same_holds_while_the_other_is_the_card_that_was_seen() {
     // 053, 3: só o nome da primeira se sabia quando a pessoa respondeu.
     for (number, is_asked) in [("146", false), ("149", true)] {
         let mut batch = opened();
-        batch.named(1, "Raposa".to_owned());
+        batch.named(1, "Raposa".to_owned(), None);
         batch.decide(2, enter("Raposa", "146"));
         count(&mut batch, 2, 0);
         batch.decide(1, enter("Raposa", number));
@@ -2089,7 +2089,7 @@ fn the_same_holds_while_the_other_is_the_card_that_was_seen() {
     // Da segunda também só o nome, sem outras edições possíveis ou com elas.
     for has_more in [false, true] {
         let mut batch = opened();
-        batch.named(1, "Raposa".to_owned());
+        batch.named(1, "Raposa".to_owned(), None);
         let outcome = Outcome::AskPrint {
             prints: vec![print("Raposa", "146")],
             has_more: true,
@@ -2097,7 +2097,7 @@ fn the_same_holds_while_the_other_is_the_card_that_was_seen() {
         if has_more {
             batch.decide(2, decision(outcome));
         } else {
-            batch.named(2, "Raposa".to_owned());
+            batch.named(2, "Raposa".to_owned(), None);
             batch.gone(2);
         }
         let seen = batch.repeated(2).expect("a mesma");
@@ -2198,7 +2198,7 @@ fn the_mark_tells_two_questions_apart_by_the_name() {
     // 053, 7: a mesma pergunta, sem opções, de duas cartas.
     let named = |name: &str| {
         let mut batch = opened();
-        batch.named(1, name.to_owned());
+        batch.named(1, name.to_owned(), None);
         batch.gone(1);
         batch
     };
@@ -2290,7 +2290,7 @@ fn every_state_comes_back_from_the_bank() {
     batch.decide(8, in_lang(enter("Lobo", "88"), "pt"));
     batch.decide(9, starred);
     pick(&mut batch, 9, 0);
-    batch.named(10, "Ponte".to_owned());
+    batch.named(10, "Ponte".to_owned(), None);
     batch.gone(10);
     batch.decide(11, enter("Corvo", "5"));
     batch.undo(11);
@@ -2560,7 +2560,7 @@ fn a_marked_question_is_still_the_same_card() {
     assert!(batch.repeated(2).is_some());
     batch.set_proxy(2, true);
     assert!(batch.repeated(2).is_some());
-    batch.named(3, "Coruja".to_owned());
+    batch.named(3, "Coruja".to_owned(), None);
     batch.gone(3);
     batch.set_proxy(3, true);
     batch.decide(3, enter("Coruja", "12"));
@@ -2595,4 +2595,39 @@ fn the_printed_name_is_the_one_in_front() {
     assert_eq!(printed_name(&both), Some("Cavaleiro do Vale"));
     assert_eq!(printed_name(&titled(&[back])), Some(back));
     assert_eq!(printed_name(&titled(&[])), None);
+}
+
+/// O impresso aparece assim que se lê, e some com a decisão de outra carta.
+#[test]
+fn the_title_read_shows_before_the_edition_is_known() {
+    let with = |title: Option<&str>, name: &str| {
+        let mut batch = opened();
+        batch.named(1, "Raposa".to_owned(), Some("Cavaleiro do Vale"));
+        assert_eq!(
+            batch.get(1).and_then(|entry| entry.printed()),
+            Some("Cavaleiro do Vale")
+        );
+        let title = title.map(str::to_owned);
+        batch.decide(
+            1,
+            Decision {
+                title,
+                ..doubt(name)
+            },
+        );
+        batch
+            .get(1)
+            .and_then(|entry| entry.printed())
+            .map(str::to_owned)
+    };
+    assert_eq!(with(None, "Raposa").as_deref(), Some("Cavaleiro do Vale"));
+    assert_eq!(
+        with(Some("Amigo Fiel"), "Raposa").as_deref(),
+        Some("Amigo Fiel")
+    );
+    assert_eq!(with(None, "Coruja"), None);
+
+    let mut batch = opened();
+    batch.named(1, "Raposa // Lobo".to_owned(), Some("Raposa"));
+    assert_eq!(batch.get(1).and_then(|entry| entry.printed()), None);
 }

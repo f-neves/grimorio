@@ -187,9 +187,19 @@ pub(super) struct KeptBatch {
 /// faces, o da frente: os títulos vêm em ordem alfabética, e só o das duas juntas diz qual é ela. Nada,
 /// se é o de sempre.
 pub(super) fn printed_name(print: &Print) -> Option<&str> {
-    let front = |name| str::split(name, " // ").next();
     let mut titles = print.titles.iter();
     let whole = titles.find(|title| title.contains(" // "));
-    let title = front(whole.or(print.titles.first())?)?;
-    (front(&print.name) != Some(title)).then_some(title)
+    let title = front(whole.or(print.titles.first())?);
+    (front(&print.name) != title).then_some(title)
+}
+
+/// O nome que se leu, `title`, se não é o de sempre, `name`.
+pub(super) fn front_name(title: &str, name: &str) -> Option<String> {
+    let title = front(title);
+    (front(name) != title).then(|| title.to_owned())
+}
+
+/// O nome da face da frente.
+fn front(name: &str) -> &str {
+    name.split_once(" // ").map_or(name, |(front, _)| front)
 }

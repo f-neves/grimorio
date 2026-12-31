@@ -559,8 +559,13 @@ impl Desk {
             return;
         }
         match event {
-            ReaderEvent::Name { reading, name } => {
-                self.batch.update(|batch| batch.named(reading, name));
+            ReaderEvent::Name {
+                reading,
+                name,
+                title,
+            } => {
+                self.batch
+                    .update(|batch| batch.named(reading, name, title.as_deref()));
                 self.see(reading);
             }
             ReaderEvent::Unbroken { reading, from } => {

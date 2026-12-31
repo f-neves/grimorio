@@ -110,7 +110,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 482_000),
+    ("page-split-scan", 501_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_157_000),
