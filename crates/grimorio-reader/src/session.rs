@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::scan::{
-    CardReading, Decision, FrameText, Limits, Moment, Outcome, Print, ScanIndex, TextLine, Why,
+    CardReading, Decision, FrameText, Limits, Moment, Outcome, Print, ProxySign, ScanIndex,
+    TextLine, Why,
 };
 use grimorio_core::storage::StoreError;
 
@@ -177,6 +178,8 @@ pub struct Session {
     near: Option<CardReading>,
     /// O que entraria com um quadro sozinho, e quantos quadros dizem cada coisa.
     clean: BTreeMap<Vec<(String, String)>, usize>,
+    /// Destes, quantos trazem sozinhos a certeza de proxy.
+    clean_proxies: BTreeMap<Vec<(String, String)>, usize>,
     reading: u64,
     seq: u64,
     seen: Seen,
@@ -400,9 +403,14 @@ impl Session {
         let mut decision = self.card.decide(now, index, limits, &[])?;
         let mut is_proved = !proved(&decision.outcome).is_empty();
         if let Some(near) = self.near.as_ref().filter(|_| !is_proved) {
-            let own = near.decide(now, index, limits, &[])?;
+            let mut own = near.decide(now, index, limits, &[])?;
             let prints = proved(&own.outcome);
             if self.clean.get(&prints).is_some_and(|times| *times >= CLEAN) {
+                // A marca certa pede os mesmos três quadros que a entrada.
+                let proxies = self.clean_proxies.get(&prints);
+                if is_sure_proxy(&own) && proxies.is_none_or(|times| *times < CLEAN) {
+                    own = doubtful(own);
+                }
                 (decision, is_proved) = (own, true);
             }
         }
@@ -485,8 +493,12 @@ impl Session {
             };
             alone.push(&text, index);
         }
-        let prints = proved(&alone.decide(now, index, limits, &[])?.outcome);
+        let decision = alone.decide(now, index, limits, &[])?;
+        let prints = proved(&decision.outcome);
         if !prints.is_empty() {
+            if is_sure_proxy(&decision) {
+                *self.clean_proxies.entry(prints.clone()).or_default() += 1;
+            }
             *self.clean.entry(prints).or_default() += 1;
         }
         Ok(())
@@ -515,6 +527,25 @@ impl Session {
         self.sum(&text, weight, index);
         self.seen.add(&text);
     }
+}
+
+fn is_sure_proxy(decision: &Decision) -> bool {
+    let mut marks = decision.proxies.iter();
+    marks.any(|mark| mark.sign == ProxySign::Certain)
+}
+
+/// A mesma resposta com o sinal de proxy em dúvida. Quem responde é a pessoa, e só depois do prazo:
+/// outro quadro ainda pode dar a certeza.
+fn doubtful(mut decision: Decision) -> Decision {
+    decision.doubt_proxies();
+    decision.outcome = match decision.outcome {
+        Outcome::Enter(print) => {
+            decision.is_final = false;
+            Outcome::AskProxy(print)
+        }
+        outcome => outcome,
+    };
+    decision
 }
 
 /// As impressões da resposta que não precisa de mais prova, pela edição e pelo número, ou a carta no modo

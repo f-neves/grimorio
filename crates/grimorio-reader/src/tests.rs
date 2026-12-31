@@ -2233,6 +2233,33 @@ fn a_written_proxy_waits_for_the_last_word() {
     assert!(marked.iter().all(|one| one.ends_with("Certain Printed")));
 }
 
+/// Entre 600 e 650 pontos, a marca certa de proxy pede três quadros, como a entrada.
+#[test]
+fn a_card_a_bit_small_needs_three_frames_to_be_a_proxy() {
+    let index = with_old();
+    let (old, modern) = ("195/215 C", "195/215 C\nOLD EN");
+    let last = |height: f32, foots: &[&str]| {
+        let own = |foot: &&str| Shot {
+            height,
+            ..shot("Quiet Harbor", foot)
+        };
+        let shots: Vec<Shot> = foots.iter().map(own).collect();
+        let step = steps_in(&index, &mut Session::default(), &shots).pop();
+        let decision = step.and_then(|step| step.decision);
+        let decision = decision.unwrap_or_else(|| panic!("sem decisão"));
+        let is_entry = matches!(decision.outcome, Outcome::Enter(_));
+        let signs: Vec<_> = decision.proxies.iter().map(|mark| mark.sign).collect();
+        (is_entry, signs)
+    };
+    let (sure, doubt) = (vec![ProxySign::Certain], vec![ProxySign::Doubt]);
+    assert_eq!(last(700.0, &[old, modern, modern]), (true, sure.clone()));
+    assert_eq!(last(620.0, &[old, modern, modern]), (false, doubt.clone()));
+    assert_eq!(last(620.0, &[old, old, modern]), (false, doubt));
+    assert_eq!(last(620.0, &[old, old, old]), (true, Vec::new()));
+    assert_eq!(last(620.0, &[modern; 3]), (true, sure.clone()));
+    assert_eq!(last(620.0, &[old, modern, modern, modern]), (true, sure));
+}
+
 /// O rodapé moderno numa carta antiga, que só se leu depois de ela entrar.
 #[test]
 fn a_modern_foot_read_after_the_entry_is_told() {
