@@ -1411,10 +1411,35 @@ pub(super) fn whose(desk: Desk, no: Option<u32>) -> impl IntoView {
     }
 }
 
+/// O que se diz da carta de agora, ou da leva.
+fn current_text(desk: Desk) -> String {
+    if let Some(error) = desk.load_error.get() {
+        return format!(
+            "Não consegui ler a leva guardada. {}",
+            desk.access.explain(&error)
+        );
+    }
+    let batch = desk.batch.read();
+    if batch.is_ending() {
+        return "Terminando a leva…".to_owned();
+    }
+    if let Some(error) = batch.end_error() {
+        return format!("A leva não terminou. {}", desk.access.explain(error));
+    }
+    let again = desk.again.read();
+    match batch.current() {
+        Some(entry) if entry.error.is_none() => match again.as_ref() {
+            Some(again) if again.no == entry.no => again.text(desk.is_running.get()),
+            _ => told(entry, desk.has_card.get(), desk.access),
+        },
+        Some(entry) => told(entry, desk.has_card.get(), desk.access),
+        None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
+    }
+}
+
 /// A carta da câmera, com os botões dela.
 fn current_card(desk: Desk) -> AnyView {
     let Desk {
-        access,
         batch,
         has_card,
         is_running,
@@ -1427,30 +1452,7 @@ fn current_card(desk: Desk) -> AnyView {
         None if is_running.get() => "Ponha a carta na moldura".to_owned(),
         None => "Pronto para ler".to_owned(),
     };
-    let text = move || {
-        if let Some(error) = desk.load_error.get() {
-            return format!(
-                "Não consegui ler a leva guardada. {}",
-                access.explain(&error)
-            );
-        }
-        let batch = batch.read();
-        if batch.is_ending() {
-            return "Terminando a leva…".to_owned();
-        }
-        if let Some(error) = batch.end_error() {
-            return format!("A leva não terminou. {}", access.explain(error));
-        }
-        let again = desk.again.read();
-        match batch.current() {
-            Some(entry) if entry.error.is_none() => match again.as_ref() {
-                Some(again) if again.no == entry.no => again.text(is_running.get()),
-                _ => told(entry, has_card.get(), access),
-            },
-            Some(entry) => told(entry, has_card.get(), access),
-            None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
-        }
-    };
+    let text = move || current_text(desk);
     let has_entered = move || {
         let batch = batch.read();
         let is_open = !batch.is_ending() && batch.end_error().is_none();

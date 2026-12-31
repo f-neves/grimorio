@@ -627,7 +627,7 @@ async function race(t, seed) {
           await touch(what);
           await sleep(60);
         } else if (!(await pressOne([...ANSWERS, ...PERMITS]))) await t.run('history.back()');
-      } else if (!(await pressOne(ANSWERS, '.scan-check button'))) await touch(`document.querySelector('.scan-check button')`);
+      } else if (!(await pressOne(ANSWERS, '.scan-check button'))) await touch(`document.querySelector('.scan-check .scan-option, .scan-check .scan-pair button:not(.away)')`);
     }
     return toCamera();
   };
@@ -999,7 +999,10 @@ async function race(t, seed) {
   const answerLate = async (at = Math.floor(roll() * late.length)) => {
     const [answer] = late.splice(at, 1);
     const read = cards.get(base + answer.leu);
-    Object.assign(read, { isLate: false, ...read.late });
+    // Com a pergunta dela aberta, vale o que a pessoa escolhe: o que chega não conta.
+    const { asking, acts } = await look();
+    const isOpen = asking > 0 && acts.findLast(([no]) => no)?.[0] === base + answer.leu;
+    Object.assign(read, { isLate: false, ...(isOpen ? {} : read.late) });
     log.push(`a decisão atrasada da ${base + answer.leu}`);
     await t.read(answer);
   };

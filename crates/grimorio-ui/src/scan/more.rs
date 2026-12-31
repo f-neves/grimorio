@@ -59,15 +59,21 @@ fn part(title: &'static str, note: AnyView, inside: Vec<AnyView>) -> AnyView {
     .into_any()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Na leva, ou ainda pode vir a estar.
+    Here,
+    /// Cancelada, com o que se sabe dela.
+    Canceled,
+    Out,
+}
+
 /// O que há para escolher. Enquanto isto não muda, os botões são os mesmos.
 #[derive(Clone, PartialEq)]
 struct Choices {
     asks: bool,
     is_named: bool,
-    /// Ainda está na leva, ou pode vir a estar?
-    is_here: bool,
-    /// Cancelada, com o que se sabe dela.
-    can_return: bool,
+    place: Place,
     /// Do que está na leva: os idiomas, os que não se conhecem nesta edição e os acabamentos.
     own: Option<(Vec<String>, Option<String>, Vec<CardFinish>)>,
 }
@@ -79,7 +85,13 @@ impl Choices {
             entry.state,
             Some(CardState::Out(_) | CardState::Same(_)) | None
         );
-        let can_return = entry.entered().is_some() && entered.is_none();
+        let place = if entry.entered().is_some() && entered.is_none() {
+            Place::Canceled
+        } else if is_out {
+            Place::Out
+        } else {
+            Place::Here
+        };
         let own = entered.map(|entered| {
             let (known, unknown) = langs(entered);
             let finishes = every_finish(entered).into_iter().map(|one| one.finish);
@@ -88,8 +100,7 @@ impl Choices {
         Self {
             asks: entry.asks(),
             is_named: entry.name.is_some(),
-            is_here: !is_out && !can_return,
-            can_return,
+            place,
             own,
         }
     }
@@ -195,9 +206,9 @@ fn inside(desk: Desk, now: Now, choices: Choices) -> AnyView {
     if choices.asks {
         acts.push(wide("Conferir", Act::Answer));
     }
-    if choices.can_return {
+    if choices.place == Place::Canceled {
         acts.push(wide(Act::Redo.label(), Act::Redo));
-    } else if choices.is_here {
+    } else if choices.place == Place::Here {
         acts.push(wide("É outra carta", Act::Hunt));
         if choices.is_named {
             let is_in = choices.own.is_some();
