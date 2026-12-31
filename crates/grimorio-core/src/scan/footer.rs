@@ -567,6 +567,18 @@ pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
     all
 }
 
+/// Esta linha traz texto que só carta de promo ou de evento tem? Só serve à ordem da lista.
+pub(super) fn is_event(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let mut words = line.split(|sign: char| !sign.is_alphanumeric());
+    let letters: String = line.chars().filter(|sign| sign.is_alphanumeric()).collect();
+    let is_in = |name: &&str| letters.contains(*name);
+    words.any(|word| matches!(word, "prm" | "promo" | "fnm"))
+        || ["gameday", "prerelease", "fridaynightmagic"]
+            .iter()
+            .any(is_in)
+}
+
 /// Os totais: os dois ou três algarismos logo depois de uma barra, ainda que o número não se leia.
 pub(super) fn totals(text: &str) -> impl Iterator<Item = u32> {
     let after = text.split('/').skip(1);

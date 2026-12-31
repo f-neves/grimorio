@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 
 use grimorio_core::scan::{
-    CardReading, Decision, FrameText, Limits, Moment, Outcome, Print, ScanIndex, TextLine, Why,
+    CardReading, Decision, FrameText, Limits, Moment, Outcome, Print, PrintKind, ScanIndex,
+    TextLine, Why,
 };
 use grimorio_core::storage::StoreError;
 
@@ -446,10 +447,11 @@ impl Session {
     }
 }
 
-/// O que entraria, como pergunta: a impressão primeiro, e as outras da carta depois, da mais nova para
-/// a mais velha. A edição não está provada, e o sinal de proxy não passa de dúvida.
+/// O que entraria, como pergunta: a impressão primeiro, e as outras da carta depois, as comuns antes, e
+/// da mais nova para a mais velha. A edição não está provada, e o sinal de proxy não passa de dúvida.
 pub(crate) fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Decision, StoreError> {
     decision.doubt_proxies();
+    let is_one = matches!(decision.outcome, Outcome::Enter(_) | Outcome::AskProxy(_));
     let first: Vec<Print> = match decision.outcome {
         Outcome::Enter(print) | Outcome::AskProxy(print) => vec![*print],
         Outcome::AskFinish { prints } => prints.to_vec(),
@@ -468,6 +470,7 @@ pub(crate) fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Dec
     }
     others.retain(|other| !first.contains(other));
     others.sort_by(|a, b| b.released_at.cmp(&a.released_at));
+    others.sort_by_key(|print| print.kind != PrintKind::Regular);
     let mut prints = first;
     prints.extend(others);
     let has_more = prints.len() > MOST;
@@ -475,5 +478,6 @@ pub(crate) fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Dec
     decision.outcome = Outcome::AskPrint { prints, has_more };
     decision.why = Why::NeedsAnotherFrame;
     decision.by_choice = false;
+    decision.is_first_likely = is_one;
     Ok(decision)
 }

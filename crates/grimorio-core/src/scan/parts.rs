@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::codeless::ask;
 use super::{
-    Answer, CardNo, CardReading, Limits, List, MOST, NameBook, Outcome, Print, ScanIndex, Why,
-    fits, literal,
+    Answer, CardNo, CardReading, Limits, List, MOST, NameBook, Outcome, Print, PrintKind,
+    ScanIndex, Why, fits, literal,
 };
 use crate::storage::StoreError;
 
@@ -149,11 +149,14 @@ pub(super) fn check(
         return Ok(answer);
     }
     let whole = reading.read_whole(&named);
-    // A mais nova das que os limites deixam. Se não deixam nenhuma, a mais nova: eles também não
-    // provam que a carta é a lida.
+    // A comum mais nova das que os limites deixam. Se não deixam nenhuma, a comum mais nova: eles
+    // também não provam que a carta é a lida.
     let newest = |card: &CardNo| -> Result<Option<Print>, StoreError> {
         let mut prints = index.printings(*card)?;
-        prints.sort_by_cached_key(|print| (fits(print, limits), print.released_at.clone()));
+        prints.sort_by_cached_key(|print| {
+            let is_common = print.kind == PrintKind::Regular;
+            (fits(print, limits), is_common, print.released_at.clone())
+        });
         Ok(prints.pop())
     };
     let mut suggested = reading.with_footer(&wholes, index)?;
@@ -167,7 +170,7 @@ pub(super) fn check(
         let all = index.printings(card)?;
         Answer {
             is_final: false,
-            ..ask(limits, why, &entered[0], &entered[1..], &all)
+            ..ask(reading, limits, why, &entered[0], &entered[1..], &all)
         }
     } else {
         answer
@@ -204,6 +207,8 @@ pub(super) fn check(
             prints: list.prints,
             has_more,
         },
+        // Nem a carta é certa.
+        is_first_likely: false,
         ..answer
     })
 }

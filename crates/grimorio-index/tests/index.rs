@@ -694,7 +694,6 @@ fn a_portuguese_name_is_only_of_the_portuguese_prints() {
     let limits = Limits {
         mode: ScanMode::Printing,
         set: None,
-        no_promos: false,
         finish: None,
         patience_ms: 0,
     };

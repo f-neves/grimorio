@@ -773,7 +773,6 @@ impl Desk {
         self.reader().start(Limits {
             mode: ScanMode::Printing,
             set: defaults.set,
-            no_promos: defaults.no_promos,
             finish: defaults.finish,
             patience_ms: PATIENCE_MS,
         });

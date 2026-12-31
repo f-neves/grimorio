@@ -728,6 +728,10 @@ struct Tally {
     doubted: u32,
     /// Entrou sem marca nenhuma, em alguma ordem.
     unmarked: u32,
+    /// Na pergunta da impressão, a certa é a primeira, a segunda, outra da lista, ou nenhuma.
+    places: [u32; 4],
+    /// A decisão deu a primeira como a mais provável: quantas eram, e quantas não.
+    likely: [u32; 2],
     examples: Vec<String>,
 }
 
@@ -746,6 +750,12 @@ impl Tally {
         self.marked += other.marked;
         self.doubted += other.doubted;
         self.unmarked += other.unmarked;
+        for (sum, one) in self.places.iter_mut().zip(other.places) {
+            *sum += one;
+        }
+        for (sum, one) in self.likely.iter_mut().zip(other.likely) {
+            *sum += one;
+        }
         self.examples.extend(other.examples);
         self.examples.truncate(EXAMPLES);
     }
@@ -753,18 +763,14 @@ impl Tally {
 
 type Tallies = BTreeMap<(Way, Damage), Tally>;
 
-/// O modo, e a promessa.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Way {
     Printing,
-    /// Com a promessa de que não há promo nem The List. Elas ficam de fora do ensaio.
-    Promised,
     Name,
 }
 
-const WAYS: [(Way, &str); 3] = [
+const WAYS: [(Way, &str); 2] = [
     (Way::Printing, "Modo da impressão"),
-    (Way::Promised, "Modo da impressão, com a promessa"),
     (Way::Name, "Modo do nome"),
 ];
 
@@ -879,9 +885,6 @@ fn rehearse(
                     by_order.push(answers(index, damage, &shots, &order)?);
                 }
                 for (at, (way, _)) in WAYS.into_iter().enumerate() {
-                    if way == Way::Promised && print.kind != PrintKind::Regular {
-                        continue;
-                    }
                     let tally = all.entry((way, damage)).or_default();
                     let mut is_early = false;
                     let every = by_order.iter().filter_map(|answers| answers[at].as_ref());
@@ -904,10 +907,6 @@ fn rehearse(
                         };
                         if let Some(decision) = &by_order[0][0] {
                             add(reason(print, decision, index)?);
-                        }
-                        let promised = by_order[0][1].as_ref();
-                        if promised.is_some_and(|one| matches!(one.outcome, Outcome::Enter(_))) {
-                            add(PROMISED);
                         }
                     }
                 }
@@ -979,9 +978,6 @@ fn orders(length: usize) -> Vec<Vec<usize>> {
     all
 }
 
-/// Não é motivo: conta as que entrariam com a promessa.
-const PROMISED: &str = "(entrariam, com a promessa de que na pilha não há promo nem The List)";
-
 fn decide(
     reading: &CardReading,
     index: &PrintFile,
@@ -995,7 +991,6 @@ fn decide(
             ScanMode::Printing
         },
         set: None,
-        no_promos: way == Way::Promised,
         finish: None,
         patience_ms: PATIENCE_MS,
     };
@@ -1041,6 +1036,13 @@ fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, sh
         Truth::Portuguese => print.langs.iter().any(|lang| lang.lang == "pt"),
         _ => (&print.set, &print.number) == (&right.set, &right.number),
     };
+    if let Outcome::AskPrint { prints, .. } = &decision.outcome {
+        let place = prints.iter().position(is_right);
+        tally.places[place.map_or(3, |place| place.min(2))] += 1;
+        if decision.is_first_likely {
+            tally.likely[usize::from(place != Some(0))] += 1;
+        }
+    }
     let (is_listed, entered) = match &decision.outcome {
         Outcome::Enter(print) => (
             is_right(print),
@@ -1131,6 +1133,16 @@ fn show(all: &Tallies) {
                 tally.early,
             );
         }
+        println!("\n### Onde está a certa, na pergunta da impressão\n");
+        println!(
+            "| Estrago | Primeira | Segunda | Mais abaixo | Fora | Destacada e certa | Destacada e errada |"
+        );
+        println!("|---|---|---|---|---|---|---|");
+        for (label, tally) in tallies.clone() {
+            let [first, second, later, out] = tally.places;
+            let [right, wrong] = tally.likely;
+            println!("| {label} | {first} | {second} | {later} | {out} | {right} | {wrong} |");
+        }
         println!("\n### Proxy\n");
         println!(
             "| Estrago | Ensaios | Entrou certo | Em alguma ordem: marca certa | Dúvida | Entrou sem marca |"
@@ -1156,10 +1168,9 @@ fn explain(reasons: &Reasons) {
     println!("|---|---|---|---|---|");
     let mut all: Vec<_> = reasons.iter().collect();
     all.sort_by_key(|(_, eras)| Reverse(eras.iter().sum::<u32>()));
-    let real = reasons.iter().filter(|(reason, _)| *reason != PROMISED);
-    let whole = real.fold([0; 3], |sum, (_, eras)| {
-        [0, 1, 2].map(|at| sum[at] + eras[at])
-    });
+    let whole = reasons
+        .values()
+        .fold([0; 3], |sum, eras| [0, 1, 2].map(|at| sum[at] + eras[at]));
     let show = |label: &str, eras: &[u32; 3]| {
         let cell = |part: u32, whole: u32| format!("{part} ({})", percent(part, whole));
         let eras_shown = [0, 1, 2].map(|at| cell(eras[at], whole[at])).join(" | ");
