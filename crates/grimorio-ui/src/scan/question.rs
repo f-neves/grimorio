@@ -552,11 +552,11 @@ fn edition(
 ) -> AnyView {
     let choices = desk.choices(no, asked);
     // As opções vêm só do rodapé, que pode ser mal lido.
-    let is_unread = desk
-        .batch
-        .read_untracked()
-        .get(no)
-        .is_some_and(Entry::is_name_unread);
+    let batch = desk.batch.read_untracked();
+    let entry = batch.get(no);
+    let is_unread = entry.is_some_and(Entry::is_name_unread);
+    let is_likely = entry.is_some_and(Entry::is_first_likely);
+    drop(batch);
     let is_known = name.is_some() && !is_unread;
     let title = match (name, choices.is_empty()) {
         (_, true) if is_unread => "Não li o nome".to_owned(),
@@ -598,7 +598,7 @@ fn edition(
     let text = view! { {note} {way_out} };
     // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
     let options = view! {
-        {options(desk, no, choices, !is_known, false)}
+        {options(desk, no, choices, !is_known, is_likely)}
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
         {move || clock_note(desk).map(|note| view! { <p class="scan-place">{note}</p> })}

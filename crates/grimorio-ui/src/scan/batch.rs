@@ -320,6 +320,12 @@ impl Entry {
         is_of_reader && is_new
     }
 
+    /// A primeira das edições é a mais provável? Só aqui se decide se há palpite.
+    pub(super) fn is_first_likely(&self) -> bool {
+        // Sem o nome lido, pode não ser nenhuma delas.
+        self.name.is_some() && !self.is_name_unread()
+    }
+
     /// O idioma que a pessoa disse, o lido ou o da leva. `None` se ninguém sabe.
     pub(super) fn likely_lang(&self) -> Option<String> {
         let read = likely_lang(&self.read, &self.defaults);
@@ -1407,7 +1413,8 @@ impl Batch {
         let is_free = self.held != Some(self.entries[at].no);
         let entry = &mut self.entries[at];
         let is_open = match &entry.state {
-            None | Some(CardState::Unread) => true,
+            None => true,
+            Some(CardState::Unread) => is_free,
             Some(CardState::Ask(_)) => is_free && entry.stage != Stage::Told,
             _ => false,
         };

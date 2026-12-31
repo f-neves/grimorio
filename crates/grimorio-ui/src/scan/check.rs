@@ -85,12 +85,10 @@ fn answers(desk: Desk, entry: &Entry, doubt: Doubt, choices: &[Entered]) -> Vec<
             [] if entry.name.is_some() => vec![see("Ver as edições"), hunt()],
             [] => vec![hunt()],
             [only] => {
-                // Sem o nome lido, a única pode ser outra carta: não é palpite.
-                let is_guess = !entry.is_name_unread();
                 let label = code(&only.print);
                 let label = format!("{label} · {}", year(&only.print));
                 let act = Act::Pick(Box::new(only.clone()));
-                let pick = button(desk, entry, label, act, is_guess);
+                let pick = button(desk, entry, label, act, entry.is_first_likely());
                 vec![pick, see("Outra edição")]
             }
             _ => vec![see("Ver todas")],
@@ -181,7 +179,15 @@ fn line(desk: Desk, doubt: Doubt, entry: &Entry) -> AnyView {
     let known = known(entry, doubt, &choices);
     let failed = failed(entry, desk.access).map(|text| view! { <p>{text}</p> });
     let first: Vec<_> = choices.into_iter().take(AT_HAND).collect();
-    let tiles = is_many.then(|| options(desk, no, first, entry.is_name_unread(), false));
+    let tiles = is_many.then(|| {
+        options(
+            desk,
+            no,
+            first,
+            entry.is_name_unread(),
+            entry.is_first_likely(),
+        )
+    });
     view! {
         <div class="scan-check">
             {image}

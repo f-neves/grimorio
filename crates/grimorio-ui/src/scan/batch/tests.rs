@@ -2686,6 +2686,11 @@ fn a_better_answer_replaces_the_question_nobody_answered() {
     assert_eq!(batch.waiting(), [(Doubt::Edition, 2)]);
     batch.decide(2, enter("Coruja", "12"));
     assert!(is_in(&batch, 2));
+    // Nem enquanto se busca o nome da que não se leu.
+    batch.decide(4, decision(Outcome::NoAnswer));
+    batch.hold(Some(4));
+    assert_eq!(decide(&mut batch, 4, enter("Lobo", "88")), None);
+    batch.hold(None);
     // O que a pessoa respondeu vale.
     batch.decide(3, some_prints(&["200", "201"]));
     batch.cancel(3);

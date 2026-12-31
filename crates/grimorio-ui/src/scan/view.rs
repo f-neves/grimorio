@@ -672,7 +672,7 @@ impl Desk {
     fn held(self) -> Option<u32> {
         let wide = self.wide.read().as_ref().map(|wide| wide.no);
         let over = wide.or(self.hunting.get());
-        over.or(self.asked.get()).or(self.more.get())
+        over.or(self.asked.get())
     }
 
     /// Há carta na câmera, se a leitura é a última e ela ainda não saiu.
@@ -1031,7 +1031,13 @@ impl Desk {
             Act::UndoLast => self.undo_last(),
             Act::Condition(condition) => change(&|batch| batch.set_condition(no, condition)),
             Act::Proxy(is_proxy) => change(&|batch| batch.set_proxy(no, is_proxy)),
-            Act::IsProxy(is_proxy) => change(&|batch| batch.answer_proxy(no, is_proxy)),
+            Act::IsProxy(is_proxy) => change(&|batch| {
+                if batch.get(no).is_some_and(|entry| entry.entered().is_some()) {
+                    batch.set_proxy(no, is_proxy);
+                } else {
+                    batch.answer_proxy(no, is_proxy);
+                }
+            }),
             Act::Lang(lang) => change(&|batch| batch.set_lang(no, &lang)),
             Act::IsLang(lang) => change(&|batch| batch.answer_lang(no, &lang)),
             Act::AnswerAll(nos, answer) => {
@@ -1459,6 +1465,12 @@ fn current_card(desk: Desk) -> AnyView {
             Some(aim_at(entry, act))
         })
     };
+    // Antes da primeira, o lugar dos botões é da faixa do que vale para a leva.
+    let is_first = Memo::new(move |_| batch.read().current().is_none());
+    Effect::new(move |_| {
+        is_first.track();
+        moved();
+    });
     let owner = Signal::derive(move || batch.read().current().map(name_of));
     let button = |class, which| steady_button(class, offer(which), owner, desk.run());
     view! {
@@ -1477,7 +1489,7 @@ fn current_card(desk: Desk) -> AnyView {
                 {text}
             </p>
         </div>
-        <div class="scan-acts">
+        <div class="scan-acts" class:first=is_first>
             {button("button outline scan-main", 0)} {button("button outline scan-main", 1)}
             {undo_button(desk)} {button("button outline", 2)}
         </div>
@@ -1666,20 +1678,16 @@ fn reading(desk: Desk) -> AnyView {
     let none = Signal::stored(None);
     view! {
         <div class="scan">
-            <div class="scan-camera" class:paused=move || !is_running.get()>
+            <div
+                class="scan-camera"
+                class:paused=move || !is_running.get()
+                class:offering=move || check.read().is_some()
+            >
                 <div class="scan-sight">
                     {sight(desk, has_card.into())}
                 </div>
                 <p class="scan-hint">{hint}</p>
-                // Quem ouve já o recebe por `said`.
-                <p class="scan-advice" aria-hidden="true">
-                    {advice}
-                </p>
-            </div>
-            <section class="scan-panel" aria-label="Cartas lidas">
-                <div class="scan-body">
-                    {current_card(desk)}
-                    <Show when=move || check.read().is_some()>
+                <Show when=move || check.read().is_some()>
                         {steady(
                             "button primary scan-offer",
                             check,
@@ -1688,6 +1696,14 @@ fn reading(desk: Desk) -> AnyView {
                             label.into_any(),
                         )}
                     </Show>
+                // Quem ouve já o recebe por `said`.
+                <p class="scan-advice" aria-hidden="true">
+                    {advice}
+                </p>
+            </div>
+            <section class="scan-panel" aria-label="Cartas lidas">
+                <div class="scan-body">
+                    {current_card(desk)}
                     <Show when=move || !has_card_now.get()>
                         {strip(desk)} {other_cards(desk, below)}
                     </Show>

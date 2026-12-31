@@ -1,6 +1,7 @@
 //! "Mais opções": tudo o que se corrige de uma carta, com o que vale agora à vista.
 
-use leptos::prelude::*;
+use grimorio_core::csv::CardFinish;
+use leptos::{html, prelude::*};
 
 use super::{
     CardState, Entered,
@@ -8,37 +9,94 @@ use super::{
     check::capital,
     question::picture,
     steady::{Act, aim, aim_at, moved, steady, steady_button},
-    view::{Desk, alias, code, finish_name, lang_name, name_of, told, undo_button, year},
+    view::{Desk, alias, finish_name, lang_name, name_of, told, undo_button},
 };
 use crate::{add_card::CONDITIONS, shell::ScreenHeader};
 
-/// Uma escolha. A que vale agora vem marcada, também para quem ouve.
-fn chip(desk: Desk, entry: &Entry, label: String, act: Act, is_on: bool) -> AnyView {
-    let offer = Some(aim_at(entry, act));
-    let offer = Memo::new(move |_| offer.clone());
-    let spoken = is_on.then(|| format!("{label}, é o que vale agora"));
-    let class = if is_on {
-        "button outline scan-on"
-    } else {
-        "button outline"
-    };
-    let spoken = Signal::stored(spoken);
-    steady(class, offer, spoken, desk.run(), label.into_any())
+/// A carta, como está agora.
+type Now = Memo<Option<Entry>>;
+
+/// Uma escolha. A que vale agora vem marcada, também para quem ouve. O botão é o mesmo enquanto a
+/// carta muda, e quem está nele não perde o lugar.
+fn chip(
+    desk: Desk,
+    now: Now,
+    label: String,
+    act: impl Fn(&Entry) -> Option<Act> + Send + Sync + 'static,
+    is_on: impl Fn(&Entry) -> bool + Send + Sync + 'static,
+) -> AnyView {
+    let offer = Memo::new(move |_| {
+        let now = now.read();
+        let entry = now.as_ref()?;
+        act(entry).map(|act| aim_at(entry, act))
+    });
+    let is_on = Memo::new(move |_| now.read().as_ref().is_some_and(&is_on));
+    let name = label.clone();
+    let spoken = Signal::derive(move || is_on.get().then(|| format!("{name}, é o que vale agora")));
+    let button = steady(
+        "button outline",
+        offer,
+        spoken,
+        desk.run(),
+        label.into_any(),
+    );
+    view! {
+        <span class="scan-chip" class:scan-on=is_on>
+            {button}
+        </span>
+    }
+    .into_any()
 }
 
-fn part(title: &'static str, note: Option<String>, inside: Vec<AnyView>) -> AnyView {
+fn part(title: &'static str, note: AnyView, inside: Vec<AnyView>) -> AnyView {
     view! {
         <section>
             <h2>{title}</h2>
             <div class="scan-chips">{inside}</div>
-            {note.map(|note| view! { <p>{note}</p> })}
+            {note}
         </section>
     }
     .into_any()
 }
 
+/// O que há para escolher. Enquanto isto não muda, os botões são os mesmos.
+#[derive(Clone, PartialEq)]
+struct Choices {
+    asks: bool,
+    is_named: bool,
+    /// Ainda está na leva, ou pode vir a estar?
+    is_here: bool,
+    /// Cancelada, com o que se sabe dela.
+    can_return: bool,
+    /// Do que está na leva: os idiomas, os que não se conhecem nesta edição e os acabamentos.
+    own: Option<(Vec<String>, Option<String>, Vec<CardFinish>)>,
+}
+
+impl Choices {
+    fn of(entry: &Entry) -> Self {
+        let entered = entry.entered().filter(|_| entry.has_copy());
+        let is_out = matches!(
+            entry.state,
+            Some(CardState::Out(_) | CardState::Same(_)) | None
+        );
+        let can_return = entry.entered().is_some() && entered.is_none();
+        let own = entered.map(|entered| {
+            let (known, unknown) = langs(entered);
+            let finishes = every_finish(entered).into_iter().map(|one| one.finish);
+            (known, unknown, finishes.collect())
+        });
+        Self {
+            asks: entry.asks(),
+            is_named: entry.name.is_some(),
+            is_here: !is_out && !can_return,
+            can_return,
+            own,
+        }
+    }
+}
+
 /// O idioma só se troca pelo que a edição tem: sem o id, não há como gravar.
-fn langs(desk: Desk, entry: &Entry, entered: &Entered) -> AnyView {
+fn langs(entered: &Entered) -> (Vec<String>, Option<String>) {
     let now = entered.lang.as_deref().unwrap_or(ENGLISH);
     let mut langs = vec![ENGLISH, PORTUGUESE];
     if !langs.contains(&now) {
@@ -46,88 +104,125 @@ fn langs(desk: Desk, entry: &Entry, entered: &Entered) -> AnyView {
     }
     let is_known = |lang: &&str| *lang == now || lang_id(&entered.print, lang).is_some();
     let (known, unknown): (Vec<_>, Vec<_>) = langs.into_iter().partition(is_known);
-    let chips = known.into_iter().map(|lang| {
-        let act = Act::Lang(lang.to_owned());
-        chip(desk, entry, capital(lang_name(lang)), act, lang == now)
-    });
-    let unknown = unknown.first();
-    let note = unknown.map(|lang| format!("Não conheço esta edição em {}.", lang_name(lang)));
-    part("Idioma", note, chips.collect())
+    let known = known.into_iter().map(str::to_owned).collect();
+    (known, unknown.first().map(|lang| (*lang).to_owned()))
 }
 
-fn copies(desk: Desk, entry: &Entry) -> AnyView {
-    let less = (entry.copies > 1).then(|| aim_at(entry, Act::RemoveOne));
-    let less = Memo::new(move |_| less.clone());
-    let more = Some(aim_at(entry, Act::AddOne));
-    let more = Memo::new(move |_| more.clone());
-    let button = |offer, spoken: &str, sign: &'static str| {
+fn copies(desk: Desk, now: Now) -> AnyView {
+    let button = |spoken: &str, sign: &'static str, act: fn(&Entry) -> Option<Act>| {
+        let offer = Memo::new(move |_| {
+            let now = now.read();
+            let entry = now.as_ref()?;
+            act(entry).map(|act| aim_at(entry, act))
+        });
         let spoken = Signal::stored(Some(spoken.to_owned()));
         steady("button outline", offer, spoken, desk.run(), sign.into_any())
     };
+    let count = move || now.read().as_ref().map(|entry| entry.copies);
     let inside = vec![
-        button(less, "Tirar uma cópia", "−"),
-        view! { <b>{entry.copies}</b> }.into_any(),
-        button(more, "Somar uma cópia", "+"),
+        button("Tirar uma cópia", "−", |entry| {
+            (entry.copies > 1).then_some(Act::RemoveOne)
+        }),
+        view! { <b>{count}</b> }.into_any(),
+        button("Somar uma cópia", "+", |_| Some(Act::AddOne)),
     ];
-    part("Cópias", None, inside)
+    part("Cópias", ().into_any(), inside)
 }
 
 /// O que se muda da que está na leva.
-fn parts(desk: Desk, entry: &Entry, entered: &Entered) -> AnyView {
-    let finishes = every_finish(entered).into_iter().map(|one| {
-        let label = capital(finish_name(one.finish));
-        let is_on = one.finish == entered.finish;
-        chip(desk, entry, label, Act::PickFinish(Box::new(one)), is_on)
+fn parts(
+    desk: Desk,
+    now: Now,
+    known: Vec<String>,
+    unknown: Option<String>,
+    finishes: Vec<CardFinish>,
+) -> AnyView {
+    let langs = known.into_iter().map(|lang| {
+        let label = capital(lang_name(&lang));
+        let act = Act::Lang(lang.clone());
+        let is_on = move |entry: &Entry| {
+            let entered = entry.entered();
+            entered.is_some_and(|now| now.lang.as_deref().unwrap_or(ENGLISH) == lang)
+        };
+        chip(desk, now, label, move |_| Some(act.clone()), is_on)
+    });
+    let unknown = unknown.map(|lang| {
+        let note = format!("Não conheço esta edição em {}.", lang_name(&lang));
+        view! { <p>{note}</p> }
+    });
+    let finishes = finishes.into_iter().map(|finish| {
+        let label = capital(finish_name(finish));
+        let act = move |entry: &Entry| {
+            let mut all = every_finish(entry.entered()?).into_iter();
+            let one = all.find(|one| one.finish == finish)?;
+            Some(Act::PickFinish(Box::new(one)))
+        };
+        let is_on = move |entry: &Entry| entry.entered().is_some_and(|now| now.finish == finish);
+        chip(desk, now, label, act, is_on)
     });
     let proxies = [(false, "Original"), (true, "Proxy")].map(|(is_proxy, label)| {
-        let is_on = entry.is_proxy() == is_proxy;
-        chip(desk, entry, label.to_owned(), Act::Proxy(is_proxy), is_on)
+        let act = move |_: &Entry| Some(Act::IsProxy(is_proxy));
+        let is_on = move |entry: &Entry| entry.is_proxy() == is_proxy;
+        chip(desk, now, label.to_owned(), act, is_on)
     });
+    let why = move || now.read().as_ref().and_then(Entry::proxy_note);
     let conditions = CONDITIONS.map(|(one, _)| {
-        let is_on = one == entered.condition;
-        chip(
-            desk,
-            entry,
-            one.code().to_owned(),
-            Act::Condition(one),
-            is_on,
-        )
+        let act = move |_: &Entry| Some(Act::Condition(one));
+        let is_on = move |entry: &Entry| entry.entered().is_some_and(|now| now.condition == one);
+        chip(desk, now, one.code().to_owned(), act, is_on)
     });
     view! {
-        {langs(desk, entry, entered)}
-        {part("Acabamento", None, finishes.collect())}
-        {part("Proxy", entry.proxy_note(), proxies.into())}
-        {part("Condição", None, conditions.into())}
-        {copies(desk, entry)}
+        {part("Idioma", unknown.into_any(), langs.collect())}
+        {part("Acabamento", ().into_any(), finishes.collect())}
+        {part("Proxy", view! { <p>{why}</p> }.into_any(), proxies.into())}
+        {part("Condição", ().into_any(), conditions.into())}
+        {copies(desk, now)}
     }
     .into_any()
 }
 
-fn inside(desk: Desk, entry: &Entry) -> AnyView {
-    let own = entry.state.as_ref().and_then(CardState::entered);
-    let entered = entry.entered().filter(|_| entry.has_copy());
-    let wide = |label: String, act| chip(desk, entry, label, act, false);
+fn inside(desk: Desk, now: Now, choices: Choices) -> AnyView {
+    let wide = |label: &str, act: Act| {
+        chip(
+            desk,
+            now,
+            label.to_owned(),
+            move |_| Some(act.clone()),
+            |_| false,
+        )
+    };
     let mut acts = Vec::new();
-    if entry.asks() {
-        acts.push(wide("Conferir".to_owned(), Act::Answer));
+    if choices.asks {
+        acts.push(wide("Conferir", Act::Answer));
     }
-    let is_out = matches!(
-        entry.state,
-        Some(CardState::Out(_) | CardState::Same(_)) | None
-    );
-    if entry.entered().is_some() && entered.is_none() {
-        acts.push(wide(Act::Redo.label().to_owned(), Act::Redo));
-    } else if !is_out {
-        acts.push(wide("É outra carta".to_owned(), Act::Hunt));
-        if entry.name.is_some() {
-            let label = entered.map_or("Escolher a edição".to_owned(), |entered| {
-                let print = &entered.print;
-                format!("Outra edição que não {} · {}", code(print), year(print))
-            });
+    if choices.can_return {
+        acts.push(wide(Act::Redo.label(), Act::Redo));
+    } else if choices.is_here {
+        acts.push(wide("É outra carta", Act::Hunt));
+        if choices.is_named {
+            let is_in = choices.own.is_some();
+            let label = if is_in {
+                "Outra edição"
+            } else {
+                "Escolher a edição"
+            };
             acts.push(wide(label, Act::Widen));
         }
-        acts.push(wide(Act::Cancel.label().to_owned(), Act::Cancel));
+        acts.push(wide(Act::Cancel.label(), Act::Cancel));
     }
+    let own = choices
+        .own
+        .map(|(known, unknown, finishes)| parts(desk, now, known, unknown, finishes));
+    view! {
+        <div class="scan-pair">{acts}</div>
+        {own}
+    }
+    .into_any()
+}
+
+/// A carta: a imagem, o nome e em que pé está.
+fn face(desk: Desk, entry: &Entry) -> AnyView {
+    let own = entry.state.as_ref().and_then(CardState::entered);
     view! {
         <div class="scan-check">
             <span class="scan-thumb">{own.and_then(|own| picture(&own.print))}</span>
@@ -137,8 +232,6 @@ fn inside(desk: Desk, entry: &Entry) -> AnyView {
                 <p role="status">{told(entry, false, desk.access)}</p>
             </div>
         </div>
-        <div class="scan-chips">{acts}</div>
-        {entered.map(|entered| parts(desk, entry, entered))}
     }
     .into_any()
 }
@@ -148,10 +241,24 @@ pub(super) fn more(desk: Desk) -> impl IntoView {
         let no = desk.more.get()?;
         desk.batch.read().get(no).cloned()
     });
+    let choices = Memo::new(move |_| entry.read().as_ref().map(Choices::of));
     Effect::new(move |_| {
-        // Um idioma ou um acabamento a mais empurra o que vem embaixo.
-        entry.track();
+        choices.track();
         moved();
+    });
+    // O que se diz dela pode tomar mais uma linha, e só isso empurra os botões.
+    let top = NodeRef::<html::Div>::new();
+    let height = StoredValue::new(0);
+    Effect::new(move |_| {
+        entry.track();
+        let Some(top) = top.get() else {
+            return;
+        };
+        let now = top.offset_height();
+        if height.get_value() != now {
+            height.set_value(now);
+            moved();
+        }
     });
     // Aberta da câmera, dela se volta lendo.
     let back = Memo::new(move |_| {
@@ -168,7 +275,8 @@ pub(super) fn more(desk: Desk) -> impl IntoView {
             <p class="unseen scan-title" tabindex="-1">
                 "Mais opções"
             </p>
-            {move || entry.read().as_ref().map(|entry| inside(desk, entry))}
+            <div node_ref=top>{move || entry.read().as_ref().map(|entry| face(desk, entry))}</div>
+            {move || choices.get().map(|choices| inside(desk, entry, choices))}
         </div>
         <div class="scan-foot">
             {undo_button(desk)}

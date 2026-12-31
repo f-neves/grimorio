@@ -67,15 +67,16 @@ fn line(desk: Desk, no: u32) -> impl IntoView {
         batch.place(no).map(|(place, _)| format!("{place}ª · "))
     };
     let button = |at: usize| {
+        // O que não serve a esta carta não guarda lugar.
         let offer = Memo::new(move |_| {
             if desk.batch.read().is_ending() {
                 return None;
             }
             let entry = entry.read();
             let entry = entry.as_ref()?;
-            acts(entry)[at].clone().map(|act| aim_at(entry, act))
+            let act = acts(entry).into_iter().nth(at)?;
+            act.map(|act| aim_at(entry, act))
         });
-        // O que não serve a esta carta não guarda lugar.
         let is_here = Memo::new(move |_| offer.read().is_some());
         move || {
             is_here
@@ -90,7 +91,7 @@ fn line(desk: Desk, no: u32) -> impl IntoView {
                 {move || entry.read().as_ref().and_then(alias).map(|alias| view! { <p>{alias}</p> })}
                 <p>{place} {text}</p>
             </div>
-            <div class="scan-acts">{(0..5).map(button).collect_view()}</div>
+            <div class="scan-acts">{[0, 1, 2].map(button)}</div>
         </li>
     }
 }
@@ -175,13 +176,9 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             "Gravando…".to_owned()
         } else if waiting.get() > 0 && batch.problem_count() == 0 {
             let count = u64::try_from(waiting.get()).unwrap_or_default();
-            let cards = counted(count, "carta por conferir", "cartas por conferir");
-            let end = if count == 1 {
-                "não entra"
-            } else {
-                "não entram"
-            };
-            format!("{cards}: se terminar agora, {end}.")
+            let end = "por conferir não entra se terminar agora.";
+            let ends = "por conferir não entram se terminar agora.";
+            counted(count, &format!("carta {end}"), &format!("cartas {ends}"))
         } else {
             "Para terminar, resolva o que falta.".to_owned()
         }
@@ -195,7 +192,7 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             {many}
             {group(desk, Group::Open)} {group(desk, Group::In)} {group(desk, Group::Out)}
         </div>
-        <div class="scan-foot scan-end">
+        <div class="scan-foot scan-end" class:offering=move || check.read().is_some()>
             <p role="status">{why}</p>
             {steady_button("button outline", check, Signal::stored(None), desk.run())}
             {steady_button("button primary", finish, Signal::stored(None), desk.run())}
