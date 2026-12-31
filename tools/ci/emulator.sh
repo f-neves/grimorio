@@ -29,7 +29,7 @@ fail() {
 # encerra junto quem os usa, e a prova acusaria o aplicativo.
 case $api in
   # A mais velha que o aplicativo aceita, para provar que a biblioteca dele abre nela. É a única com
-  # os serviços do Google: a imagem sem eles veio sem WebView nenhum. WebView 58.
+  # os serviços do Google: a imagem sem eles veio sem WebView nenhum. WebView 69.
   26) image_zip=x86_64-26_r16.zip image_sum=cd19a220610518b107ba8bca5da16088bb07d5ffedb53106ca9caf9adda06a4d image_from=google_apis ;;
   # WebView 66, 83, 91 e 95: só o aviso de versão antiga abre neles.
   28) image_zip=x86_64-28_r04.zip image_sum=ff6ce81aa1424951a214da5f392f8e12382de46d33c08aeaa5d21caba6a39b62 ;;
