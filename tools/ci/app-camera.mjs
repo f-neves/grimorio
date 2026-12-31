@@ -51,6 +51,12 @@ async function tap(label) {
   await sleep(600);
   await device.press(label);
 }
+const CARD = 'Sakura-Tribe Elder';
+/** As edições dela, do índice baixado. */
+let prints;
+/** O que a tela diz da carta de agora. */
+const told = () => run(`document.querySelector('.scan-told')?.textContent ?? ''`);
+const copies = (count) => until(`a leva não tem ${count}`, () => run(`/^Leva · ${count}(?!\\d)/.test(document.querySelector('.scan-count')?.textContent ?? '')`));
 const say = (event) => run(`window.say(${JSON.stringify(event)})`);
 /** O caminho da pessoa até a câmera: a aba Menus, e nela Ler cartas. */
 async function toReader() {
@@ -98,7 +104,7 @@ await prove(out, {
     await until('a câmera não abriu depois do catálogo', async () => (await title()) === 'Pronto para ler' && holds(), 180_000);
     return `${((Date.now() - from) / 1000).toFixed(1)} s do toque à câmera aberta`;
   },
-  'no ensaio, a carta entra na leva, e outra vira pergunta': async () => {
+  'no ensaio, a carta entra na leva, e outra fica para conferir sem parar a câmera': async () => {
     await until('a tela não diz que é ensaio', () => run(`/ensaio/i.test(document.querySelector('.scan-page').innerText)`));
     await tap('Iniciar');
     await until('a leitura não começou', () => run(`!!button('Pausar')`));
@@ -110,7 +116,7 @@ await prove(out, {
       window.say = (...events) => events.forEach((message) => real({ message }));
       window.skip = () => { for (let at = 0; at < 500; at += 1) hear({ index: at, message: { Hint: null } }); index = 500; all.set(id, real); };
       window.skip(); })()`);
-    const prints = await run(`__TAURI_INTERNALS__.invoke('camera_printings', { name: 'Sakura-Tribe Elder' })`);
+    prints = await run(`__TAURI_INTERNALS__.invoke('camera_printings', { name: '${CARD}' })`);
     if (prints.length < 5) throw new Error(`o índice só tem ${prints.length} edições da carta`);
     await say({ Decision: { reading: 900001, decision: decision({ Enter: prints[0] }) } });
     await until('a carta não entrou', () => run(`document.querySelector('.scan-page').innerText.includes('✓ Entrou.')`), 20_000);
@@ -118,16 +124,44 @@ await prove(out, {
     const mark = { set: prints[0].set, number: prints[0].number, sign: 'Certain', clue: 'Printed' };
     await say({ Proxy: { reading: 900001, mark } });
     await until('a carta não ficou marcada como proxy', () => run(`document.querySelector('.scan-page').innerText.includes('escrito na carta')`), 20_000);
+    const waiting = () => run(`Number(document.querySelector('.scan-tocheck .scan-open').textContent)`);
+    const had = await waiting();
     await say({ Decision: { reading: 900002, decision: decision({ AskPrint: { prints: prints.slice(0, 3), has_more: true } }) } });
-    await until('a pergunta não apareceu', async () => (await title()).includes('qual destas?'), 20_000);
-    const count = await run(`document.querySelector('.scan-count').textContent`);
-    if (!/^Leva · 1/.test(count)) throw new Error(`a leva diz "${count}"`);
+    await until('a carta não ficou para conferir', async () => (await told()).includes('Ficou para conferir: falta a edição.'), 20_000);
+    // O desenho do emulador também pode virar leitura sem nome: o contador sobe pelo menos um.
+    if (!((await waiting()) > had)) throw new Error(`"Para conferir" não subiu de ${had}`);
+    if (await run(`!!document.querySelector('.scan-question')`)) throw new Error('a pergunta subiu sobre a câmera');
+    if (!(await run(`!!button('Pausar')`)) || !holds()) throw new Error('a dúvida parou a leitura');
+    await copies(1);
     await shot('ensaio');
   },
-  'ler de novo responde, e a câmera segue lendo': async () => {
+  'em "Para conferir", um toque faz a carta entrar com a edição tocada': async () => {
+    const asked = `[...document.querySelectorAll('.scan-list section')].filter((one) => one.querySelector('h2').textContent.startsWith('Falta a edição'))
+      .flatMap((one) => [...one.querySelectorAll('.scan-check')]).filter((one) => one.querySelector('h3').textContent === '${CARD}')`;
+    await sleep(600);
+    await click('Para conferir', `document.querySelector('.scan-tocheck')`);
+    await until('"Para conferir" não abriu com a carta', () => run(`${asked}.length === 1`));
+    const offered = await run(`${asked}[0].querySelectorAll('.scan-option').length`);
+    if (offered !== 3) throw new Error(`a carta tem ${offered} opções, e não 3`);
+    await shot('para-conferir');
+    await sleep(600);
+    // A segunda, que não é a da carta que já entrou.
+    await click('a segunda opção', `${asked}[0].querySelectorAll('.scan-option')[1]`);
+    await until('a carta respondida não saiu da lista', () => run(`${asked}.length === 0`));
+    await tap('Voltar a ler');
+    await copies(2);
+    const code = `${prints[1].set.toUpperCase()} ${prints[1].number}`;
+    await until(`a carta não entrou como ${code}`, async () => { const text = await told(); return text.includes('✓ Entrou.') && text.includes(code); }, 20_000);
+    await until('a leitura não voltou', async () => holds() && (await run(`!!button('Pausar')`)));
+    return code;
+  },
+  '"Ler de novo" tira a carta da leva, e a câmera segue lendo': async () => {
     // A leitura dita pelo roteiro não é do leitor: ele não a guarda, e diz para pôr a carta de novo.
     const answer = await run(`__TAURI_INTERNALS__.invoke('camera_reread', { reading: 900001, refused: ['chk', '239'] })`);
     if (answer.is_here !== false || answer.report !== '') throw new Error(`respondeu ${JSON.stringify(answer)}`);
+    await tap('Ler de novo');
+    await until('a tela não pediu a carta', async () => (await told()).includes('Ponha a carta de novo na moldura.'), 20_000);
+    await copies(1);
     if (!holds()) throw new Error('a câmera fechou');
     if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
   },
