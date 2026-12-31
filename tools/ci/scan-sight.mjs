@@ -143,7 +143,7 @@ const CASES = {
     }
   },
 
-  async 'a pergunta não muda o lugar da câmera nem dos botões de baixo'(open) {
+  async 'a carta que fica para conferir não muda o lugar da câmera nem dos botões de baixo'(open) {
     for (const [name, width, height, letter] of [['360', 360, 740, 1], ['360x780', 360, 780, 1], ['360x640', 360, 640, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['deitada', 740, 360, 1]]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
       await t.title('Pronto para ler');
@@ -158,10 +158,10 @@ const CASES = {
       await look(t, `entrou-${name}`);
       same(`${name}, com a carta`, await places(), before);
       await t.read({ leu: 2, decisao: doubt('Guardião da Ponte', '10', '11', '12') });
-      await t.until('a pergunta', `document.querySelector('.scan-question')`);
+      await t.waits(1);
       await sleep(300);
-      await look(t, `pergunta-${name}`);
-      same(`${name}, com a pergunta`, await places(), before);
+      await look(t, `duvida-${name}`);
+      same(`${name}, com a dúvida`, await places(), before);
     }
   },
 
@@ -200,9 +200,9 @@ const CASES = {
     await t.until('o de 2', `botao('2×').ariaPressed === 'true' && botao('1,5×').ariaPressed === 'false'`);
     same('o pedido', await t.run(`sessionStorage.getItem('leitor-zoom')`), '2');
     same('não é toque na imagem', [(await t.asked()).includes('focus'), await t.run(`!!document.querySelector('.scan-tap')`)], [false, false]);
-    // A pergunta não os cobre.
+    // Uma dúvida não os cobre.
     await t.read({ leu: 1, decisao: doubt('Guardião da Ponte', '10', '11', '12') });
-    await t.until('a pergunta', `document.querySelector('.scan-question')`);
+    await t.waits(1);
     await sleep(300);
     await t.tap('3×');
     await t.until('o de 3', `botao('3×').ariaPressed === 'true'`);

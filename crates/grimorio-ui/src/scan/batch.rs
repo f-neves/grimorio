@@ -12,7 +12,7 @@ use grimorio_core::{
         LineSeen,
     },
     collection::CollectionCard,
-    csv::CardFinish,
+    csv::{CardCondition, CardFinish},
     scan::{Decision, Outcome, Print, ProxyClue, ProxyMark, ProxySign, Why},
     storage::StoreError,
 };
@@ -25,6 +25,7 @@ use super::{
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
 pub(super) const ENGLISH: &str = "en";
+pub(super) const PORTUGUESE: &str = "pt";
 
 /// Por que o banco não tirou as cópias.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,8 +68,7 @@ pub(super) struct Entry {
     is_auto: bool,
     /// Quantas cópias a pessoa quer.
     pub(super) copies: u32,
-    /// Só se perguntou porque a carta saiu antes da resposta, que ainda pode chegar.
-    is_provisional: bool,
+    stage: Stage,
     /// O que o banco tem dela.
     stored: Option<Card>,
     /// Como a linha da coleção estava, se o banco o guarda: só na que perdeu as cópias.
@@ -102,7 +102,7 @@ impl Entry {
             is_proxy_chosen: false,
             is_auto: false,
             copies: 0,
-            is_provisional: false,
+            stage: Stage::Read,
             stored: None,
             was: None,
             lost: None,
@@ -139,9 +139,15 @@ impl Entry {
     }
 
     /// O banco ficou com este pedido. A carta que se desfez, e a que voltou, são como a linha estava, e
-    /// o que a pessoa mudou depois do pedido continua valendo.
-    fn keep(&mut self, mut sent: Card, card: &BatchCard, prints: &[Print]) {
+    /// o que a pessoa mudou depois do pedido continua valendo. Diz o que se pediu e o que a linha era.
+    fn keep(
+        &mut self,
+        mut sent: Card,
+        card: &BatchCard,
+        prints: &[Print],
+    ) -> Option<(Entered, Entered)> {
         self.seen = Some(card.rev);
+        let mut returned = None;
         if let Some(now) = bank::returned(&sent, card, prints)
             && let Some(own) = sent.state.entered_mut()
         {
@@ -151,9 +157,11 @@ impl Entry {
             if let Some(own) = self.state.as_mut().and_then(CardState::entered_mut) {
                 own.follow(&before, &now);
             }
+            returned = Some((before, now));
         }
         self.was = sent.entered().filter(|_| card.was.is_some()).cloned();
         self.stored = Some(sent);
+        returned
     }
 
     fn show(&mut self, card: Card) {
@@ -320,15 +328,67 @@ impl Entry {
         is_of_reader && is_new
     }
 
-    /// O idioma lido ou, sem ele, o da leva.
-    pub(super) fn likely_lang(&self) -> String {
-        likely_lang(&self.read, &self.defaults)
+    /// A primeira das edições é a mais provável? Só aqui se decide se há palpite.
+    pub(super) fn is_first_likely(&self) -> bool {
+        // Entre várias, a resposta não diz se há um sinal a mais ou se empataram. E sem o nome lido
+        // pode não ser nenhuma delas.
+        let only = self.question().map(|asked| &asked.prints[..]);
+        matches!(only, Some([print]) if !self.is_other_lang(print))
+            && self.name.is_some()
+            && !self.is_name_unread()
+    }
+
+    /// O que se leu na carta diz um idioma que esta impressão não tem?
+    fn is_other_lang(&self, print: &Print) -> bool {
+        is_other_lang(&self.read, print)
+    }
+
+    /// O leitor deixou mais de um idioma em aberto?
+    pub(super) fn has_open_langs(&self) -> bool {
+        !self.read.told.maybe_langs.is_empty()
+    }
+
+    /// E o leitor não soube dizer qual?
+    pub(super) fn is_unnamed_lang(&self, print: &Print) -> bool {
+        self.read.told.lang.is_none() && self.is_other_lang(print)
+    }
+
+    /// O idioma que a pessoa disse, o lido ou o da leva. `None` se ninguém sabe.
+    pub(super) fn likely_lang(&self) -> Option<String> {
+        let read = likely_lang(&self.read, &self.defaults);
+        self.told_lang(read.as_deref()).or(read)
+    }
+
+    /// O idioma que a pessoa disse: o da carta, se ele não é o que se leu e ela existe no que se leu.
+    fn told_lang(&self, read: Option<&str>) -> Option<String> {
+        let (print, lang) = match self.own_state()? {
+            CardState::In(entered) | CardState::Twin(entered) => (&entered.print, &entered.lang),
+            CardState::Ask(question) if question.asked == AskWhat::Proxy => {
+                (question.prints.first()?, &question.lang)
+            }
+            _ => return None,
+        };
+        let lang = lang.as_ref().filter(|lang| !lang.is_empty())?;
+        let is_told = match read {
+            Some(read) => lang != read && lang_id(print, read).is_some(),
+            None => open_langs(&self.read, print).len() > 1,
+        };
+        is_told.then(|| lang.clone())
+    }
+
+    /// Os idiomas entre os quais falta decidir, se ela for esta impressão. Vazio se já se sabe.
+    pub(super) fn open_langs(&self, print: &Print) -> Vec<String> {
+        if self.likely_lang().is_some() {
+            return Vec::new();
+        }
+        let langs = open_langs(&self.read, print);
+        if langs.len() > 1 { langs } else { Vec::new() }
     }
 
     /// Falta a edição, e às vezes até o nome.
     fn ask_edition(&self) -> Question {
         Question {
-            lang: Some(self.likely_lang()),
+            lang: self.likely_lang(),
             ..question(AskWhat::Edition, Vec::new())
         }
     }
@@ -342,10 +402,43 @@ impl Entry {
             defaults.condition = old.condition;
         }
         let mut choices = choices(question, &defaults);
+        if question.lang.is_none() {
+            // Na pergunta do idioma, e ao corrigir, cada um é uma opção. Nas outras, ele se pergunta
+            // depois.
+            let is_split = question.asked == AskWhat::Lang || self.card().is_some();
+            let each = choices.into_iter().flat_map(|entered| {
+                let mut langs = open_langs(&self.read, &entered.print);
+                if is_split || langs.len() == 1 {
+                    langs.retain(|lang| lang_id(&entered.print, lang).is_some());
+                } else {
+                    langs.clear();
+                }
+                if langs.is_empty() {
+                    return vec![entered];
+                }
+                let langs = langs.into_iter().map(|lang| Entered {
+                    lang: Some(lang),
+                    ..entered.clone()
+                });
+                langs.collect()
+            });
+            choices = each.collect();
+        }
         for entered in &mut choices {
             entered.proxy = self.proxy_if(&entered.print);
         }
         choices
+    }
+
+    /// Já se sabe tudo dela, menos talvez se é proxy: entra, ou pergunta.
+    fn enter(&mut self, entered: Entered) -> CardState {
+        let is_doubt =
+            !entered.proxy && !self.is_proxy_chosen && self.read.has_proxy_doubt(&entered.print);
+        if is_doubt {
+            return CardState::Ask(proxy_question(entered));
+        }
+        self.copies = 1;
+        CardState::In(Box::new(entered))
     }
 
     pub(super) fn is_settled(&self) -> bool {
@@ -355,6 +448,23 @@ impl Entry {
 
     pub(super) fn is_writing(&self) -> bool {
         self.writing.is_some()
+    }
+
+    /// O que falta a pessoa dizer dela.
+    pub(super) fn missing(&self) -> Option<Doubt> {
+        if self.block.is_some() {
+            return Some(Doubt::Line);
+        }
+        match &self.state {
+            Some(CardState::Ask(question)) => Some(match question.asked {
+                AskWhat::Lang => Doubt::Lang,
+                AskWhat::Finish => Doubt::Finish,
+                AskWhat::Proxy => Doubt::Proxy,
+                AskWhat::Edition | AskWhat::Token => Doubt::Edition,
+            }),
+            Some(CardState::Unread) => Some(Doubt::Unread),
+            _ => self.asks_copies().then_some(Doubt::Copies),
+        }
     }
 
     pub(super) fn asks(&self) -> bool {
@@ -373,9 +483,9 @@ impl Entry {
     fn identity(&self) -> BatchSame {
         let print = match self.own_state() {
             Some(CardState::In(entered) | CardState::Twin(entered)) => Some(&entered.print),
-            // Falta só o acabamento, ou se é proxy.
+            // Falta só o acabamento, o idioma ou se é proxy.
             Some(CardState::Ask(Question {
-                asked: AskWhat::Finish | AskWhat::Proxy,
+                asked: AskWhat::Finish | AskWhat::Lang | AskWhat::Proxy,
                 prints,
                 ..
             })) if prints.len() == 1 => prints.first(),
@@ -484,7 +594,7 @@ impl Entry {
 
     /// Já se sabe que carta ela é? A que não se leu, e a que ainda pode mudar, não separam duas.
     fn is_certain(&self) -> bool {
-        self.state.is_some() && !self.is_provisional && self.name.is_some()
+        self.state.is_some() && self.stage != Stage::Waiting && self.name.is_some()
     }
 
     /// Pergunta-se quantas cópias são?
@@ -533,6 +643,82 @@ pub(super) struct Unsaved {
     pub(super) unsure: Vec<String>,
     /// Estão, mas sem a última mudança.
     pub(super) unchanged: Vec<String>,
+}
+
+/// Quem ainda pode mudar o que se sabe da carta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Só se perguntou porque a carta saiu antes da resposta, que ainda pode chegar.
+    Waiting,
+    /// O leitor respondeu, e pode responder melhor.
+    Read,
+    /// A pessoa respondeu: o que o leitor disser já não vale.
+    Told,
+}
+
+/// O que falta a pessoa dizer de uma carta, na ordem em que se confere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Doubt {
+    Lang,
+    Finish,
+    Proxy,
+    Edition,
+    Copies,
+    /// A linha da coleção que se mexeu por fora, ou o local que sumiu.
+    Line,
+    Unread,
+}
+
+impl Doubt {
+    /// O que se diz da carta.
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Lang => "falta o idioma",
+            Self::Finish => "comum ou foil?",
+            Self::Proxy => "proxy ou original?",
+            Self::Edition => "falta a edição",
+            Self::Copies => "outra cópia ou a mesma?",
+            Self::Line => "a coleção mudou",
+            Self::Unread => "não li o nome",
+        }
+    }
+}
+
+/// O que se responde de várias cartas de uma vez. Só o que não depende de qual carta é.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    Lang(String),
+    Finish(CardFinish),
+    /// Cada leitura é uma cópia.
+    Copies,
+}
+
+/// Uma carta antes de a pessoa mexer nela. Sem a carta, ainda se esperava o leitor.
+#[derive(Clone, Debug, PartialEq)]
+struct Before {
+    no: u32,
+    card: Option<Card>,
+    title: Option<String>,
+    stage: Stage,
+    is_auto: bool,
+    /// Como ela ficou: se mudou depois disso, já não se desfaz.
+    after: Option<(Option<CardState>, u32)>,
+}
+
+impl Before {
+    /// A linha era outra coisa: o "Desfazer" volta a ela, e não ao que se pensava.
+    fn follow(&mut self, sent: &Entered, line: &Entered) {
+        let after = self.after.as_mut().and_then(|(state, _)| state.as_mut());
+        if let Some(own) = after.and_then(CardState::entered_mut) {
+            own.follow(sent, line);
+        }
+        if let Some(card) = &mut self.card {
+            card.is_proxy_chosen |= sent.proxy != line.proxy;
+            if let Some(own) = card.state.entered_mut() {
+                own.follow(sent, line);
+            }
+        }
+    }
 }
 
 /// O que o banco tinha no lugar do que se esperava.
@@ -646,9 +832,14 @@ pub(crate) struct Batch {
     end: Option<End>,
     /// Os padrões novos esperam o banco. Até se saber deles, valem os de antes, e nada se lê.
     saving: Option<Saving>,
-    /// O que espera a pessoa, na ordem em que se pergunta. A primeira está na tela, e só sai
-    /// respondida ou deixada para depois.
-    queue: Vec<u32>,
+    /// O último gesto da pessoa, para o "Desfazer". Vazio se não há.
+    last: Vec<Before>,
+    /// No gesto que mandou ler de novo, a última carta que havia.
+    until: Option<u32>,
+    /// As que ela mandou ler de novo: a leitura nova não é uma volta delas.
+    refused: Vec<u32>,
+    /// A pergunta aberta na tela: o que o leitor disser dela não a troca.
+    held: Option<u32>,
     /// As que mudaram e ainda não se mandaram ao banco.
     touched: Vec<u32>,
 }
@@ -664,7 +855,10 @@ impl Default for Batch {
             entries: Vec::new(),
             end: None,
             saving: None,
-            queue: Vec::new(),
+            last: Vec::new(),
+            until: None,
+            refused: Vec::new(),
+            held: None,
             touched: Vec::new(),
         }
     }
@@ -703,7 +897,8 @@ impl Batch {
         self.is_place_lost = kept.is_place_lost;
         self.entries.sort_by_key(|entry| entry.no);
         self.forget_missing();
-        self.queue.clear();
+        self.last.clear();
+        self.refused.clear();
         self.review();
         self.start_count();
     }
@@ -770,7 +965,7 @@ impl Batch {
         self.is_place_lost
     }
 
-    /// A leva que vem depois desta: o mesmo lugar, e a promessa e a edição travada não passam.
+    /// A leva que vem depois desta: o mesmo lugar, e a edição travada não passa.
     pub(super) fn following(&self) -> Self {
         Self {
             turn: self.turn + 1,
@@ -843,7 +1038,7 @@ impl Batch {
         if let Some(entry) = self.get_mut(no)
             && entry.state.is_none()
         {
-            entry.is_provisional = true;
+            entry.stage = Stage::Waiting;
             entry.state = Some(if entry.name.is_some() {
                 CardState::Ask(entry.ask_edition())
             } else {
@@ -885,7 +1080,7 @@ impl Batch {
                 self.touch(no);
             }
         }
-        let doubts = doubt::doubts(&self.entries);
+        let doubts = doubt::doubts(&self.entries, &self.refused);
         for (at, doubt) in doubts.into_iter().enumerate() {
             let entry = &mut self.entries[at];
             entry.doubt = doubt;
@@ -903,11 +1098,6 @@ impl Batch {
                 self.touch(no);
             }
         }
-        let asking = self.entries.iter().filter(|entry| entry.asks());
-        let mut asking: Vec<_> = asking.map(|entry| entry.no).collect();
-        self.queue.retain(|no| asking.contains(no));
-        asking.retain(|no| !self.queue.contains(no));
-        self.queue.append(&mut asking);
     }
 
     pub(super) fn get(&self, no: u32) -> Option<&Entry> {
@@ -953,17 +1143,15 @@ impl Batch {
             .is_some_and(|entry| group.contains(&entry.no))
     }
 
-    /// A pergunta que está na tela.
-    pub(super) fn asking(&self) -> Option<u32> {
-        self.queue.first().copied()
-    }
-
-    /// As que se perguntam juntas contam uma vez.
-    pub(super) fn question_count(&self) -> usize {
-        let queue = self.queue.iter();
-        queue
-            .filter(|no| self.group(**no).first() == Some(no))
-            .count()
+    /// O que espera a pessoa, por espécie e na ordem da leva. As cópias seguidas são uma só.
+    pub(super) fn waiting(&self) -> Vec<(Doubt, u32)> {
+        let entries = self.entries.iter();
+        let open = entries.filter_map(|entry| Some((entry.missing()?, entry.no)));
+        let mut open: Vec<_> = open
+            .filter(|(what, no)| *what != Doubt::Copies || self.group(*no).first() == Some(no))
+            .collect();
+        open.sort_unstable();
+        open
     }
 
     /// As leituras que se respondem com esta: as da mesma carta, seguidas, de que se perguntam as
@@ -1003,7 +1191,7 @@ impl Batch {
         })
     }
 
-    fn seen(&self, no: u32) -> Seen {
+    pub(super) fn seen(&self, no: u32) -> Seen {
         let group = self.group(no).into_iter();
         let group = group.filter_map(|no| self.get(no));
         let group = group.map(|entry| {
@@ -1030,29 +1218,10 @@ impl Batch {
         doubt.find(|other| other.is_kept()).map(Entry::identity)
     }
 
-    /// Quantas cartas pedem algo além de resposta: as que não se gravaram e as que não se leram.
+    /// Quantas não se gravaram.
     pub(super) fn problem_count(&self) -> usize {
         let open = self.entries.iter();
-        open.filter(|entry| entry.error.is_some() || entry.needs_care() && !entry.asks())
-            .count()
-    }
-
-    /// Manda a pergunta para o fim da fila.
-    pub(super) fn put_off(&mut self, no: u32) {
-        if self.queue.contains(&no) {
-            let group = self.group(no);
-            self.queue.retain(|queued| !group.contains(queued));
-            self.queue.extend(group);
-        }
-    }
-
-    /// Traz a pergunta para a tela.
-    pub(super) fn bring(&mut self, no: u32) {
-        if self.queue.contains(&no) {
-            let group = self.group(no);
-            self.queue.retain(|queued| !group.contains(queued));
-            self.queue.splice(0..0, group);
-        }
+        open.filter(|entry| entry.error.is_some()).count()
     }
 
     /// O lugar da carta na leva, e o nome da que veio antes.
@@ -1233,7 +1402,7 @@ impl Batch {
         }
         let at = self.at(reading);
         let entry = &mut self.entries[at];
-        let is_open = entry.state.is_none() || entry.is_provisional;
+        let is_open = entry.state.is_none() || entry.stage == Stage::Waiting;
         if !is_open || entry.name.is_some() {
             return;
         }
@@ -1256,7 +1425,7 @@ impl Batch {
         let from = self.base + from;
         let at = self.at(reading);
         let entry = &mut self.entries[at];
-        if entry.state.is_none() || entry.is_provisional {
+        if entry.state.is_none() || entry.stage == Stage::Waiting {
             entry.read.unbroken_from = Some(from);
             let no = entry.no;
             self.changed(no);
@@ -1271,8 +1440,13 @@ impl Batch {
         }
     }
 
-    /// A resposta final. A que já se resolveu não muda por uma resposta repetida, e a pergunta que a
-    /// pessoa pode estar lendo também não.
+    /// A pergunta que está aberta na tela, se há uma.
+    pub(super) fn hold(&mut self, no: Option<u32>) {
+        self.held = no;
+    }
+
+    /// A resposta final, que pode vir de novo, melhor. A que já se resolveu não muda, nem a que a pessoa
+    /// respondeu, nem a pergunta que ela tem aberta.
     pub(super) fn decide(&mut self, reading: u32, decision: Decision) {
         if reading == 0 {
             return;
@@ -1282,8 +1456,14 @@ impl Batch {
         if !decision.is_final {
             return;
         }
+        let is_free = self.held != Some(self.entries[at].no);
         let entry = &mut self.entries[at];
-        let is_open = matches!(entry.state, None | Some(CardState::Unread)) || entry.is_provisional;
+        let is_open = match &entry.state {
+            None => true,
+            Some(CardState::Unread) => is_free,
+            Some(CardState::Ask(_)) => is_free && entry.stage != Stage::Told,
+            _ => false,
+        };
         if !is_open {
             return;
         }
@@ -1311,12 +1491,21 @@ impl Batch {
             state = CardState::Ask(entry.ask_edition());
         }
         let is_unread = state == CardState::Unread && entry.state == Some(CardState::Unread);
-        if is_unread && is_same_read {
+        // Do que já se perguntava, só serve a resposta que diz mais.
+        let is_worse = entry.stage == Stage::Read
+            && match (&entry.state, &state) {
+                (Some(CardState::Ask(old)), CardState::Ask(new)) => {
+                    !is_better(old, new, entry.read.has_more())
+                }
+                (Some(CardState::Ask(_)), CardState::Unread) => true,
+                _ => false,
+            };
+        if is_unread && is_same_read || is_worse {
             return;
         }
         let no = entry.no;
         entry.read = read;
-        entry.is_provisional = false;
+        entry.stage = Stage::Read;
         // Sem outro na decisão, vale o que se leu antes, se a carta é a mesma.
         entry.title = match (title, &name) {
             (Some(title), Some(name)) => front_name(&title, name),
@@ -1344,6 +1533,205 @@ impl Batch {
     pub(super) fn undo(&mut self, no: u32) {
         if let Some(entry) = self.get_mut(no) {
             entry.copies = 0;
+            self.changed(no);
+        }
+    }
+
+    /// A leitura desta não vale: ela sai, se entrou, ou não entra.
+    pub(super) fn cancel(&mut self, no: u32) {
+        if self.get(no).is_some_and(|entry| entry.entered().is_some()) {
+            self.undo(no);
+        } else {
+            self.drop_card(no, Out::Dropped);
+        }
+    }
+
+    /// O número dela para o leitor, se ela é desta abertura da câmera.
+    pub(super) fn reading_of(&self, no: u32) -> Option<u32> {
+        no.checked_sub(self.base).filter(|reading| *reading > 0)
+    }
+
+    /// Dá para mandar ler esta de novo? Só a que tem resposta, e não se recusou.
+    pub(super) fn can_reread(&self, no: u32) -> bool {
+        let is_read = self.get(no).is_some_and(|entry| match entry.state {
+            Some(CardState::In(_)) => entry.copies > 0,
+            Some(CardState::Ask(_) | CardState::Twin(_) | CardState::Unread) => true,
+            _ => false,
+        });
+        is_read && self.reading_of(no).is_some()
+    }
+
+    /// A pessoa mandou ler de novo: esta sai, e a leitura nova não se compara com ela.
+    pub(super) fn refuse(&mut self, no: u32) {
+        self.refused.push(no);
+        self.cancel(no);
+    }
+
+    /// Um gesto da pessoa, que o "Desfazer" volta inteiro: também as que mudaram por causa dele,
+    /// como a que era a mesma da que saiu.
+    pub(super) fn gesture(&mut self, act: impl FnOnce(&mut Self)) {
+        let newest = self.current().map_or(0, |entry| entry.no);
+        let refused = self.refused.len();
+        let before = self.entries.iter().map(|entry| Before {
+            no: entry.no,
+            card: entry.wanted(),
+            title: entry.title.clone(),
+            stage: entry.stage,
+            is_auto: entry.is_auto,
+            after: None,
+        });
+        let before: Vec<_> = before.collect();
+        act(self);
+        let changed = before.into_iter().filter_map(|mut before| {
+            let entry = self.get(before.no)?;
+            before.after = Some((entry.state.clone(), entry.copies));
+            (entry.wanted() != before.card).then_some(before)
+        });
+        let changed: Vec<_> = changed.collect();
+        if !changed.is_empty() {
+            self.last = changed;
+            self.until = (self.refused.len() > refused).then_some(newest);
+        }
+    }
+
+    /// Há um gesto para desfazer, e nada mexeu nas cartas dele depois?
+    pub(super) fn can_undo(&self) -> bool {
+        let is_still = |before: &Before| {
+            self.get(before.no).is_some_and(|entry| {
+                entry.block.is_none()
+                    && before.after.as_ref() == Some(&(entry.state.clone(), entry.copies))
+            })
+        };
+        // Depois da que se mandou ler de novo já veio outra: voltar a de antes poria a mesma carta
+        // duas vezes na leva.
+        let is_reread = self
+            .until
+            .is_some_and(|until| self.current().is_some_and(|entry| entry.no > until));
+        !self.last.is_empty() && !is_reread && self.last.iter().all(is_still)
+    }
+
+    /// As cartas do último gesto.
+    pub(super) fn last_nos(&self) -> Vec<u32> {
+        self.last.iter().map(|before| before.no).collect()
+    }
+
+    /// Volta o último gesto. Diz de quantas cartas era.
+    pub(super) fn undo_last(&mut self) -> usize {
+        if !self.can_undo() {
+            return 0;
+        }
+        let last = mem::take(&mut self.last);
+        for before in &last {
+            self.refused.retain(|no| *no != before.no);
+            let Some(entry) = self.get_mut(before.no) else {
+                continue;
+            };
+            entry.stage = before.stage;
+            entry.is_auto = before.is_auto;
+            if let Some(card) = before.card.clone() {
+                entry.show(card);
+                entry.title.clone_from(&before.title);
+            } else {
+                // Esperava o leitor, que pode já não responder: fica com o que se leu.
+                entry.state = None;
+                self.give_up(before.no);
+            }
+            self.touch(before.no);
+        }
+        self.review();
+        last.len()
+    }
+
+    /// A mesma resposta para todas estas. A que não a aceita fica como está.
+    pub(super) fn answer_all(&mut self, nos: &[u32], answer: &Answer) {
+        for no in nos {
+            match answer {
+                Answer::Lang(lang) => self.answer_lang(*no, lang),
+                Answer::Finish(finish) => {
+                    if let Some(entered) = self.finish_choice(*no, *finish) {
+                        self.pick(*no, entered, true);
+                    }
+                }
+                Answer::Copies => {
+                    let seen = self.seen(*no);
+                    self.count_copies(&seen, u32::try_from(seen.len()).unwrap_or(u32::MAX));
+                }
+            }
+        }
+    }
+
+    fn finish_choice(&self, no: u32, finish: CardFinish) -> Option<Entered> {
+        let entry = self.get(no)?;
+        let question = entry.question();
+        let question = question.filter(|asked| asked.asked == AskWhat::Finish)?;
+        let mut choices = entry.choices(question).into_iter();
+        choices.find(|one| one.finish == finish)
+    }
+
+    /// Quais destas aceitam a resposta.
+    pub(super) fn that_accept(&self, nos: &[u32], answer: &Answer) -> Vec<u32> {
+        let accepts = |no: &u32| match answer {
+            Answer::Lang(lang) => self.get(*no).is_some_and(|entry| {
+                let choices = entry
+                    .question()
+                    .map_or_default(|asked| entry.choices(asked));
+                let mut langs = choices.iter().map(|one| one.lang.as_deref());
+                langs.any(|one| one == Some(&**lang))
+            }),
+            Answer::Finish(finish) => self.finish_choice(*no, *finish).is_some(),
+            Answer::Copies => true,
+        };
+        nos.iter().copied().filter(accepts).collect()
+    }
+
+    /// Termina sem as que se conferem: as que não entraram ficam de fora, e as que já estão na coleção
+    /// ficam como estão lá.
+    pub(super) fn leave_waiting(&mut self) {
+        // Deixar uma de fora reabre a que era a mesma dela.
+        for _ in 0..=self.entries.len() {
+            let waiting = self.entries.iter();
+            let waiting = waiting.filter(|entry| entry.missing().is_some());
+            let waiting: Vec<_> = waiting.map(|entry| entry.no).collect();
+            if waiting.is_empty() {
+                break;
+            }
+            self.leave_these(waiting);
+        }
+    }
+
+    fn leave_these(&mut self, waiting: Vec<u32>) {
+        for no in waiting {
+            self.unblock(no, None);
+            let Some(entry) = self.get_mut(no) else {
+                continue;
+            };
+            if entry.entered().is_none() {
+                self.drop_card(no, Out::Dropped);
+            } else if entry.asks_copies() {
+                let doubt = mem::take(&mut entry.doubt);
+                entry.against.extend(doubt);
+                entry.stage = Stage::Told;
+                self.changed(no);
+            }
+        }
+    }
+
+    /// Tira uma cópia, se sobra outra.
+    pub(super) fn remove_one(&mut self, no: u32) {
+        if let Some(entry) = self.get_mut(no)
+            && entry.copies > 1
+        {
+            entry.copies -= 1;
+            self.changed(no);
+        }
+    }
+
+    pub(super) fn set_condition(&mut self, no: u32, condition: CardCondition) {
+        if let Some(entry) = self.get_mut(no)
+            && let Some(CardState::In(entered)) = &mut entry.state
+        {
+            entered.condition = condition;
+            entry.is_auto = false;
             self.changed(no);
         }
     }
@@ -1424,7 +1812,7 @@ impl Batch {
         let Some(entered) = entry.choices(question).into_iter().next() else {
             return;
         };
-        entry.is_provisional = false;
+        entry.stage = Stage::Told;
         entry.is_auto = false;
         entry.is_proxy_chosen = true;
         entry.defaults.proxy = is_proxy;
@@ -1433,6 +1821,40 @@ impl Batch {
             proxy: is_proxy,
             ..entered
         })));
+        self.changed(no);
+    }
+
+    /// Troca só o idioma da que entrou, com as mesmas cópias.
+    pub(super) fn set_lang(&mut self, no: u32, lang: &str) {
+        let Some(entry) = self.get_mut(no) else {
+            return;
+        };
+        if let Some(CardState::In(entered)) = &mut entry.state
+            && lang_id(&entered.print, lang).is_some()
+        {
+            entered.lang = Some(lang.to_owned());
+            entry.is_auto = false;
+            self.changed(no);
+        }
+    }
+
+    /// A pessoa disse em que idioma a carta está. Depois disso, só pode faltar se é proxy.
+    pub(super) fn answer_lang(&mut self, no: u32, lang: &str) {
+        let Some(entry) = self.get_mut(no) else {
+            return;
+        };
+        let question = entry.question();
+        let Some(question) = question.filter(|asked| asked.asked == AskWhat::Lang) else {
+            return;
+        };
+        let mut choices = entry.choices(question).into_iter();
+        let Some(entered) = choices.find(|one| one.lang.as_deref() == Some(lang)) else {
+            return;
+        };
+        let state = entry.enter(entered);
+        entry.stage = Stage::Told;
+        entry.is_auto = false;
+        entry.state = Some(state);
         self.changed(no);
     }
 
@@ -1461,9 +1883,8 @@ impl Batch {
             ..entered
         };
         let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.told.maybe_foil);
-        let is_doubt =
-            !entered.proxy && !entry.is_proxy_chosen && entry.read.has_proxy_doubt(&entered.print);
-        entry.is_provisional = false;
+        let open = entry.open_langs(&entered.print);
+        entry.stage = Stage::Told;
         entry.is_auto = false;
         entry.name = Some(entered.print.name.clone());
         // A que era a mesma de outra já não é: as cópias se perguntam de novo.
@@ -1471,11 +1892,10 @@ impl Batch {
         entry.state = Some(match entry.state {
             Some(CardState::Twin(_)) => CardState::Twin(Box::new(entered)),
             Some(CardState::In(_)) => CardState::In(Box::new(entered)),
-            _ if (is_sure || is_finish) && is_doubt => CardState::Ask(proxy_question(entered)),
-            _ if is_sure || is_finish => {
-                entry.copies = 1;
-                CardState::In(Box::new(entered))
+            _ if (is_sure || is_finish) && !open.is_empty() => {
+                CardState::Ask(lang_question(entered))
             }
+            _ if is_sure || is_finish => entry.enter(entered),
             _ => CardState::Ask(Question {
                 asked: AskWhat::Finish,
                 prints: vec![entered.print],
@@ -1497,7 +1917,7 @@ impl Batch {
             let Some(entry) = self.get_mut(one.no) else {
                 continue;
             };
-            entry.is_provisional = false;
+            entry.stage = Stage::Told;
             let Some(state) = entry.state.take() else {
                 continue;
             };
@@ -1532,7 +1952,7 @@ impl Batch {
         if let Some(entry) = self.get_mut(no)
             && entry.entered().is_none()
         {
-            entry.is_provisional = false;
+            entry.stage = Stage::Told;
             entry.state = Some(CardState::Out(why));
             self.changed(no);
         }
@@ -1610,6 +2030,7 @@ impl Batch {
         let Some(sent) = entry.writing.take() else {
             return false;
         };
+        let mut returned = None;
         let has_more = match answer {
             Ok(Kept::Done { card, .. }) => {
                 // Com as mesmas cópias, o banco não procurou a linha.
@@ -1618,7 +2039,7 @@ impl Batch {
                     .as_ref()
                     .is_some_and(|old| old.copies == sent.copies && old.state == sent.state);
                 entry.found.take_if(|_| !is_same);
-                entry.keep(sent, &card, prints);
+                returned = entry.keep(sent, &card, prints);
                 entry.lost = None;
                 !entry.is_settled()
             }
@@ -1636,7 +2057,7 @@ impl Batch {
                 let lost = entry.lost.take();
                 if let Some(lost) = lost.filter(|lost| bank::is_kept(lost, &card)) {
                     // Era o pedido sem resposta, que entrou. O de agora continua valendo.
-                    entry.keep(lost, &card, prints);
+                    returned = entry.keep(lost, &card, prints);
                     !entry.is_settled()
                 } else {
                     let chosen = entry.is_proxy_chosen.then(|| entry.is_proxy());
@@ -1699,7 +2120,16 @@ impl Batch {
             }
         };
         self.review();
+        self.follow_line(no, returned);
         has_more
+    }
+
+    /// O último gesto também passa a falar da linha como ela estava.
+    fn follow_line(&mut self, no: u32, returned: Option<(Entered, Entered)>) {
+        let last = self.last.iter_mut().find(|before| before.no == no);
+        if let (Some(last), Some((sent, line))) = (last, returned) {
+            last.follow(&sent, &line);
+        }
     }
 }
 
@@ -1712,12 +2142,36 @@ pub(super) fn copy_counts(times: u32) -> Vec<u32> {
     }
 }
 
+/// A pergunta nova diz mais que a de antes? Tem menos opções, ou já não é da edição.
+fn is_better(old: &Question, new: &Question, has_more: bool) -> bool {
+    let is_edition = |one: &Question| matches!(one.asked, AskWhat::Edition | AskWhat::Token);
+    if !is_edition(old) {
+        return false;
+    }
+    // Se havia outras além destas, a de agora pode ser uma delas, da mesma carta.
+    let is_known = |one: &Print| {
+        let mut prints = old.prints.iter();
+        prints.any(|print| is_same_print(print, one) || has_more && print.name == one.name)
+    };
+    let is_part = old.prints.is_empty() || new.prints.iter().all(is_known);
+    let is_less = old.prints.is_empty() || new.prints.len() < old.prints.len();
+    is_part && !new.prints.is_empty() && (is_less || !is_edition(new))
+}
+
 fn question(asked: AskWhat, prints: Vec<Print>) -> Question {
     Question {
         asked,
         prints,
         lang: None,
         finish: None,
+    }
+}
+
+/// Só falta o idioma e, depois dele, talvez se é proxy.
+fn lang_question(entered: Entered) -> Question {
+    Question {
+        finish: Some(entered.finish),
+        ..question(AskWhat::Lang, vec![entered.print])
     }
 }
 
@@ -1780,24 +2234,48 @@ fn finishes(print: &Print) -> Vec<CardFinish> {
 }
 
 /// O id desta impressão neste idioma. Sem ele não há o que gravar.
-fn lang_id<'a>(print: &'a Print, lang: &str) -> Option<&'a str> {
+pub(super) fn lang_id<'a>(print: &'a Print, lang: &str) -> Option<&'a str> {
     let mut langs = print.langs.iter();
     let known = langs.find(|known| known.lang == lang && known.id.is_some());
     known?.id.as_deref()
 }
 
-/// O idioma lido ou, sem ele, o da leva.
-fn likely_lang(read: &ReadMarks, defaults: &Defaults) -> String {
-    let lang = read.told.lang.as_deref();
-    let lang = lang.or(defaults.lang.as_deref());
-    lang.unwrap_or(ENGLISH).to_owned()
+/// O que se leu na carta diz um idioma que esta impressão não tem? O leitor manda o idioma, também
+/// quando só há um possível, ou os que podem ser. Sem nenhum, o nome é de um que falta nela.
+fn is_other_lang(read: &ReadMarks, print: &Print) -> bool {
+    let has = |lang: &String| lang_id(print, lang).is_some();
+    match &read.told.lang {
+        Some(lang) => !has(lang),
+        None => read.told.maybe_langs.is_empty() || !read.told.maybe_langs.iter().all(has),
+    }
 }
 
-/// Os padrões de quem nunca escolheu: sem local, comum, nova e em inglês.
+/// O idioma lido ou, sem ele, o da leva. `None` se nem um nem outro: a tela pergunta.
+fn likely_lang(read: &ReadMarks, defaults: &Defaults) -> Option<String> {
+    let lang = read.told.lang.as_ref();
+    lang.or(defaults.lang.as_ref()).cloned()
+}
+
+/// Os idiomas que esta impressão pode ter, se nada disse qual: os que o leitor deu, ou o inglês e o
+/// português, menos os que ela não tem. Se não tem nenhum deles, todos os dela.
+fn open_langs(read: &ReadMarks, print: &Print) -> Vec<String> {
+    let maybe = read.told.maybe_langs.iter().map(|lang| &**lang);
+    let mut maybe: Vec<&str> = maybe.collect();
+    if maybe.is_empty() {
+        maybe = vec![ENGLISH, PORTUGUESE];
+    }
+    let langs = || print.langs.iter().map(|known| &*known.lang);
+    maybe.retain(|lang| langs().any(|own| own == *lang));
+    if maybe.is_empty() {
+        maybe = langs().filter(|lang| !lang.is_empty()).collect();
+    }
+    maybe.into_iter().map(str::to_owned).collect()
+}
+
+/// Os padrões de quem nunca escolheu: sem local, comum e nova. O idioma que não se lê, pergunta-se.
 fn first_defaults() -> Defaults {
     Defaults {
         finish: Some(CardFinish::Nonfoil),
-        lang: Some(ENGLISH.to_owned()),
         ..Defaults::default()
     }
 }
@@ -1889,14 +2367,12 @@ fn judge(
 ) -> (Option<String>, CardState) {
     let Decision {
         outcome,
-        lang,
         maybe_foil,
         maybe_token,
         ..
     } = decision;
     let is_doubtful = matches!(outcome, Outcome::AskProxy(_));
-    let lang = lang.map(|read| read.lang).or_else(|| defaults.lang.clone());
-    let lang = Some(lang.unwrap_or_else(|| ENGLISH.to_owned()));
+    let lang = likely_lang(read, defaults);
     let ask = |asked, prints| {
         CardState::Ask(Question {
             lang: lang.clone(),
@@ -1906,8 +2382,19 @@ fn judge(
     match outcome {
         Outcome::Enter(print) | Outcome::AskProxy(print) => {
             let name = Some(print.name.clone());
+            let mut open = Vec::new();
+            let mut lang = lang.clone();
+            if lang.is_none() {
+                open = open_langs(read, &print);
+                if open.len() == 1 {
+                    lang = open.pop();
+                }
+            }
             let state = if maybe_token {
                 ask(AskWhat::Token, vec![*print])
+            } else if is_other_lang(read, &print) {
+                // O da leva não responde por ele, e nada entra calado noutro idioma.
+                ask(AskWhat::Edition, vec![*print])
             } else if !is_sure(&print, defaults, maybe_foil) {
                 ask(AskWhat::Finish, vec![*print])
             } else if lang
@@ -1928,6 +2415,9 @@ fn judge(
                 let is_doubt = is_open && (is_doubtful || read.has_proxy_doubt(print));
                 let entered = choices(&question, defaults).into_iter().next();
                 entered.map_or(CardState::Unread, |mut entered| {
+                    if !open.is_empty() {
+                        return CardState::Ask(lang_question(entered));
+                    }
                     if is_doubt && !is_certain {
                         return CardState::Ask(proxy_question(entered));
                     }
