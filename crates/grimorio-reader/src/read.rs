@@ -6,7 +6,7 @@ use grimorio_core::scan::TextLine;
 use regex::Regex;
 
 use crate::engine::Net;
-use crate::find::{find_card, guide};
+use crate::find::{find_card, find_card_at_edge, guide};
 use crate::image::{Homography, Image, Point, Quad, Smooth};
 use crate::lines::{Line, Zone, lines};
 use crate::{Fault, Lane};
@@ -120,7 +120,51 @@ pub struct Spot {
     /// Os cantos dela, ou os da moldura da tela se `found` é falso.
     pub card: Quad,
     pub found: bool,
+    /// Só com margem em volta do quadro: a carta encosta na borda dele.
+    pub at_edge: bool,
     pub took: Duration,
+}
+
+/// O contorno que só apareceu com a margem vale se o nome se leu nele.
+const fn is_kept(spot: &Spot, name: &Part) -> bool {
+    !spot.at_edge || !name.lines.is_empty()
+}
+
+/// Acha a carta e lê. Sem o contorno, procura outra vez com margem em volta, e fica com o que se leu
+/// ali só se o nome saiu; senão, lê na moldura da tela.
+pub(crate) fn read_at_edge(
+    gray: &Image,
+    mut get: impl FnMut(&Spot) -> Result<(Part, Part), Fault>,
+) -> Result<Reading, Fault> {
+    let start = Instant::now();
+    let first = find_card(gray);
+    let second = if first.is_none() {
+        find_card_at_edge(gray)
+    } else {
+        None
+    };
+    let took = start.elapsed();
+    let own = |card, at_edge| Spot {
+        card,
+        found: true,
+        at_edge,
+        took,
+    };
+    let framed = Spot {
+        card: guide(gray.width, gray.height, GUIDE),
+        took,
+        ..Spot::default()
+    };
+    if let Some(card) = second {
+        let spot = own(card, true);
+        let (name, foot) = get(&spot)?;
+        if is_kept(&spot, &name) {
+            return Ok(Reading { spot, name, foot });
+        }
+    }
+    let spot = first.map_or(framed, |card| own(card, false));
+    let (name, foot) = get(&spot)?;
+    Ok(Reading { spot, name, foot })
 }
 
 /// O que se leu numa parte da carta.
@@ -596,25 +640,10 @@ impl Reader {
         })
     }
 
-    /// Onde está a carta neste quadro.
-    pub fn spot(&self, img: &Image) -> Spot {
-        let start = Instant::now();
-        let card = find_card(&img.gray());
-        Spot {
-            found: card.is_some(),
-            card: card.unwrap_or_else(|| guide(img.width, img.height, GUIDE)),
-            took: start.elapsed(),
-        }
-    }
-
     /// Tudo em sequência, numa fila só.
     pub fn read(&self, img: &Image, lane: &Lane) -> Result<Reading, Fault> {
-        let spot = self.spot(img);
-        Ok(Reading {
-            spot,
-            name: self.name(img, &spot, lane)?,
-            foot: self.foot(img, &spot, lane)?,
-        })
+        let get = |spot: &Spot| Ok((self.name(img, spot, lane)?, self.foot(img, spot, lane)?));
+        read_at_edge(&img.gray(), get)
     }
 
     /// Nome e rodapé ao mesmo tempo, cada um na sua fila. `on_name` recebe o nome assim que ele
@@ -625,18 +654,19 @@ impl Reader {
         lanes: [&Lane; 2],
         on_name: impl FnOnce(&Spot, &Part),
     ) -> Result<Reading, Fault> {
-        let spot = self.spot(img);
-        std::thread::scope(|scope| {
-            let foot = scope.spawn(|| self.foot(img, &spot, lanes[1]));
-            let name = self.name(img, &spot, lanes[0]);
-            if let Ok(name) = &name {
-                on_name(&spot, name);
-            }
-            let foot = foot.join().map_err(|_| Fault::Thread)?;
-            Ok(Reading {
-                spot,
-                name: name?,
-                foot: foot?,
+        let mut on_name = Some(on_name);
+        read_at_edge(&img.gray(), |spot| {
+            std::thread::scope(|scope| {
+                let foot = scope.spawn(|| self.foot(img, spot, lanes[1]));
+                let name = self.name(img, spot, lanes[0]);
+                if let Ok(name) = name.as_ref()
+                    && is_kept(spot, name)
+                    && let Some(on_name) = on_name.take()
+                {
+                    on_name(spot, name);
+                }
+                let foot = foot.join().map_err(|_| Fault::Thread)?;
+                Ok((name?, foot?))
             })
         })
     }
