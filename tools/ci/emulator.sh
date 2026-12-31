@@ -28,6 +28,9 @@ fail() {
 # Imagens sem os serviços do Google: quando eles caem, logo depois de ligar, o Android
 # encerra junto quem os usa, e a prova acusaria o aplicativo.
 case $api in
+  # A mais velha que o aplicativo aceita, para provar que a biblioteca dele abre nela. É a única com
+  # os serviços do Google: a imagem sem eles veio sem WebView nenhum. WebView 69.
+  26) image_zip=x86_64-26_r16.zip image_sum=cd19a220610518b107ba8bca5da16088bb07d5ffedb53106ca9caf9adda06a4d image_from=google_apis ;;
   # WebView 66, 83, 91 e 95: só o aviso de versão antiga abre neles.
   28) image_zip=x86_64-28_r04.zip image_sum=ff6ce81aa1424951a214da5f392f8e12382de46d33c08aeaa5d21caba6a39b62 ;;
   30) image_zip=x86_64-30_r11.zip image_sum=8d591034a4244a920d7a3ec274bb1734dd6474a3d8c11d0fce902010db3a13aa ;;
@@ -61,7 +64,7 @@ fi
 
 rm -rf "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images/android-$api/default/x86_64"
 unpack "$emulator_zip" "$emulator_sum" "$ANDROID_HOME"
-unpack "sys-img/android/$image_zip" "$image_sum" "$ANDROID_HOME/system-images/android-$api/default"
+unpack "sys-img/${image_from:-android}/$image_zip" "$image_sum" "$ANDROID_HOME/system-images/android-$api/default"
 # O aparelho, escrito à mão: o avdmanager só aceita imagem instalada pelo sdkmanager.
 export ANDROID_AVD_HOME=$HOME/.android/avd
 avd=$ANDROID_AVD_HOME/prova.avd
