@@ -20,7 +20,11 @@ pub enum Hint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
     /// Já se sabe a carta, e a edição ainda não.
-    Name { reading: u64, name: String },
+    Name {
+        reading: u64,
+        name: String,
+        title: Option<String>,
+    },
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u64, from: u64 },
     /// A última palavra sobre a carta. Uma por leitura.
@@ -52,6 +56,8 @@ pub struct Teller {
     marks: Vec<ProxyMark>,
     /// A última resposta que não foi final.
     last: Option<Decision>,
+    /// A dúvida que a tela tem desta leitura. `None` depois que a carta entrou.
+    doubt: Option<Doubt>,
     hint: Option<Hint>,
     proxy: Proxy,
 }
@@ -92,9 +98,13 @@ impl Teller {
         if self.reading == 0 {
             return Vec::new();
         }
-        // Depois da última palavra, a tela já fez o que tinha de fazer. Só o sinal de proxy se junta.
+        // A carta em dúvida continua a ser lida. O que entrou não muda mais: só o sinal de proxy se junta.
         if self.is_answered {
-            return self.mark(decision.proxies);
+            return if decision.is_final && self.is_better(&decision) {
+                self.answer(decision)
+            } else {
+                self.mark(decision.proxies)
+            };
         }
         let reading = self.reading;
         let mut news = Vec::new();
@@ -107,12 +117,58 @@ impl Teller {
         if !self.is_named
             && let Some(name) = name_of(&decision)
         {
-            let name = name.to_owned();
+            let (name, title) = (name.to_owned(), decision.title.clone());
             self.is_named = true;
-            news.push(News::Name { reading, name });
+            news.push(News::Name {
+                reading,
+                name,
+                title,
+            });
         }
         self.last = Some(decision);
         news
+    }
+
+    /// A resposta nova muda a dúvida que a tela tem? Só para melhor: do nada para qualquer uma, e da
+    /// pergunta para a entrada ou, uma vez, para uma pergunta menor.
+    fn is_better(&self, new: &Decision) -> bool {
+        let Some(doubt) = &self.doubt else {
+            return false;
+        };
+        if new.outcome == Outcome::NoAnswer {
+            return false;
+        }
+        if doubt.is_nothing() {
+            return true;
+        }
+        let prints = prints_of(&new.outcome);
+        let is_about = !prints.is_empty() && prints.iter().all(|print| doubt.is_about(print));
+        if !is_about || is_entry(&new.outcome) {
+            return is_about;
+        }
+        let Outcome::AskPrint {
+            prints: old,
+            has_more,
+        } = &doubt.told.outcome
+        else {
+            return false;
+        };
+        let is_smaller = match &new.outcome {
+            Outcome::AskFinish { .. } | Outcome::AskProxy(_) => true,
+            Outcome::AskPrint { has_more: true, .. } => false,
+            // Com a lista cortada, a mesma carta basta: a impressão pode ter ficado de fora.
+            _ => {
+                let is_old = |print: &Print| old.iter().any(|own| is_one(own, print));
+                let is_fewer = prints.len() < old.len();
+                is_fewer
+                    && if *has_more {
+                        prints.iter().all(|print| doubt.is_same_card(print))
+                    } else {
+                        prints.iter().all(is_old)
+                    }
+            }
+        };
+        !doubt.is_second && is_smaller
     }
 
     /// O que a linha da direita já disse. Antes da última palavra ainda não há impressão a marcar: o
@@ -131,6 +187,11 @@ impl Teller {
         let pair = |print: &Print| (print.set.clone(), print.number.clone());
         self.prints = prints_of(&decision.outcome).iter().map(pair).collect();
         self.marks.clone_from(&decision.proxies);
+        let is_second = self.doubt.as_ref().is_some_and(|own| !own.is_nothing());
+        self.doubt = (!is_entry(&decision.outcome)).then(|| Doubt {
+            told: decision.clone(),
+            is_second,
+        });
         let reading = self.reading;
         let decision = Box::new(decision);
         let mut news = vec![News::Decision { reading, decision }];
@@ -204,6 +265,44 @@ impl Teller {
         };
         Ok(news)
     }
+}
+
+#[derive(Debug)]
+struct Doubt {
+    told: Decision,
+    /// Já é a segunda pergunta desta leitura: agora só a entrada a muda.
+    is_second: bool,
+}
+
+impl Doubt {
+    fn is_nothing(&self) -> bool {
+        self.told.outcome == Outcome::NoAnswer
+    }
+
+    /// A impressão é da carta por que se perguntou? A carta pode ter sido trocada sem a câmera ver, e a
+    /// resposta da segunda não pode apagar a pergunta da primeira.
+    fn is_about(&self, print: &Print) -> bool {
+        let asked = prints_of(&self.told.outcome);
+        let is_listed = asked.iter().any(|own| is_one(own, print));
+        self.is_same_card(print) || (self.told.card.is_none() && is_listed)
+    }
+
+    /// Perguntou-se por uma carta só, e a impressão é dela?
+    fn is_same_card(&self, print: &Print) -> bool {
+        if let Some(card) = &self.told.card {
+            return card.card == print.card;
+        }
+        let asked = prints_of(&self.told.outcome);
+        !asked.is_empty() && asked.iter().all(|own| own.card == print.card)
+    }
+}
+
+const fn is_entry(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Enter(_) | Outcome::EnterCard(_))
+}
+
+fn is_one(one: &Print, other: &Print) -> bool {
+    (&one.set, &one.number) == (&other.set, &other.number)
 }
 
 fn prints_of(outcome: &Outcome) -> &[Print] {

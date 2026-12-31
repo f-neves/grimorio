@@ -163,9 +163,14 @@ impl Reader {
             number
         };
         let event = match heard {
-            Heard::Name { reading, name } => ReaderEvent::Name {
+            Heard::Name {
+                reading,
+                name,
+                title,
+            } => ReaderEvent::Name {
                 reading: number(reading),
                 name,
+                title,
             },
             Heard::Unbroken { reading, from } => ReaderEvent::Unbroken {
                 reading: number(reading),

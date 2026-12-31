@@ -13,14 +13,14 @@ use grimorio_core::{
     },
     collection::CollectionCard,
     csv::CardFinish,
-    scan::{Decision, Outcome, Print, ProxyClue, ProxyMark, ProxySign},
+    scan::{Decision, Outcome, Print, ProxyClue, ProxyMark, ProxySign, Why},
     storage::StoreError,
 };
 
 use self::bank::Sending;
 use super::{
     Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks,
-    card::is_mark_of,
+    card::{front_name, is_mark_of, printed_name},
 };
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
@@ -56,6 +56,8 @@ pub(super) struct Entry {
     /// Quantas vezes ela mudou no banco, pelo que a tela viu. `None` na que nunca foi para lá.
     seen: Option<u32>,
     pub(super) name: Option<String>,
+    /// O nome só desta impressão, se foi ele que se leu. Só para mostrar antes de se saber a edição.
+    title: Option<String>,
     /// `None` enquanto se espera a resposta do leitor.
     pub(super) state: Option<CardState>,
     read: ReadMarks,
@@ -94,6 +96,7 @@ impl Entry {
             defaults,
             seen: None,
             name: None,
+            title: None,
             state: None,
             read: ReadMarks::default(),
             is_proxy_chosen: false,
@@ -239,6 +242,25 @@ impl Entry {
             }
             None => is_certain(print),
         }
+    }
+
+    /// O nome impresso nela, se não é o de sempre. Sem saber a edição, o que todas as opções da pergunta
+    /// trazem ou, se não é um só, o que se leu.
+    pub(super) fn printed(&self) -> Option<&str> {
+        if let Some(own) = self.state.as_ref().and_then(CardState::entered) {
+            return printed_name(&own.print);
+        }
+        let shared = || {
+            let mut names = self.question()?.prints.iter().map(printed_name);
+            let first = names.next()??;
+            names.all(|name| name == Some(first)).then_some(first)
+        };
+        shared().or(self.title.as_deref())
+    }
+
+    /// Leu-se só o rodapé: a carta que ele diz pode ser outra.
+    pub(super) fn is_name_unread(&self) -> bool {
+        self.read.told.why == format!("{:?}", Why::NameNotRead)
     }
 
     /// O que o leitor viu nela de proxy. Nada, se a marca é da pessoa ou da leva.
@@ -924,6 +946,13 @@ impl Batch {
         self.current().is_some_and(|entry| entry.no == no)
     }
 
+    /// A da câmera se responde junto com esta?
+    pub(super) fn is_about_current(&self, no: u32) -> bool {
+        let group = self.group(no);
+        self.current()
+            .is_some_and(|entry| group.contains(&entry.no))
+    }
+
     /// A pergunta que está na tela.
     pub(super) fn asking(&self) -> Option<u32> {
         self.queue.first().copied()
@@ -1027,10 +1056,16 @@ impl Batch {
     }
 
     /// O lugar da carta na leva, e o nome da que veio antes.
-    pub(super) fn place(&self, no: u32) -> Option<(usize, Option<&str>)> {
+    pub(super) fn place(&self, no: u32) -> Option<(usize, Option<String>)> {
         let at = self.entries.iter().position(|entry| entry.no == no)?;
         let before = self.entries[..at].last();
-        Some((at + 1, before.and_then(|entry| entry.name.as_deref())))
+        let name = |entry: &'_ Entry| -> Option<String> {
+            entry
+                .printed()
+                .map(str::to_owned)
+                .or_else(|| entry.name.clone())
+        };
+        Some((at + 1, before.and_then(name)))
     }
 
     /// As outras que a tela mostra debaixo desta, da mais nova para a mais velha: as que falharam,
@@ -1190,7 +1225,8 @@ impl Batch {
         !self.is_loaded()
     }
 
-    pub(super) fn named(&mut self, reading: u32, name: String) {
+    /// O nome de sempre e, se foi outro que se leu, o impresso.
+    pub(super) fn named(&mut self, reading: u32, name: String, title: Option<&str>) {
         // O leitor conta do 1.
         if reading == 0 {
             return;
@@ -1201,6 +1237,7 @@ impl Batch {
         if !is_open || entry.name.is_some() {
             return;
         }
+        entry.title = title.and_then(|title| front_name(title, &name));
         entry.name = Some(name);
         // A que saiu sem nada lido: agora falta só a edição.
         let no = entry.no;
@@ -1262,6 +1299,7 @@ impl Batch {
         let is_same_read = entry.read.prints == read.prints
             && entry.read.told.lang == read.told.lang
             && entry.read.told.maybe_foil == read.told.maybe_foil;
+        let title = decision.title.clone();
         let (name, mut state) = judge(decision, &read, &entry.defaults, entry.is_proxy_chosen);
         // Com cartas diferentes entre as opções, nem o nome que se leu antes é certo.
         let name = name.or_else(|| {
@@ -1279,6 +1317,12 @@ impl Batch {
         let no = entry.no;
         entry.read = read;
         entry.is_provisional = false;
+        // Sem outro na decisão, vale o que se leu antes, se a carta é a mesma.
+        entry.title = match (title, &name) {
+            (Some(title), Some(name)) => front_name(&title, name),
+            (None, Some(_)) if entry.name == name => entry.title.take(),
+            _ => None,
+        };
         entry.name = name;
         entry.state = Some(state);
         if entry.entered().is_some() {
