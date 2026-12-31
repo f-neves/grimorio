@@ -2806,7 +2806,7 @@ fn the_same_answer_for_many_is_undone_at_once() {
     assert_eq!(batch.that_accept(&nos, &answer), nos);
     let none = batch.that_accept(&nos, &Answer::Lang("ja".to_owned()));
     assert_eq!(none.len(), 0);
-    batch.gesture(&nos, |batch| batch.answer_all(&nos, &answer));
+    batch.gesture(|batch| batch.answer_all(&nos, &answer));
     assert!(nos.iter().all(|no| is_in(&batch, *no)));
     for no in nos {
         assert_eq!(save(&mut batch, no), [1]);
@@ -2829,18 +2829,18 @@ fn a_canceled_reading_comes_back_as_it_was() {
     for no in [1, 2] {
         batch.add_one(no);
         let before = (batch.get(no).cloned(), batch.waiting());
-        batch.gesture(&[no], |batch| batch.cancel(no));
+        batch.gesture(|batch| batch.cancel(no));
         assert!(!is_in(&batch, no) || batch.get(no).is_some_and(|one| one.copies == 0));
         assert_eq!(batch.undo_last(), 1);
         assert_eq!((batch.get(no).cloned(), batch.waiting()), before);
     }
     // A que ainda se lia: a resposta que chega depois de cancelar não a põe na leva.
-    batch.gesture(&[3], |batch| batch.cancel(3));
+    batch.gesture(|batch| batch.cancel(3));
     assert_eq!(decide(&mut batch, 3, enter("Lobo", "88")), None);
     batch.undo_last();
     assert_eq!(batch.waiting().last(), Some(&(Doubt::Edition, 3)));
     // O que mudou depois do gesto já não se desfaz.
-    batch.gesture(&[1], |batch| batch.add_one(1));
+    batch.gesture(|batch| batch.add_one(1));
     batch.undo(1);
     assert_eq!((batch.can_undo(), batch.undo_last()), (false, 0));
 }
@@ -2850,7 +2850,7 @@ fn a_canceled_reading_comes_back_as_the_line_was() {
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
     save(&mut batch, 1);
-    batch.gesture(&[1], |batch| batch.cancel(1));
+    batch.gesture(|batch| batch.cancel(1));
     let mut ask = batch.next_write(1).expect("tira");
     // Marcaram a linha como proxy na coleção.
     ask.entry.as_mut().expect("a que sai").proxy = true;
@@ -2868,7 +2868,7 @@ fn a_refused_reading_is_not_the_new_one_again() {
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
     assert!(batch.can_reread(1));
-    batch.gesture(&[1], |batch| batch.refuse(1));
+    batch.gesture(|batch| batch.refuse(1));
     assert!(!batch.can_reread(1));
     batch.decide(2, enter("Raposa", "146"));
     assert!(is_in(&batch, 2));
@@ -2914,4 +2914,71 @@ fn the_last_copy_only_leaves_by_canceling() {
     let entry = batch.get(1).expect("a carta");
     let condition = entry.entered().map(|entered| entered.condition);
     assert_eq!((entry.copies, condition), (1, Some(CardCondition::Damaged)));
+}
+
+#[test]
+fn undoing_all_other_copies_brings_back_the_whole_group() {
+    let mut batch = opened();
+    for reading in 1..=3 {
+        batch.decide(reading, enter("Raposa", "146"));
+    }
+    for reading in 4..=5 {
+        batch.decide(reading, enter("Coruja", "12"));
+    }
+    save_all(&mut batch);
+    let before = (batch.waiting(), copies(&batch));
+    let nos: Vec<_> = batch.waiting().into_iter().map(|(_, no)| no).collect();
+    assert_eq!((&*nos, before.1), (&[2, 5][..], 2));
+    batch.gesture(|batch| batch.answer_all(&nos, &Answer::Copies));
+    save_all(&mut batch);
+    assert_eq!(copies(&batch), 5);
+    assert!(batch.undo_last() > 0);
+    save_all(&mut batch);
+    assert_eq!((batch.waiting(), copies(&batch)), before);
+}
+
+#[test]
+fn the_new_reading_closes_the_undo_of_the_refused_one() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.gesture(|batch| batch.refuse(1));
+    assert!(batch.can_undo());
+    // Basta a leitura nova começar: ela ainda pode entrar.
+    batch.named(2, "Raposa".to_owned(), None);
+    assert!(!batch.can_undo());
+    batch.decide(2, enter("Raposa", "149"));
+    assert_eq!((batch.undo_last(), copies(&batch)), (0, 1));
+    // Um gesto comum continua a valer com outra carta na câmera.
+    batch.gesture(|batch| batch.cancel(2));
+    batch.decide(3, enter("Coruja", "12"));
+    assert!(batch.can_undo());
+}
+
+#[test]
+fn a_batch_ends_without_the_same_as_what_nobody_checked() {
+    let mut batch = opened();
+    batch.decide(1, doubt("Raposa"));
+    batch.decide(2, enter("Raposa", "146"));
+    count(&mut batch, 2, 0);
+    save_all(&mut batch);
+    assert_eq!((same(&batch, 2), batch.waiting().len()), (Some(1), 1));
+    batch.leave_waiting();
+    save_all(&mut batch);
+    assert!(batch.can_finish());
+    assert_eq!(batch.count(), 0);
+}
+
+#[test]
+fn undoing_a_canceled_card_brings_back_the_ones_that_were_the_same() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    count(&mut batch, 2, 0);
+    batch.gesture(|batch| batch.cancel(1));
+    save_all(&mut batch);
+    assert_eq!(batch.waiting().len(), 1);
+    assert!(batch.undo_last() > 0);
+    save_all(&mut batch);
+    assert_eq!((same(&batch, 2), copies(&batch)), (Some(1), 1));
+    assert!(batch.can_finish());
 }

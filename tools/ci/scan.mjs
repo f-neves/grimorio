@@ -1597,6 +1597,9 @@ const CASES = {
     await t.read({ leu: 1, nome: 'Raposa do Vale' });
     const prints = [print('Raposa do Vale', '146'), print('Coruja do Lago', '12')];
     await t.read({ leu: 1, decisao: decision({ AskPrint: { prints, has_more: false } }) });
+    await t.check();
+    await t.until('os nomes nos atalhos', `['Raposa do Vale', 'Coruja do Lago'].every((name) => document.querySelector('.scan-check').textContent.includes(name))`);
+    await t.run('history.back()');
     await t.ask('Carta sem nome lido');
     await t.title('Não sei que carta é. É uma destas?');
     same('os nomes', JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-option')].map((one) => one.textContent.includes('Raposa do Vale') ? 'Raposa' : one.textContent.includes('Coruja do Lago') ? 'Coruja' : ''))`)), ['Raposa', 'Coruja']);
@@ -2226,6 +2229,8 @@ const CASES = {
     await t.read({ leu: 3, decisao: enter('Raposa do Vale', '149') });
     await t.says('✓ Entrou. ABC 149');
     await t.waits(0);
+    // A leitura nova já entrou: voltar a de antes poria a mesma carta duas vezes.
+    same('sem desfazer', await t.run(`document.querySelector('.scan-undo').classList.contains('away')`), true);
     // A que ficou para conferir também.
     await t.read({ leu: 4, decisao: doubt('Lobo da Neblina', '88', '89') });
     await t.waits(1);
@@ -2266,6 +2271,56 @@ const CASES = {
     // Recarregar não perde nenhuma.
     await t.reload();
     await t.waits(3);
+  },
+
+  async 'desfazer "Todas são outras cópias" volta o grupo inteiro'(open) {
+    const t = await open();
+    await t.start();
+    for (const [leu, name, number] of [[1, 'Raposa do Vale', '146'], [2, 'Raposa do Vale', '146'], [3, 'Raposa do Vale', '146'], [4, 'Coruja do Lago', '12'], [5, 'Coruja do Lago', '12']]) {
+      await t.read({ leu, decisao: enter(name, number) }, { saiu: leu });
+    }
+    await t.waits(2);
+    const copies = async () => (await t.batch()).cards.reduce((sum, { card }) => sum + card.copies, 0);
+    await t.will('uma de cada', copies, 2);
+    await t.check();
+    await t.tap('Todas são outras cópias (2)');
+    await t.will('as cinco', copies, 5);
+    await t.tap('Desfazer');
+    await t.says('Para conferir · 2', 'h1');
+    await t.will('como antes', copies, 2);
+  },
+
+  async 'na lista, o toque duplo em "Cancelar leitura" não leva a de baixo'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') }, { leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou. ABC 12');
+    await t.list();
+    await sleep(SETTLED);
+    const { x, y, width, height } = await t.place(`botao('Cancelar leitura', '.scan-list button')`);
+    const at = { x: x + width / 2, y: y + height / 2, button: 'left', clickCount: 1 };
+    const tap = async () => {
+      for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, ...at });
+    };
+    await tap();
+    await tap();
+    await sleep(SETTLED);
+    same('só a primeira saiu', await t.kept(), { '1 Raposa do Vale': 1, '2 Coruja do Lago': 0 });
+  },
+
+  async '"Terminar sem elas" termina também com a que era a mesma de uma delas'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') }, { leu: 2, decisao: enter('Raposa do Vale', '146') });
+    await t.waits(2);
+    await t.check();
+    await t.answer('Raposa do Vale', 'A mesma');
+    await t.says('Para conferir · 1', 'h1');
+    await t.run('history.back()');
+    await t.list();
+    await t.tap('Terminar sem elas');
+    await t.title('Pronto para ler');
+    await t.foot('Leva · 0');
   },
 
   async 'com o idioma em aberto a tela pergunta, e "Todas em" só responde às que o têm'(open) {

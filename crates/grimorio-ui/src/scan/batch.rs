@@ -847,6 +847,8 @@ pub(crate) struct Batch {
     saving: Option<Saving>,
     /// O último gesto da pessoa, para o "Desfazer". Vazio se não há.
     last: Vec<Before>,
+    /// No gesto que mandou ler de novo, a última carta que havia.
+    until: Option<u32>,
     /// As que ela mandou ler de novo: a leitura nova não é uma volta delas.
     refused: Vec<u32>,
     /// A pergunta aberta na tela: o que o leitor disser dela não a troca.
@@ -867,6 +869,7 @@ impl Default for Batch {
             end: None,
             saving: None,
             last: Vec::new(),
+            until: None,
             refused: Vec::new(),
             held: None,
             touched: Vec::new(),
@@ -1577,19 +1580,19 @@ impl Batch {
         self.cancel(no);
     }
 
-    /// Um gesto da pessoa sobre estas cartas, que o "Desfazer" volta inteiro.
-    pub(super) fn gesture(&mut self, nos: &[u32], act: impl FnOnce(&mut Self)) {
-        let before = nos
-            .iter()
-            .filter_map(|no| self.get(*no))
-            .map(|entry| Before {
-                no: entry.no,
-                card: entry.wanted(),
-                title: entry.title.clone(),
-                stage: entry.stage,
-                is_auto: entry.is_auto,
-                after: None,
-            });
+    /// Um gesto da pessoa, que o "Desfazer" volta inteiro: também as que mudaram por causa dele,
+    /// como a que era a mesma da que saiu.
+    pub(super) fn gesture(&mut self, act: impl FnOnce(&mut Self)) {
+        let newest = self.current().map_or(0, |entry| entry.no);
+        let refused = self.refused.len();
+        let before = self.entries.iter().map(|entry| Before {
+            no: entry.no,
+            card: entry.wanted(),
+            title: entry.title.clone(),
+            stage: entry.stage,
+            is_auto: entry.is_auto,
+            after: None,
+        });
         let before: Vec<_> = before.collect();
         act(self);
         let changed = before.into_iter().filter_map(|mut before| {
@@ -1600,6 +1603,7 @@ impl Batch {
         let changed: Vec<_> = changed.collect();
         if !changed.is_empty() {
             self.last = changed;
+            self.until = (self.refused.len() > refused).then_some(newest);
         }
     }
 
@@ -1611,7 +1615,12 @@ impl Batch {
                     && before.after.as_ref() == Some(&(entry.state.clone(), entry.copies))
             })
         };
-        !self.last.is_empty() && self.last.iter().all(is_still)
+        // Depois da que se mandou ler de novo já veio outra: voltar a de antes poria a mesma carta
+        // duas vezes na leva.
+        let is_reread = self
+            .until
+            .is_some_and(|until| self.current().is_some_and(|entry| entry.no > until));
+        !self.last.is_empty() && !is_reread && self.last.iter().all(is_still)
     }
 
     /// As cartas do último gesto.
@@ -1691,9 +1700,19 @@ impl Batch {
     /// Termina sem as que se conferem: as que não entraram ficam de fora, e as que já estão na coleção
     /// ficam como estão lá.
     pub(super) fn leave_waiting(&mut self) {
-        let waiting = self.entries.iter();
-        let waiting = waiting.filter(|entry| entry.missing().is_some());
-        let waiting: Vec<_> = waiting.map(|entry| entry.no).collect();
+        // Deixar uma de fora reabre a que era a mesma dela.
+        for _ in 0..=self.entries.len() {
+            let waiting = self.entries.iter();
+            let waiting = waiting.filter(|entry| entry.missing().is_some());
+            let waiting: Vec<_> = waiting.map(|entry| entry.no).collect();
+            if waiting.is_empty() {
+                break;
+            }
+            self.leave_these(waiting);
+        }
+    }
+
+    fn leave_these(&mut self, waiting: Vec<u32>) {
         for no in waiting {
             self.unblock(no, None);
             let Some(entry) = self.get_mut(no) else {

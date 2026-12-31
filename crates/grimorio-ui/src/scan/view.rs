@@ -920,12 +920,12 @@ impl Desk {
         self.leave();
     }
 
-    /// Muda a leva por um gesto da pessoa sobre estas cartas, que o "Desfazer" volta.
-    fn gesture(self, nos: &[u32], change: impl FnOnce(&mut Batch)) {
+    /// Muda a leva por um gesto da pessoa, que o "Desfazer" volta.
+    fn gesture(self, change: impl FnOnce(&mut Batch)) {
         if untrack(|| self.batch.read().is_ending()) {
             return;
         }
-        self.batch.update(|batch| batch.gesture(nos, change));
+        self.batch.update(|batch| batch.gesture(change));
         self.answered.set(None);
         self.save();
     }
@@ -959,7 +959,7 @@ impl Desk {
             answer: None,
             copied: None,
         }));
-        self.gesture(&[no], |batch| batch.refuse(no));
+        self.gesture(|batch| batch.refuse(no));
         let answer = self.reader().reread(reading);
         let access = self.access;
         spawn_local(async move {
@@ -1008,11 +1008,11 @@ impl Desk {
             _ => return,
         };
         self.close_over(|| ());
-        self.gesture(&[no], |batch| batch.pick(no, *entered, is_finish));
+        self.gesture(|batch| batch.pick(no, *entered, is_finish));
     }
 
     fn act(self, no: u32, act: Act) {
-        let change = |change: &dyn Fn(&mut Batch)| self.gesture(&[no], |batch| change(batch));
+        let change = |change: &dyn Fn(&mut Batch)| self.gesture(|batch| change(batch));
         match act {
             Act::Start => self.start(),
             Act::Pause => {
@@ -1060,7 +1060,7 @@ impl Desk {
                         tell_test(*no, || format!("{:?}", Act::Copies(seen, count)));
                     }
                 }
-                self.gesture(&nos, |batch| batch.answer_all(&nos, &answer));
+                self.gesture(|batch| batch.answer_all(&nos, &answer));
                 tell_group(&nos);
                 let text = answered(nos.len());
                 self.said.set(text.clone());
@@ -1080,8 +1080,7 @@ impl Desk {
             }
             Act::Pick(_) | Act::PickFinish(_) => self.pick(no, act),
             Act::Copies(seen, copies) => {
-                let nos: Vec<_> = seen.iter().map(|one| one.no).collect();
-                self.gesture(&nos, |batch| batch.count_copies(&seen, copies));
+                self.gesture(|batch| batch.count_copies(&seen, copies));
             }
             Act::Drop(why) => change(&|batch| batch.drop_card(no, why)),
             Act::TakeAnyway(seen) => change(&|batch| batch.unblock(no, Some(&seen))),
