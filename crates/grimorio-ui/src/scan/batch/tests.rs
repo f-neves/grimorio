@@ -2772,6 +2772,24 @@ fn a_canceled_reading_comes_back_as_it_was() {
 }
 
 #[test]
+fn a_canceled_reading_comes_back_as_the_line_was() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.gesture(&[1], |batch| batch.cancel(1));
+    let mut ask = batch.next_write(1).expect("tira");
+    // Marcaram a linha como proxy na coleção.
+    ask.entry.as_mut().expect("a que sai").proxy = true;
+    let card = Box::new(banked(&ask, next(&ask)));
+    let written = None;
+    wrote(&mut batch, 1, Ok(Kept::Done { card, written }));
+    assert_eq!(batch.undo_last(), 1);
+    let entry = batch.get(1).expect("a carta");
+    let now = entry.entered().map(|now| now.proxy);
+    assert_eq!((entry.copies, now), (1, Some(true)));
+}
+
+#[test]
 fn a_refused_reading_is_not_the_new_one_again() {
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));

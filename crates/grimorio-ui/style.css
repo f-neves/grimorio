@@ -2842,6 +2842,11 @@ body:has(dialog[open]) .shell-notices {
   line-height: 1.2;
 }
 
+/* Lugar para duas linhas: com a letra dobrada, o nome de um botão não empurra os outros. */
+.scan-card + .scan-acts .button {
+  min-height: max(var(--touch), calc(2.4em + 2 * var(--space-sm) + 2px));
+}
+
 .scan-page .button.scan-main {
   min-height: max(44px, var(--touch-main));
   border-width: 2px;
@@ -3249,6 +3254,11 @@ body:has(dialog[open]) .shell-notices {
   font-size: var(--text-sm);
 }
 
+/* Com a letra dobrada, "pendente" não se parte. */
+.scan-three .scan-open {
+  font-size: min(var(--text-sm), 4.2vw);
+}
+
 .scan-wait {
   position: absolute;
   inset: 0;
@@ -3371,6 +3381,16 @@ body:has(dialog[open]) .shell-notices {
 
   .scan-acts {
     margin-top: var(--space-xs);
+  }
+
+  /* Sem altura para duas linhas, a letra dos botões para de crescer: cada nome cabe numa. */
+  .scan-card + .scan-acts .button {
+    min-height: var(--touch);
+    font-size: min(var(--text-sm), 2.6vw);
+  }
+
+  .scan-three :is(.button, .scan-open) {
+    font-size: min(var(--text-sm), 2.2vw);
   }
 
   .scan-foot {

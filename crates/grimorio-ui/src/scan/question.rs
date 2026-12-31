@@ -799,7 +799,6 @@ pub(super) fn options(
             has_names.then(|| print.name.clone()),
             Some(format!("{} · {lang}", year(print))),
             Some(print.set_name.clone()),
-            kind(print).map(str::to_owned),
         ];
         let words = words.into_iter().flatten().filter(|word| !word.is_empty());
         let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();
@@ -810,6 +809,8 @@ pub(super) fn options(
             </span>
             <span class="scan-face">
                 <b>{code(print)}</b>
+                // Com o mesmo código e o mesmo número, é o que separa a promocional da comum.
+                {kind(print).map(|kind| view! { <b>{kind}</b> })}
                 {words}
                 {is_first.then(|| view! { <span class="scan-likely">"Mais provável"</span> })}
             </span>

@@ -139,9 +139,15 @@ impl Entry {
     }
 
     /// O banco ficou com este pedido. A carta que se desfez, e a que voltou, são como a linha estava, e
-    /// o que a pessoa mudou depois do pedido continua valendo.
-    fn keep(&mut self, mut sent: Card, card: &BatchCard, prints: &[Print]) {
+    /// o que a pessoa mudou depois do pedido continua valendo. Diz o que se pediu e o que a linha era.
+    fn keep(
+        &mut self,
+        mut sent: Card,
+        card: &BatchCard,
+        prints: &[Print],
+    ) -> Option<(Entered, Entered)> {
         self.seen = Some(card.rev);
+        let mut returned = None;
         if let Some(now) = bank::returned(&sent, card, prints)
             && let Some(own) = sent.state.entered_mut()
         {
@@ -151,9 +157,11 @@ impl Entry {
             if let Some(own) = self.state.as_mut().and_then(CardState::entered_mut) {
                 own.follow(&before, &now);
             }
+            returned = Some((before, now));
         }
         self.was = sent.entered().filter(|_| card.was.is_some()).cloned();
         self.stored = Some(sent);
+        returned
     }
 
     fn show(&mut self, card: Card) {
@@ -678,6 +686,22 @@ struct Before {
     after: Option<(Option<CardState>, u32)>,
 }
 
+impl Before {
+    /// A linha era outra coisa: o "Desfazer" volta a ela, e não ao que se pensava.
+    fn follow(&mut self, sent: &Entered, line: &Entered) {
+        let after = self.after.as_mut().and_then(|(state, _)| state.as_mut());
+        if let Some(own) = after.and_then(CardState::entered_mut) {
+            own.follow(sent, line);
+        }
+        if let Some(card) = &mut self.card {
+            card.is_proxy_chosen |= sent.proxy != line.proxy;
+            if let Some(own) = card.state.entered_mut() {
+                own.follow(sent, line);
+            }
+        }
+    }
+}
+
 /// O que o banco tinha no lugar do que se esperava.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Found {
@@ -919,7 +943,7 @@ impl Batch {
         self.is_place_lost
     }
 
-    /// A leva que vem depois desta: o mesmo lugar, e a promessa e a edição travada não passam.
+    /// A leva que vem depois desta: o mesmo lugar, e a edição travada não passa.
     pub(super) fn following(&self) -> Self {
         Self {
             turn: self.turn + 1,
@@ -1145,7 +1169,7 @@ impl Batch {
         })
     }
 
-    fn seen(&self, no: u32) -> Seen {
+    pub(super) fn seen(&self, no: u32) -> Seen {
         let group = self.group(no).into_iter();
         let group = group.filter_map(|no| self.get(no));
         let group = group.map(|entry| {
@@ -1558,6 +1582,11 @@ impl Batch {
         !self.last.is_empty() && self.last.iter().all(is_still)
     }
 
+    /// As cartas do último gesto.
+    pub(super) fn last_nos(&self) -> Vec<u32> {
+        self.last.iter().map(|before| before.no).collect()
+    }
+
     /// Volta o último gesto. Diz de quantas cartas era.
     pub(super) fn undo_last(&mut self) -> usize {
         if !self.can_undo() {
@@ -1963,6 +1992,7 @@ impl Batch {
         let Some(sent) = entry.writing.take() else {
             return false;
         };
+        let mut returned = None;
         let has_more = match answer {
             Ok(Kept::Done { card, .. }) => {
                 // Com as mesmas cópias, o banco não procurou a linha.
@@ -1971,7 +2001,7 @@ impl Batch {
                     .as_ref()
                     .is_some_and(|old| old.copies == sent.copies && old.state == sent.state);
                 entry.found.take_if(|_| !is_same);
-                entry.keep(sent, &card, prints);
+                returned = entry.keep(sent, &card, prints);
                 entry.lost = None;
                 !entry.is_settled()
             }
@@ -1989,7 +2019,7 @@ impl Batch {
                 let lost = entry.lost.take();
                 if let Some(lost) = lost.filter(|lost| bank::is_kept(lost, &card)) {
                     // Era o pedido sem resposta, que entrou. O de agora continua valendo.
-                    entry.keep(lost, &card, prints);
+                    returned = entry.keep(lost, &card, prints);
                     !entry.is_settled()
                 } else {
                     let chosen = entry.is_proxy_chosen.then(|| entry.is_proxy());
@@ -2052,7 +2082,16 @@ impl Batch {
             }
         };
         self.review();
+        self.follow_line(no, returned);
         has_more
+    }
+
+    /// O último gesto também passa a falar da linha como ela estava.
+    fn follow_line(&mut self, no: u32, returned: Option<(Entered, Entered)>) {
+        let last = self.last.iter_mut().find(|before| before.no == no);
+        if let (Some(last), Some((sent, line))) = (last, returned) {
+            last.follow(&sent, &line);
+        }
     }
 }
 

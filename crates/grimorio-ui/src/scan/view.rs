@@ -24,7 +24,7 @@ use wasm_bindgen_futures::JsFuture;
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderHint, ReaderStatus, Reread, ScanStores, StatusReply, Zoom,
-    batch::{Batch, Doubt, Entry, Mark, Stuck, Unsaved, bank},
+    batch::{Answer, Batch, Doubt, Entry, Mark, Stuck, Unsaved, bank},
     catalog::{catalog, clock_note, follow_catalog, missing as lacks},
     check::{answered, check},
     list::list,
@@ -235,6 +235,13 @@ fn spoken(entry: &Entry, access: Access) -> String {
             format!("{name}: {} cópias.", entry.copies)
         }
         _ => format!("{name}: {}", told(entry, true, access)),
+    }
+}
+
+/// Um toque que mudou várias de uma vez, para o mesmo roteiro.
+fn tell_group(nos: &[u32]) {
+    for no in nos {
+        tell_test(*no, || "Volta".to_owned());
     }
 }
 
@@ -868,7 +875,8 @@ impl Desk {
         self.reader().start(Limits {
             mode: ScanMode::Printing,
             set: defaults.set,
-            no_promos: defaults.no_promos,
+            // A promo e a comum podem ter o mesmo rodapé: quem as separa é a pessoa, na pergunta.
+            no_promos: false,
             finish: defaults.finish,
             patience_ms: PATIENCE_MS,
         });
@@ -927,6 +935,7 @@ impl Desk {
         if untrack(|| self.batch.read().is_ending()) {
             return;
         }
+        tell_group(&untrack(|| self.batch.read().last_nos()));
         self.batch.update(|batch| {
             batch.undo_last();
         });
@@ -1019,7 +1028,10 @@ impl Desk {
             Act::Finish | Act::Close => self.finish(),
             Act::FinishAnyway => {
                 self.is_leaving.set(true);
+                let waiting = untrack(|| self.batch.read().waiting());
+                let waiting: Vec<_> = waiting.into_iter().map(|(_, no)| no).collect();
                 self.batch.update(Batch::leave_waiting);
+                tell_group(&waiting);
                 self.save();
             }
             Act::AddOne => change(&|batch| batch.add_one(no)),
@@ -1041,7 +1053,15 @@ impl Desk {
             Act::Lang(lang) => change(&|batch| batch.set_lang(no, &lang)),
             Act::IsLang(lang) => change(&|batch| batch.answer_lang(no, &lang)),
             Act::AnswerAll(nos, answer) => {
+                if answer == Answer::Copies {
+                    for no in &nos {
+                        let seen = untrack(|| self.batch.read().seen(*no));
+                        let count = u32::try_from(seen.len()).unwrap_or(u32::MAX);
+                        tell_test(*no, || format!("{:?}", Act::Copies(seen, count)));
+                    }
+                }
                 self.gesture(&nos, |batch| batch.answer_all(&nos, &answer));
+                tell_group(&nos);
                 let text = answered(nos.len());
                 self.said.set(text.clone());
                 self.answered.set(Some(text));
