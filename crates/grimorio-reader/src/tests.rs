@@ -74,11 +74,14 @@ fn a_card_at_the_edge_counts_only_with_its_name() {
     paint(&mut img, &drawn, 210);
     assert_eq!(find_card(&img), None);
     // O que se tentou ler, e o que ficou.
-    let read = |img: &Image, has_name: bool| {
+    let read_in = |img: &Image, has_name: bool, low: bool| {
         let mut tried = Vec::new();
         let got = read_at_edge(img, |spot| {
             tried.push((spot.found, spot.at_edge));
-            let mut name = Part::default();
+            let mut name = Part {
+                low,
+                ..Part::default()
+            };
             if has_name {
                 name.lines.push(line_of("Quiet Harbor"));
             }
@@ -86,6 +89,7 @@ fn a_card_at_the_edge_counts_only_with_its_name() {
         });
         (tried, got.unwrap_or_else(|error| panic!("{error}")).spot)
     };
+    let read = |img: &Image, has_name| read_in(img, has_name, false);
     let (tried, spot) = read(&img, true);
     assert_eq!(tried, [(true, true)]);
     let far = spot.card.iter().zip(drawn).map(|(a, b)| a.distance(b));
@@ -94,6 +98,8 @@ fn a_card_at_the_edge_counts_only_with_its_name() {
     let (tried, spot) = read(&img, false);
     assert_eq!(tried, [(true, true), (false, false)]);
     assert!(!spot.found && !spot.at_edge);
+    // O nome de baixo pode ser o rodapé.
+    assert_eq!(read_in(&img, true, true).0, [(true, true), (false, false)]);
 
     // A que não encosta na borda se lê uma vez, com nome ou sem ele. O quadro liso também.
     let mut img = Image::new(1080, 1440, 1);

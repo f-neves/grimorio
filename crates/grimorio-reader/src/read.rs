@@ -125,9 +125,10 @@ pub struct Spot {
     pub took: Duration,
 }
 
-/// O contorno que só apareceu com a margem vale se o nome se leu nele.
+/// O contorno que só apareceu com a margem vale se o nome se leu no topo dele. O de baixo pode ser o
+/// rodapé, se o contorno é outro.
 const fn is_kept(spot: &Spot, name: &Part) -> bool {
-    !spot.at_edge || !name.lines.is_empty()
+    !spot.at_edge || (!name.low && !name.lines.is_empty())
 }
 
 /// Acha a carta e lê. Sem o contorno, procura outra vez com margem em volta, e fica com o que se leu

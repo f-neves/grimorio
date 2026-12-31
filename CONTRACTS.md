@@ -479,7 +479,7 @@ O leitor da câmera: recebe um quadro, acha a carta, lê o nome e o rodapé em t
 
 - `Frame::to_image()` é o quadro da câmera do Android, em YUV 4:2:0 com as cores do JFIF, virado imagem em pé. Confere o tamanho, o passo de linha e o de ponto dos três planos antes de ler: `None` se algo não bate. `Turn::from_degrees` recebe o giro que a câmera diz.
 - `Reader::new(achar, ler, letras)` recebe as duas redes (PP-OCRv6, a pequena de achar linhas e a de ler) e a lista de letras já na memória. Os arquivos não ficam no repositório.
-- `Reader::read` lê numa fila só; `read_split` lê nome e rodapé em duas, e avisa o nome assim que ele sai. Sem o contorno da carta, os dois procuram outra vez com margem em volta do quadro, para a carta que encosta na borda (`Spot::at_edge`): vale só se o nome se leu ali, e senão a leitura é a da moldura da tela. `Reader::maker` lê a linha da direita do rodapé, à parte, só quando `Session::wants_maker` pede.
+- `Reader::read` lê numa fila só; `read_split` lê nome e rodapé em duas, e avisa o nome assim que ele sai. Sem o contorno da carta, os dois procuram outra vez com margem em volta do quadro, para a carta que encosta na borda (`Spot::at_edge`): vale só se o nome se leu no topo dela, e senão a leitura é a da moldura da tela. `Reader::maker` lê a linha da direita do rodapé, à parte, só quando `Session::wants_maker` pede.
 - **`Session` é uma por leva, e os quadros entram em ordem.** `push(quadro lido, índice, limites, hoje)` devolve um `Step`:
   - `reading`, o número da carta física: começa em 1, só cresce, e é zero antes da primeira;
   - `change`, o que o quadro é para a carta que estava lá. O primeiro quadro de uma carta nova ainda pode sair com o número da anterior e sem decisão;
