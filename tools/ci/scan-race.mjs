@@ -210,10 +210,22 @@ async function race(t, seed) {
     return proxy;
   };
 
+  /** O "Desfazer" voltou esta resposta das cópias? Só se ela foi o último gesto antes dele. */
+  const isUndone = (acts, at) => {
+    const [no] = acts[at];
+    const looks = ['Volta', 'More', 'Answer', 'Hunt', 'Widen', 'Back', 'Copy'];
+    const isOther = ([one, act]) => act.startsWith('AnswerAll') || (one !== 0 && !looks.includes(act) && !act.startsWith('Again('));
+    const undo = acts.findIndex(([, act], place) => place > at && act === 'UndoLast');
+    if (undo < 0 || acts.slice(at + 1, undo).some(isOther)) return false;
+    const after = acts.slice(undo + 1);
+    const end = after.findIndex(([, act]) => act !== 'Volta');
+    return after.slice(0, end < 0 ? undefined : end).some(([one]) => one === no);
+  };
+
   /** De quais a pessoa disse que esta é outra cópia, só pelos toques. O número de uma leitura que se
    * perdeu passou para outra carta, e o que se disse antes não vale para ela. */
   const compared = (seen, no) => seen.acts.flatMap(([one, act, others], at) => {
-    if (at < before.acts || one !== no || act !== 'Again(1)' || at < (lost.get(no) ?? 0)) return [];
+    if (at < before.acts || one !== no || act !== 'Again(1)' || at < (lost.get(no) ?? 0) || isUndone(seen.acts, at)) return [];
     return others.filter((other) => at >= (lost.get(other) ?? 0));
   });
 
