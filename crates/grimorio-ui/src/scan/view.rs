@@ -1658,7 +1658,7 @@ fn reading(desk: Desk) -> AnyView {
     let has_card_now = Memo::new(move |_| is_running.get() && batch.read().current().is_some());
     Effect::new(move |_| {
         has_card_now.track();
-        check.read().is_some();
+        check.track();
         moved();
     });
     show_camera(desk);

@@ -1620,11 +1620,6 @@ impl Batch {
         nos.iter().copied().filter(accepts).collect()
     }
 
-    /// As leituras em que a resposta desta mexe.
-    pub(super) fn answered_with(&self, no: u32) -> Vec<u32> {
-        self.group(no)
-    }
-
     /// Termina sem as que se conferem: as que não entraram ficam de fora, e as que já estão na coleção
     /// ficam como estão lá.
     pub(super) fn leave_waiting(&mut self) {

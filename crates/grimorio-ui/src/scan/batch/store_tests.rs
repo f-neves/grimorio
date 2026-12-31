@@ -1,6 +1,8 @@
 //! A leva contra o banco de verdade, vazio e em memória, com cartas inventadas. O que a tela mostra
 //! tem de ser o que ficou na coleção.
 
+use std::mem;
+
 use grimorio_core::{
     batch::{BatchAsk, BatchDefaults, BatchId, Kept},
     collection::{CollectionCard, CollectionEdit, LocationId, Place},
@@ -13,7 +15,7 @@ use grimorio_store::Store;
 use rusqlite::Connection;
 
 use super::{Batch, Entry, Stuck, bank, first_defaults, tests::print};
-use crate::scan::{CardState, Defaults, Out};
+use crate::scan::{CardState, Defaults, Entered, Out};
 
 struct World {
     store: Store,
@@ -67,6 +69,22 @@ fn prints() -> Vec<Print> {
     prints.to_vec()
 }
 
+/// A foil em inglês, entre as escolhas.
+fn foil(choices: Vec<Entered>) -> Entered {
+    let mut choices = choices.into_iter();
+    let foil =
+        choices.find(|one| one.finish == CardFinish::Foil && one.lang.as_deref() == Some("en"));
+    foil.expect("a foil")
+}
+
+/// Os padrões de uma leva em inglês: o idioma só se pergunta nos testes que falam dele.
+fn in_english() -> Defaults {
+    Defaults {
+        lang: Some("en".to_owned()),
+        ..first_defaults()
+    }
+}
+
 impl World {
     fn new(seed: u64) -> Self {
         let conn = Connection::open_in_memory().expect("a memória");
@@ -78,7 +96,7 @@ impl World {
             fails: 0,
             only_told: Vec::new(),
         };
-        world.start(&first_defaults());
+        world.start(&in_english());
         world
     }
 
@@ -119,6 +137,11 @@ impl World {
                         self.only_told.push(no);
                         let refused = Err(StoreError::NoSpace);
                         assert!(!self.batch.wrote(no, refused, &self.prints));
+                        // Sem saber se a de antes entrou, a tela não tem como dizer o que há lá:
+                        // insiste até saber.
+                        if self.batch.get(no).is_some_and(|entry| entry.lost.is_some()) {
+                            self.batch.retry(no);
+                        }
                         break;
                     }
                     let id = self.batch.id().clone();
@@ -329,13 +352,31 @@ impl World {
         }
     }
 
-    /// Um toque numa carta qualquer.
+    /// Um toque numa carta qualquer, ou o "Desfazer" do último.
     fn touch(&mut self) {
         let count = self.batch.entries().len();
         if count == 0 {
             return;
         }
+        if self.dice.has(15) {
+            self.batch.undo_last();
+            return;
+        }
         let no = self.batch.entries()[self.dice.below(count)].no;
+        let asked = self.batch.copies_asked(no);
+        let nos = asked.map_or(vec![no], |asked| {
+            asked.seen.iter().map(|one| one.no).collect()
+        });
+        let mut batch = mem::take(&mut self.batch);
+        batch.gesture(&nos, |batch| {
+            mem::swap(batch, &mut self.batch);
+            self.touch_card(no);
+            mem::swap(batch, &mut self.batch);
+        });
+        self.batch = batch;
+    }
+
+    fn touch_card(&mut self, no: u32) {
         if self.batch.get(no).is_some_and(Entry::asks) {
             return self.answer(no);
         }
@@ -408,6 +449,10 @@ impl World {
                 return self.choose(no);
             }
             let at = self.dice.below(choices.len());
+            if question.asked == super::AskWhat::Lang {
+                let lang = choices[at].lang.clone().expect("o idioma");
+                return self.batch.answer_lang(no, &lang);
+            }
             let is_finish = question.asked == super::AskWhat::Finish;
             self.batch.pick(no, choices[at].clone(), is_finish);
         }
@@ -418,6 +463,7 @@ impl World {
             location,
             finish: self.dice.has(70).then_some(CardFinish::Nonfoil),
             proxy: self.dice.has(20),
+            lang: self.dice.has(50).then(|| "en".to_owned()),
             ..first_defaults()
         };
         let id = self.batch.begin_defaults().expect("os padrões");
@@ -726,7 +772,7 @@ fn a_card_whose_line_was_joined_becomes_a_proxy_alone() {
     world.enter(1, 0);
     let worn = Defaults {
         condition: CardCondition::SlightlyPlayed,
-        ..first_defaults()
+        ..in_english()
     };
     world.batch.set_defaults(&worn);
     world.enter(2, 2);
@@ -848,7 +894,7 @@ fn a_card_leaves_a_batch_of_proxies_alone() {
     let mut world = World::new(1);
     let defaults = Defaults {
         proxy: true,
-        ..first_defaults()
+        ..in_english()
     };
     world.batch.set_defaults(&defaults);
     world.enter(1, 0);
@@ -923,7 +969,7 @@ fn printed(print: &Print) -> ProxyMark {
 }
 
 impl World {
-    fn choice(&self, no: u32, at: usize) -> crate::scan::Entered {
+    fn choice(&self, no: u32, at: usize) -> Entered {
         let entry = self.batch.get(no).expect("a carta");
         let question = entry.question().expect("a pergunta");
         entry.choices(question).remove(at)
@@ -1045,7 +1091,7 @@ fn a_doubt_asks_last_and_keeps_the_finish() {
     let mut world = World::new(1);
     let defaults = Defaults {
         proxy: true,
-        ..first_defaults()
+        ..in_english()
     };
     world.batch.defaults = defaults;
     let plain = Decision {
@@ -1436,7 +1482,7 @@ fn a_late_sign_never_marks_a_second_copy() {
     world.open();
     let question = super::question(super::AskWhat::Finish, vec![raposa]);
     let entry = world.batch.get(1).expect("a carta");
-    let foil = entry.choices(&question).remove(1);
+    let foil = foil(entry.choices(&question));
     world.batch.pick(1, foil, true);
     world.send();
     assert_eq!(world.told(), plain);
@@ -1488,7 +1534,7 @@ fn a_yes_to_a_correction_carries_no_mark() {
             written.expect("a quantidade");
             let entry = world.batch.get(3).expect("a carta");
             let question = super::question(super::AskWhat::Finish, vec![raposa.clone()]);
-            let foil = entry.choices(&question).remove(1);
+            let foil = foil(entry.choices(&question));
             world.batch.pick(3, foil, true);
             if !is_late {
                 world.batch.marked(3, printed(&raposa));
