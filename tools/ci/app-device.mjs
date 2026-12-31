@@ -312,7 +312,8 @@ export async function prove(folder, steps) {
   // Senão o teclado do emulador põe em cima dele uma faixa que pede os contatos, e o toque que cai nela abre
   // uma pergunta do Android por cima do aplicativo.
   shell('pm grant com.android.inputmethod.latin android.permission.READ_CONTACTS || true');
-  adb('logcat', '-b', 'events,main,system,crash', '-c');
+  // O Android 8 às vezes não apaga na primeira, com quem escreve no registro ainda ocupado.
+  await until('o registro do Android não se apagou', () => adb('logcat', '-b', 'events,main,system,crash', '-c'), 20_000);
   for (const [name, step] of Object.entries(steps)) {
     const begin = Date.now();
     try {
