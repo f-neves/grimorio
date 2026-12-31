@@ -43,7 +43,8 @@ pub enum Proxy {
     /// Nada, ou a linha legal, que está nas originais.
     #[default]
     No,
-    /// "Proxy" num quadro só. A tela pode sugerir a marca, sem perguntar.
+    /// "Proxy" num quadro só, ou outro sinal escrito no rodapé ([`hints_proxy`]), em quantos forem. A
+    /// tela pode sugerir a marca, sem perguntar.
     Once,
     /// "Proxy" em dois quadros e a linha legal em nenhum: a carta leva a marca.
     Certain,
@@ -66,6 +67,28 @@ pub(crate) fn maker_in(text: &str) -> Option<Maker> {
     }
     let is_legal = text.contains("wizards") || text.contains("coast");
     is_legal.then_some(Maker::Original)
+}
+
+/// Sinal escrito de proxy, que só sugere: "proxy" colado a outras letras, "NOT FOR SALE" inteiro e o
+/// código que acaba em "-AI". Só no rodapé: há duas cartas com "Proxy" no nome.
+pub(crate) fn hints_proxy(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let letters: String = low.chars().filter(|c| c.is_alphanumeric()).collect();
+    let mut words = low.split(|c: char| !c.is_alphanumeric());
+    let is_for_sale = ["not", "for", "sale"]
+        .iter()
+        .all(|own| words.any(|word| word == *own));
+    let is_code = |word: &str| {
+        let mut parts = word.split('-');
+        let code = parts.next().unwrap_or_default();
+        let is_upper = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
+        (3..=4).contains(&code.len()) && code.chars().all(is_upper) && parts.any(|own| own == "AI")
+    };
+    low.contains("proxy")
+        || low.contains("proxies")
+        || letters.contains("notforsale")
+        || is_for_sale
+        || text.split_whitespace().any(is_code)
 }
 
 /// Quanto vale o que se leu num quadro, pela altura da carta nele.
@@ -113,7 +136,7 @@ pub struct Step {
     pub crowded: bool,
     /// A carta está pequena demais neste quadro, e ele não prova nada: a tela pede para aproximar.
     pub small: bool,
-    /// Até o quadro de antes. O que a linha da direita deste diz vem de [`Session::push_maker`].
+    /// Com o rodapé deste quadro. O que a linha da direita dele diz vem de [`Session::push_maker`].
     pub proxy: Proxy,
     /// `None` se o quadro não é da soma e o prazo não passou.
     pub decision: Option<Decision>,
@@ -195,13 +218,33 @@ pub struct Session {
     twos: u32,
     /// Quantos quadros esta leitura já teve.
     frames: u32,
-    /// Quantos quadros desta leitura disseram proxy, e se algum disse original.
-    proxies: u32,
-    is_original: bool,
+    signs: Signs,
     /// O último quadro é desta leitura, e a linha da direita dele ainda não veio.
     is_open: bool,
     /// As impressões que a pessoa recusou, pela edição e o número do Scryfall.
     refused: Vec<(String, String)>,
+}
+
+/// O que os quadros desta leitura disseram de proxy.
+#[derive(Debug, Default)]
+struct Signs {
+    /// Quantos disseram "Proxy".
+    proxies: u32,
+    /// Algum trouxe a linha legal.
+    is_original: bool,
+    /// Algum trouxe um sinal que só sugere.
+    is_hinted: bool,
+}
+
+impl Signs {
+    const fn proxy(&self) -> Proxy {
+        match self.proxies {
+            _ if self.is_original => Proxy::No,
+            0 if !self.is_hinted => Proxy::No,
+            0 | 1 => Proxy::Once,
+            _ => Proxy::Certain,
+        }
+    }
 }
 
 impl Session {
@@ -286,11 +329,13 @@ impl Session {
         let before = if is_same { self.twos } else { 0 };
         self.twos = if shot.has_two { before + 1 } else { 0 };
         if !matches!(change, Change::Same | Change::Unsure) {
-            (self.frames, self.proxies, self.is_original) = (0, 0, false);
+            (self.frames, self.signs) = (0, Signs::default());
         }
         self.frames += 1;
         // O quadro que pode ser de outra carta não diz nada desta.
         self.is_open = !matches!(change, Change::Unsure | Change::Gone) && !shot.has_two;
+        self.signs.is_hinted |=
+            self.is_open && shot.foot.iter().any(|line| hints_proxy(&line.text));
         self.seq += 1;
         let mut footers = vec![shot.foot, shot.other_foot];
         footers.retain(|foot| !foot.is_empty());
@@ -333,7 +378,7 @@ impl Session {
             unbroken_from: self.watcher.unbroken_from(),
             crowded: self.twos > 1,
             small,
-            proxy: self.proxy(),
+            proxy: self.signs.proxy(),
             decision,
         })
     }
@@ -342,7 +387,7 @@ impl Session {
     /// diante, e só até se saber: depois de dois "Proxy", a linha legal já não seria vista. Devolve o número da leitura, que [`Self::push_maker`] pede de volta.
     #[must_use]
     pub fn wants_maker(&self) -> Option<u64> {
-        let is_known = self.is_original || self.proxies > 1;
+        let is_known = self.signs.is_original || self.signs.proxies > 1;
         let is_time = self.is_answered || self.frames >= MAKER_FROM;
         (is_time && self.is_open && !is_known).then_some(self.reading)
     }
@@ -353,21 +398,12 @@ impl Session {
         if self.wants_maker() == Some(reading) {
             self.is_open = false;
             match maker_in(&line.text) {
-                Some(Maker::Proxy) => self.proxies += 1,
-                Some(Maker::Original) => self.is_original = true,
-                None => {}
+                Some(Maker::Proxy) => self.signs.proxies += 1,
+                Some(Maker::Original) => self.signs.is_original = true,
+                None => self.signs.is_hinted |= hints_proxy(&line.text),
             }
         }
-        self.proxy()
-    }
-
-    const fn proxy(&self) -> Proxy {
-        match self.proxies {
-            _ if self.is_original => Proxy::No,
-            0 => Proxy::No,
-            1 => Proxy::Once,
-            _ => Proxy::Certain,
-        }
+        self.signs.proxy()
     }
 
     /// A resposta que o prazo obriga a dar, sem quadro novo. `None` se ele não passou, se a carta já

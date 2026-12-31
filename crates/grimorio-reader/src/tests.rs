@@ -6,7 +6,7 @@ use crate::lines::Zone;
 use crate::read::{
     LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted, read_foot, slashed,
 };
-use crate::session::{Maker, Proxy, asked, maker_in};
+use crate::session::{Maker, Proxy, asked, hints_proxy, maker_in};
 use crate::shape::{area, bounds, contours, hull, perimeter, simplify, smallest_rect};
 use crate::watch::piece_in;
 use crate::{
@@ -2231,6 +2231,64 @@ fn a_written_proxy_waits_for_the_last_word() {
     assert!(options > 1);
     assert_eq!(marked.len(), options);
     assert!(marked.iter().all(|one| one.ends_with("Certain Printed")));
+}
+
+/// O sinal escrito no rodapé sugere a marca, e nunca a dá como certa.
+#[test]
+fn a_written_sign_only_hints_at_a_proxy() {
+    for text in [
+        "proxiesdouiu",
+        "NOT FOR SALE",
+        "NOTFORSALE",
+        "Not. for sale",
+        "C17-AI-E",
+        "MH2-AI",
+    ] {
+        assert!(hints_proxy(text), "{text}");
+    }
+    for text in [
+        "ORSALE",
+        "FOR SALE",
+        "sale not for",
+        "NOT",
+        "ZNR-BLC-",
+        "MH2-EN",
+        "SHAI-AIR",
+        "Kai-AI",
+        "C17 AI",
+        "PRONIES",
+        "",
+    ] {
+        assert!(!hints_proxy(text), "{text}");
+    }
+    let proxy = |shots: &[Shot]| {
+        let step = steps_of(&mut Session::default(), shots).pop();
+        step.map(|step| step.proxy)
+    };
+    let harbor = |foot: &str| shot("Quiet Harbor", foot);
+    let sale = || harbor("0072 C\nSOA EN\nNOT FOR SALE");
+    assert_eq!(proxy(&[sale()]), Some(Proxy::Once));
+    assert_eq!(proxy(&[sale(), sale(), sale()]), Some(Proxy::Once));
+    // Nem pelo nome, nem pelo rodapé de outra carta, nem com duas cartas à vista, nem na carta seguinte.
+    assert_eq!(proxy(&[shot("Arcane Proxy", SOA)]), Some(Proxy::No));
+    let two = Shot {
+        has_two: true,
+        ..sale()
+    };
+    assert_eq!(proxy(&[harbor(SOA), two]), Some(Proxy::No));
+    let next = || shot("Lantern Keeper", "U 0071\nSOA EN");
+    assert_eq!(proxy(&[sale(), next(), next()]), Some(Proxy::No));
+    // A linha legal tira a sugestão. Dois "Proxy" inteiros dão a certeza, como sempre.
+    let mut session = Session::default();
+    steps_of(&mut session, &[sale(), sale()]);
+    let own = |session: &mut Session, text: &str| {
+        let asked = session.wants_maker();
+        asked.map(|reading| session.push_maker(reading, &line_of(text)))
+    };
+    assert_eq!(own(&mut session, "Wizards of the Coast"), Some(Proxy::No));
+    let mut session = Session::default();
+    steps_of(&mut session, &[harbor(SOA), harbor(SOA)]);
+    assert_eq!(own(&mut session, "proxiesdouiu"), Some(Proxy::Once));
 }
 
 /// Entre 600 e 650 pontos, a marca certa de proxy pede três quadros, como a entrada.
