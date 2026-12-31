@@ -28,7 +28,9 @@ fail() {
 # Imagens sem os serviços do Google: quando eles caem, logo depois de ligar, o Android
 # encerra junto quem os usa, e a prova acusaria o aplicativo.
 case $api in
-  # WebView 66, 83, 91 e 95: só o aviso de versão antiga abre neles.
+  # WebView 58, 66, 83, 91 e 95: só o aviso de versão antiga abre neles. A 26 é a mais velha que o
+  # aplicativo aceita, e prova que a biblioteca dele abre nela.
+  26) image_zip=x86_64-26_r01.zip image_sum=78a79eb02751b19b6626b785f05d5b0ab3a283596fe9d29e54905090a36fe77d ;;
   28) image_zip=x86_64-28_r04.zip image_sum=ff6ce81aa1424951a214da5f392f8e12382de46d33c08aeaa5d21caba6a39b62 ;;
   30) image_zip=x86_64-30_r11.zip image_sum=8d591034a4244a920d7a3ec274bb1734dd6474a3d8c11d0fce902010db3a13aa ;;
   31) image_zip=x86_64-31_r05.zip image_sum=f77492768c6449a20d101a2fc0f32865a0aca6067dae6de4e94073fbceda9bca ;;

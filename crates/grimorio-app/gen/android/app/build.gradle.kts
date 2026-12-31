@@ -60,6 +60,8 @@ android {
     // O leitor de cartas abre os modelos direto de dentro do APK.
     androidResources {
         noCompress += "onnx"
+        // As bibliotecas do Android trazem os textos delas em dezenas de línguas.
+        localeFilters += listOf("pt-rBR", "en")
     }
 }
 
