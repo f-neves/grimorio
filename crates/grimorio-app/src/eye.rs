@@ -575,7 +575,8 @@ impl Visit {
                 _ => {}
             }
             (self.tell)(heard(one));
-            let began = self.began.filter(|(own, _)| Some(*own) == answered);
+            // A resposta melhor, que pode vir depois, não conta outra vez.
+            let began = self.began.take_if(|(own, _)| Some(*own) == answered);
             if let Some((reading, began)) = began.filter(|_| self.is_measuring) {
                 (self.tell)(Heard::Took {
                     reading: number(reading),
