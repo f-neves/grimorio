@@ -16,8 +16,8 @@ export const print = (name, number, { langs = [], set = 'abc', finishes = ['Nonf
   langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang), finishes })), ...more,
 });
 export const decision = (outcome, more = {}) => ({
-  outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_foil: false,
-  maybe_token: false, name_distance: 0, proxies: [], ...more,
+  outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_langs: [], title: null,
+  maybe_foil: false, maybe_token: false, name_distance: 0, proxies: [], ...more,
 });
 export const enter = (name, number) => decision({ Enter: print(name, number) });
 

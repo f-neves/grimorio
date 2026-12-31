@@ -50,6 +50,8 @@ fn decision(outcome: Outcome) -> Decision {
         is_final: true,
         by_choice: false,
         lang: None,
+        maybe_langs: Vec::new(),
+        title: None,
         maybe_foil: false,
         maybe_token: false,
         name_distance: Some(0),
