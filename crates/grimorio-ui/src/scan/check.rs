@@ -255,7 +255,7 @@ fn for_all(desk: Desk, doubt: Doubt, nos: Memo<Vec<u32>>) -> impl IntoView {
     }
 }
 
-fn section(desk: Desk, doubt: Doubt) -> impl IntoView {
+fn section(desk: Desk, doubt: Doubt) -> AnyView {
     let nos = Memo::new(move |_| {
         let waiting = desk.batch.read().waiting();
         let own = waiting.into_iter().filter(|(one, _)| *one == doubt);
@@ -279,7 +279,7 @@ fn section(desk: Desk, doubt: Doubt) -> impl IntoView {
             </li>
         }
     };
-    move || {
+    let inside = move || {
         (!is_empty.get()).then(|| {
             view! {
                 <section>
@@ -291,7 +291,9 @@ fn section(desk: Desk, doubt: Doubt) -> impl IntoView {
                 </section>
             }
         })
-    }
+    };
+    // Sem o tipo inteiro: ele se repetiria por dentro de cada tela.
+    inside.into_any()
 }
 
 pub(super) fn check(desk: Desk) -> impl IntoView {
