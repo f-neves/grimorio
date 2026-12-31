@@ -10,13 +10,12 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{
     Defaults,
     batch::Batch,
-    view::{Desk, LANGS, finish_name, lang_name},
+    view::{Desk, LANGS, finish_name, header, lang_name},
 };
 use crate::{
     add_card::{CONDITIONS, picker},
     failure::is_unsure,
     parts::{Button, ButtonKind},
-    shell::ScreenHeader,
 };
 
 const FINISHES: [(Option<CardFinish>, &str); 3] = [
@@ -242,7 +241,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
         .chain(langs)
         .collect();
     view! {
-        <ScreenHeader title="Esta leva" parent="/menus"/>
+        {header("Esta leva")}
         <div class="scan-list scan-terms">
             <p class="unseen scan-title" tabindex="-1">
                 "Esta leva"

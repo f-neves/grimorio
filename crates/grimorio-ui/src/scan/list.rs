@@ -7,9 +7,9 @@ use super::{
     batch::Entry,
     card::printed_name,
     steady::{Act, aim, aim_at, steady_button},
-    view::{Desk, alias, code, name_of, told},
+    view::{Desk, alias, code, header, name_of, told},
 };
-use crate::{collection_list::counted, shell::ScreenHeader};
+use crate::collection_list::counted;
 
 /// Os três grupos, na ordem em que aparecem.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,7 +184,7 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         }
     };
     view! {
-        <ScreenHeader title parent="/menus"/>
+        {header(title)}
         <div class="scan-list">
             <p class="unseen scan-title" tabindex="-1">
                 {title}

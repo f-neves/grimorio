@@ -1751,7 +1751,7 @@ fn asked(desk: Desk, shown: Memo<Option<Shown>>) -> AnyView {
         request_animation_frame(keep_focus);
     });
     view! {
-        <ScreenHeader title="Conferir a carta" parent="/menus"/>
+        {header("Conferir a carta")}
         <div class="scan-list" node_ref=body>
             {move || shown.get().map(|shown| question(desk, shown))}
         </div>
@@ -1875,6 +1875,12 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
     }
 }
 
+/// O cabeçalho das telas daqui, de um tipo só: em cada uma, ele se repetiria inteiro no pedaço.
+pub(super) fn header(title: impl Into<Signal<String>>) -> AnyView {
+    let title = title.into();
+    view! { <ScreenHeader title parent="/menus"/> }.into_any()
+}
+
 pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     let desk = new_desk(stores, batch);
     // O voltar do aparelho fecha uma por vez.
@@ -1923,7 +1929,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         screen.track();
         moved();
     });
-    let header = || view! { <ScreenHeader title="Ler cartas" parent="/menus"/> };
+    let header = || header("Ler cartas");
     let camera = move || {
         let inside = move || match is_out.get() {
             Some(status) => cannot(desk, status),

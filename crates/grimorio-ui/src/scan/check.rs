@@ -9,9 +9,12 @@ use super::{
     batch::{Answer, Doubt, ENGLISH, Entry},
     question::{lang_note, options, picture},
     steady::{Act, aim, aim_at, moved, steady, steady_button},
-    view::{Desk, alias, code, detail, failed, finish_name, lang_name, name_of, undo_button, year},
+    view::{
+        Desk, alias, code, detail, failed, finish_name, header, lang_name, name_of, undo_button,
+        year,
+    },
 };
-use crate::{collection_list::counted, shell::ScreenHeader};
+use crate::collection_list::counted;
 
 const DOUBTS: [Doubt; 7] = [
     Doubt::Lang,
@@ -312,7 +315,7 @@ pub(super) fn check(desk: Desk) -> impl IntoView {
         is_open.then(|| aim(0, Act::Resume))
     });
     view! {
-        <ScreenHeader title parent="/menus"/>
+        {header(title)}
         <div class="scan-list">
             <p class="unseen scan-title" tabindex="-1">
                 {title}

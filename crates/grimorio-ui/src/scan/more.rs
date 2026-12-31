@@ -9,9 +9,9 @@ use super::{
     check::capital,
     question::picture,
     steady::{Act, aim, aim_at, moved, steady, steady_button},
-    view::{Desk, alias, finish_name, lang_name, name_of, told, undo_button},
+    view::{Desk, alias, finish_name, header, lang_name, name_of, told, undo_button},
 };
-use crate::{add_card::CONDITIONS, shell::ScreenHeader};
+use crate::add_card::CONDITIONS;
 
 /// A carta, como está agora.
 type Now = Memo<Option<Entry>>;
@@ -281,7 +281,7 @@ pub(super) fn more(desk: Desk) -> impl IntoView {
         Some(aim(0, act))
     });
     view! {
-        <ScreenHeader title="Mais opções" parent="/menus"/>
+        {header("Mais opções")}
         <div class="scan-list scan-more">
             <p class="unseen scan-title" tabindex="-1">
                 "Mais opções"
