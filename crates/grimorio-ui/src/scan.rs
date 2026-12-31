@@ -71,8 +71,13 @@ pub enum ReaderHint {
 /// recomeça do 1 a cada [`CardReader::open`]. Zero não é carta nenhuma.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReaderEvent {
-    /// Já se sabe o nome, e a edição ainda não.
-    Name { reading: u32, name: String },
+    /// Já se sabe o nome, e a edição ainda não. `name` é o de sempre; `title`, o que está impresso na
+    /// carta, quando é outro e se leu inteiro. Na dúvida, `None`.
+    Name {
+        reading: u32,
+        name: String,
+        title: Option<String>,
+    },
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u32, from: u32 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).

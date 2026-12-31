@@ -601,9 +601,14 @@ const INDEX_FAILED: &str = "O índice de cartas da câmera não abriu.";
 
 fn heard(news: News) -> Heard {
     match news {
-        News::Name { reading, name } => Heard::Name {
+        News::Name {
+            reading,
+            name,
+            title,
+        } => Heard::Name {
             reading: number(reading),
             name,
+            title,
         },
         News::Unbroken { reading, from } => Heard::Unbroken {
             reading: number(reading),

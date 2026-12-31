@@ -225,7 +225,12 @@ fn parse(text: &str) -> Option<ReaderEvent> {
     let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
-        return Some(ReaderEvent::Name { reading, name });
+        let title = event.get("impresso").and_then(Value::as_str);
+        return Some(ReaderEvent::Name {
+            reading,
+            name,
+            title: title.map(ToOwned::to_owned),
+        });
     }
     if let Some(from) = event.get("desde") {
         let from = number(from)?;

@@ -20,7 +20,11 @@ pub enum Hint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
     /// Já se sabe a carta, e a edição ainda não.
-    Name { reading: u64, name: String },
+    Name {
+        reading: u64,
+        name: String,
+        title: Option<String>,
+    },
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u64, from: u64 },
     /// A última palavra sobre a carta. Uma por leitura.
@@ -107,9 +111,13 @@ impl Teller {
         if !self.is_named
             && let Some(name) = name_of(&decision)
         {
-            let name = name.to_owned();
+            let (name, title) = (name.to_owned(), decision.title.clone());
             self.is_named = true;
-            news.push(News::Name { reading, name });
+            news.push(News::Name {
+                reading,
+                name,
+                title,
+            });
         }
         self.last = Some(decision);
         news
