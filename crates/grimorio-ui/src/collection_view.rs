@@ -31,6 +31,7 @@ use crate::{
     filters::{color_buttons, flip, focus_search, mark_button},
     icons,
     images::{NORMAL, SMALL, card_image},
+    langs::{lang_name, short_lang},
     modal::Modal,
     parts::{Button, ButtonKind, EmptyState, ErrorState, Icon, Loading},
     row_window::{
@@ -1630,7 +1631,17 @@ fn card_list(screen: Screen, title: &'static str, held: Held) -> AnyView {
     .into_any()
 }
 
+/// A sigla e o número, com o idioma: a inglesa e a portuguesa são linhas diferentes.
 fn edition(card: &CollectionCard) -> String {
+    let lang = card.printing.as_ref().map(|printing| &*printing.lang);
+    let code = code(card);
+    lang.map_or_else(
+        || code.clone(),
+        |lang| format!("{code} · {}", lang_name(lang)),
+    )
+}
+
+fn code(card: &CollectionCard) -> String {
     match &card.printing {
         Some(printing) => format!(
             "{} {}",
@@ -1733,7 +1744,12 @@ fn card_line(screen: Screen, id: String) -> AnyView {
         Some(mark_pieces(card_marks(card.as_ref()?, false)))
     };
     let below = move || {
-        let mut parts = vec![("line-edition", edition(card.read().as_ref()?))];
+        let card = card.read();
+        let card = card.as_ref()?;
+        let mut parts = vec![("line-edition", code(card))];
+        // O botão da linha diz o nome inteiro a quem ouve.
+        let lang = card.printing.as_ref().map(|printing| &printing.lang);
+        parts.extend(lang.map(|lang| ("line-lang", short_lang(lang))));
         parts.extend(place().map(|place| ("line-place", place)));
         let tags = tags();
         let more = tags.len().saturating_sub(MOST_TAGS);

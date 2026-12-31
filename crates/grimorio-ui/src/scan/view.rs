@@ -25,6 +25,7 @@ use super::{
     steady::{Act, Offer, Run, aim, aim_at, keep_focus, moved, steady, steady_button},
     terms::{summary, terms},
 };
+pub(super) use crate::langs::{LANGS, lang_name};
 use crate::{
     Notices,
     access::Access,
@@ -40,26 +41,6 @@ use crate::{
 pub(super) fn code(print: &Print) -> String {
     let set = print.printed_set.to_uppercase();
     format!("{set} {}", print.printed_number)
-}
-
-pub(super) const LANGS: [(&str, &str); 12] = [
-    ("en", "inglês"),
-    ("pt", "português"),
-    ("es", "espanhol"),
-    ("fr", "francês"),
-    ("de", "alemão"),
-    ("it", "italiano"),
-    ("ru", "russo"),
-    ("ja", "japonês"),
-    ("ko", "coreano"),
-    ("zhs", "chinês simplificado"),
-    ("zht", "chinês tradicional"),
-    ("ph", "phyrexiano"),
-];
-
-pub(super) fn lang_name(lang: &str) -> &str {
-    let known = LANGS.iter().find(|(code, _)| *code == lang);
-    known.map_or(lang, |(_, name)| name)
 }
 
 pub(super) fn year(print: &Print) -> &str {
