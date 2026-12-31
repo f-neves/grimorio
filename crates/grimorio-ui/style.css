@@ -2699,11 +2699,6 @@ body:has(dialog[open]) .shell-notices {
   white-space: nowrap;
 }
 
-/* A pergunta precisa do lugar. */
-.scan.asking .scan-strip {
-  display: none;
-}
-
 .scan-hint,
 .scan-advice {
   position: absolute;
@@ -2783,13 +2778,6 @@ body:has(dialog[open]) .shell-notices {
   padding: 6px var(--space-md) var(--space-md);
 }
 
-/* A pergunta sobe por cima da parte de baixo da imagem, que não muda. */
-.scan.asking .scan-body {
-  margin-top: calc(max(var(--least), 100vh - var(--panel) - 87px) * -0.45);
-  background: var(--color-surface);
-  border-top: 1px solid var(--color-border-gold);
-}
-
 /* O nome cresce com a letra até onde os botões ainda aparecem. */
 .scan-card h2 {
   font-size: min(var(--text-xl), 11vw);
@@ -2836,9 +2824,10 @@ body:has(dialog[open]) .shell-notices {
   margin: var(--space-sm) 0 var(--space-md);
 }
 
-/* Quatro numa linha e, com a letra grande, dois: o que ainda não apareceu já tem o lugar. */
+/* Dois e dois, sempre no mesmo lugar: o que não serve a esta carta deixa o dele vazio. */
 .scan-card + .scan-acts {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
 }
 
 .scan-acts .button {
@@ -2846,12 +2835,140 @@ body:has(dialog[open]) .shell-notices {
   min-width: 0;
 }
 
-/* Os quatro cabem a 360 px, e um nome em duas linhas não passa da altura do toque. */
 .scan-card + .scan-acts .button,
 .scan-line .scan-acts .button {
   padding-inline: var(--space-xs);
   font-size: var(--text-sm);
   line-height: 1.2;
+}
+
+/* Lugar para duas linhas: com a letra dobrada, o nome de um botão não empurra os outros. */
+.scan-card + .scan-acts .button {
+  min-height: max(var(--touch), calc(2.4em + 2 * var(--space-sm) + 2px));
+}
+
+.scan-page .button.scan-main {
+  min-height: max(44px, var(--touch-main));
+  border-width: 2px;
+  border-color: var(--color-gold);
+  font-size: var(--text-md);
+}
+
+/* Sem o que desfazer ele não some: só se apaga. */
+.scan-page .button.scan-undo.away {
+  opacity: 0.4;
+}
+
+.scan-acts.first {
+  display: none;
+}
+
+.scan-camera.paused.offering .scan-hint {
+  bottom: calc(2 * var(--space-md) + 2.6rem);
+}
+
+/* Parada, no lugar da imagem: não empurra nenhum botão. */
+.scan-page .scan-offer {
+  position: absolute;
+  right: var(--space-md);
+  bottom: var(--space-md);
+  left: var(--space-md);
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+/* Duas ou mais respostas lado a lado e, com a letra grande, uma embaixo da outra. */
+.scan-pair,
+.scan-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: var(--space-sm);
+  margin: var(--space-xs) 0;
+}
+
+.scan-pair .button,
+.scan-chips .button {
+  min-height: 44px;
+  line-height: 1.2;
+}
+
+/* O palpite. */
+.scan-pair .button.primary {
+  text-transform: none;
+}
+
+.scan-chips {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 3.5rem), 1fr));
+  align-items: center;
+  text-align: center;
+}
+
+.scan-chip {
+  display: grid;
+}
+
+.scan-chip.scan-on .button {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.scan-check {
+  display: flex;
+  gap: var(--space-sm);
+  padding: var(--space-sm) 0;
+}
+
+.scan-check > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.scan-check h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.scan-check p {
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+}
+
+/* O lugar existe sem a imagem: nada pula quando ela vem. */
+.scan-thumb {
+  flex: none;
+  align-self: flex-start;
+  display: block;
+  width: 56px;
+  aspect-ratio: 63 / 88;
+  border-radius: 4px;
+  background: var(--color-surface-alt);
+  overflow: hidden;
+}
+
+.scan-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.scan-open-one {
+  flex: none;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.scan-more h2 {
+  margin-top: var(--space-sm);
+  font-size: var(--text-md);
 }
 
 /* O quadrado de marcar tem sempre o mesmo tamanho: nada anda. */
@@ -2937,19 +3054,43 @@ body:has(dialog[open]) .shell-notices {
   display: none;
 }
 
-/* O lugar das duas linhas, já com uma só: o pé não cresce quando a pergunta vem. */
-.scan-foot .scan-count {
-  flex-grow: 1.5;
+/* Com dois botões, a frase vai em cima deles. */
+.scan-end.offering {
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.scan-end.offering p {
+  flex-basis: 100%;
+}
+
+.scan-end.offering .button {
+  flex-basis: 8rem;
+}
+
+.scan-three {
+  gap: var(--space-sm);
+}
+
+.scan-three .button {
+  padding-inline: var(--space-xs);
+  font-size: min(var(--text-sm), 4.2vw);
+}
+
+/* O lugar das duas linhas, já com uma só: o pé não cresce quando algo falha. */
+.scan-foot :is(.scan-count, .scan-tocheck) {
   min-height: max(40px, var(--touch), calc(2.4em + var(--space-xs) * 2 + 2px));
 }
 
-.scan-count {
+.scan-count,
+.scan-tocheck {
   flex-direction: column;
   gap: 0;
   line-height: 1.2;
 }
 
-.scan-count span {
+.scan-count span,
+.scan-tocheck span {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -3113,6 +3254,11 @@ body:has(dialog[open]) .shell-notices {
   font-size: var(--text-sm);
 }
 
+/* Com a letra dobrada, "pendente" não se parte. */
+.scan-three .scan-open {
+  font-size: min(var(--text-sm), 4.2vw);
+}
+
 .scan-wait {
   position: absolute;
   inset: 0;
@@ -3235,6 +3381,16 @@ body:has(dialog[open]) .shell-notices {
 
   .scan-acts {
     margin-top: var(--space-xs);
+  }
+
+  /* Sem altura para duas linhas, a letra dos botões para de crescer: cada nome cabe numa. */
+  .scan-card + .scan-acts .button {
+    min-height: var(--touch);
+    font-size: min(var(--text-sm), 2.6vw);
+  }
+
+  .scan-three :is(.button, .scan-open) {
+    font-size: min(var(--text-sm), 2.2vw);
   }
 
   .scan-foot {

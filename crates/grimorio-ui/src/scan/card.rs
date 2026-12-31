@@ -15,7 +15,7 @@ pub(super) use grimorio_core::batch::BatchDefaults as Defaults;
 pub(super) struct Entered {
     pub(super) print: Print,
     pub(super) finish: CardFinish,
-    /// O idioma lido no rodapé ou, sem ele, o da leva.
+    /// O idioma que se leu, o da leva ou o que a pessoa disse.
     pub(super) lang: Option<String>,
     pub(super) condition: CardCondition,
     pub(super) proxy: bool,
@@ -29,6 +29,7 @@ pub(super) struct Question {
     pub(super) asked: AskWhat,
     /// As opções, a mais provável primeiro. Vazia se só o nome se leu.
     pub(super) prints: Vec<Print>,
+    /// `None` se ainda não se sabe, e então se pergunta depois da edição e do acabamento.
     pub(super) lang: Option<String>,
     /// O acabamento, se já se sabe e ainda falta outra coisa.
     pub(super) finish: Option<CardFinish>,
