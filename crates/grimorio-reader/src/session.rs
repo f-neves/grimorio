@@ -43,7 +43,7 @@ pub enum Proxy {
     /// Nada, ou a linha legal, que está nas originais.
     #[default]
     No,
-    /// "Proxy" num quadro só, ou outro sinal escrito no rodapé ([`hints_proxy`]), em quantos forem. A
+    /// "Proxy" num quadro só, ou outro sinal escrito no rodapé, em quantos forem. A
     /// tela pode sugerir a marca, sem perguntar.
     Once,
     /// "Proxy" em dois quadros e a linha legal em nenhum: a carta leva a marca.
