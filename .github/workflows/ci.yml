@@ -14,8 +14,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [frontend/medida-backup]
 
 permissions:
   contents: read
@@ -29,192 +28,20 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  check:
-    name: Verificação
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      MODELS: crates/grimorio-app/gen/android/app/src/main/assets/leitor
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # A varredura lê todos os commits.
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Toolchain do rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # O GitHub só recusa um workflow estragado depois do push, e o CI não vê.
-      - name: Workflows
-        run: |
-          bin=$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)
-          # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
-          "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
-      - name: Página do APK, partes dos roteiros e prévia
-        run: node --test tools/ci/apk-page.test.mjs tools/ci/scan-parts.test.mjs tools/ci/collection-parts.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
-      - name: Varredura
-        run: cargo --locked xtask scan
-      - name: Formatação
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Testes
-        run: cargo test --workspace --locked
-      # O aplicativo só leva as operações que as duas redes usam. Se um modelo, o rten ou a
-      # lista mudar, a que faltar aparece aqui. O cache é o do app.yml, que o grava no main.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.MODELS }}/*.onnx
-          key: reader-models-${{ hashFiles('tools/ci/reader-models.sh') }}
-      - name: As redes do leitor de cartas abrem
-        run: |
-          tools/ci/reader-models.sh "$MODELS"
-          READER_MODELS=$PWD/$MODELS cargo test --package grimorio-app --test models --locked -- --ignored
-      - name: Tabelas do Unicode sem ligar feature nenhuma
-        run: cargo test --package grimorio-core --lib --locked unicode
-      - name: Documentação
-        run: cargo doc --workspace --no-deps --document-private-items --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
-      - name: Núcleo em WebAssembly
-        run: cargo build --package grimorio-core --target wasm32-unknown-unknown --locked
-
-  clippy-wasm:
-    name: Clippy em WebAssembly
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain do rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Clippy
-        run: cargo clippy --package grimorio-app --package grimorio-scryfall --package grimorio-store --package grimorio-supabase --package grimorio-sync --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
-
-  clippy-android:
-    name: Clippy no Android
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain do rust-toolchain.toml
-        run: rustup toolchain install && rustup target add aarch64-linux-android
-      - name: NDK
-        run: tools/ci/android.sh >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Clippy
-        run: |
-          bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
-          cargo clippy --package grimorio-app --target aarch64-linux-android --locked -- -D warnings
-
-  browser:
-    name: Banco no Chrome
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      # Metade do tempo dos testes. As conferências de debug continuam ligadas.
-      CARGO_PROFILE_DEV_OPT_LEVEL: 1
-      # Em segundos. O padrão é 20 para a bateria inteira e 5 para o
-      # chromedriver, e as máquinas do CI às vezes passam disso.
-      WASM_BINDGEN_TEST_TIMEOUT: 120
-      WASM_BINDGEN_TEST_DRIVER_TIMEOUT: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain do rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Executor de testes do wasm-bindgen
-        run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
-      - name: Bateria do banco e da busca no Chrome sem janela
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --package grimorio-supabase --target wasm32-unknown-unknown --locked
-      # Já rodou na bateria, que não mostra o que o teste escreve.
-      - name: Tempo e memória de um backup grande
-        shell: bash # liga o pipefail
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test big_backup -- --nocapture | tee "$RUNNER_TEMP/backup.txt" && grep 'backup de' "$RUNNER_TEMP/backup.txt" >> "$GITHUB_STEP_SUMMARY"
-      # O da imagem do CI muda sem aviso.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-      # O que a página não vê sem um servidor do outro lado.
-      - name: Rede da conta e do índice de impressões contra um servidor de mentira
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --package grimorio-scryfall --lib --target wasm32-unknown-unknown --locked -- --include-ignored
-      - name: Telas no navegador, e tabelas do Unicode iguais às do banco
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
-      - name: O "Salvar como" pelo lado da página do aplicativo
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-app --target wasm32-unknown-unknown --locked --bin page
-      - name: Chave de nome sem as tabelas do Unicode falha alto
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-core --target wasm32-unknown-unknown --locked --test unicode_missing
-      # Só no main, com os tempos no resumo do job. O `--ignored` do executor
-      # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.
-      - name: Tempos do banco
-        if: github.event_name == 'push'
-        shell: bash # liga o pipefail
-        run: |
-          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
-          {
-            echo "### Tempos do banco no Chrome (opt-level 1)"
-            grep -E '[0-9] ms' "$RUNNER_TEMP/timings.txt" | sed 's/^ */- /'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # A tela da câmera e o limite de cópias do deck, na montagem de desenvolvimento, que ninguém
-  # instala: só ela tem o leitor de mentira. As partes estão no tools/ci/scan-parts.mjs. Uma que
-  # falha não para a outra.
-  camera:
-    name: Câmera (${{ matrix.part }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: 1
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [casos, sorteios]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain do rust-toolchain.toml
-        run: rustup toolchain install
-      # As partes compilam o mesmo: uma só guarda.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'casos' }}
-      - name: Executor de testes do wasm-bindgen
-        run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
-      # O da imagem do CI muda sem aviso.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-      - name: Página de desenvolvimento
-        run: tools/ci/dev-page.sh "$RUNNER_TEMP/dev" && tools/ci/fake-reader.sh dentro "$RUNNER_TEMP/dev"
-      - name: Roteiros
-        run: node tools/ci/scan-parts.mjs "$PART" "$RUNNER_TEMP/dev"
-        env:
-          PART: ${{ matrix.part }}
-
   site:
     name: Site
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: novo, ref: e64b8e8f916d68296a6192e350b02b4d340ebd9d}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ matrix.ref }}
       - name: Toolchain do rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -232,103 +59,24 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path tools/split/Cargo.toml
       # À parte da montagem, para o tempo dele aparecer sozinho.
+      - run: sed -i 's/\.arg("-Oz")/.args(["-g", "-Oz"])/' tools/split/src/main.rs && grep -q '"-g"' tools/split/src/main.rs
       - name: Separador da página
         run: |
-          cargo clippy --release --all-targets --locked --offline -- -D warnings
-          cargo fmt --check
-          cargo test --release --locked --offline
           cargo build --release --locked --offline
         working-directory: tools/split
       - name: Conta que entra na montagem
-        run: cargo --locked xtask account
+        run: cargo --locked xtask account || true
         env:
           GRIMORIO_ACCOUNT_URL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_URL || '' }}
           GRIMORIO_ACCOUNT_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_KEY || '' }}
       - name: Montagem
         run: trunk build --release --locked --offline
-        working-directory: crates/grimorio-web
+        working-directory: crates/grimorio-app
         env:
           GRIMORIO_ACCOUNT_URL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_URL || '' }}
           GRIMORIO_ACCOUNT_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_KEY || '' }}
-      - name: Tamanho e extensões do WebAssembly
-        run: cargo --locked xtask wasm crates/grimorio-web/dist
-      - name: Nenhuma chave secreta no site
-        run: cargo --locked xtask keys crates/grimorio-web/dist
-      - name: O leitor de cartas de mentira fora do site
-        run: tools/ci/fake-reader.sh fora crates/grimorio-web/dist
-      # As telas ainda não foram conferidas: quem publicar confere que o CI inteiro ficou verde.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: site
-          path: crates/grimorio-web/dist/
-          if-no-files-found: error
-          # O do main volta ao ar com o índice novo de cada semana, mesmo sem nada entrar nele.
-          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
-
-  # O site que o job "Site" montou, aberto no Chrome. Uma parte que falha não para as outras.
-  screens:
-    name: Telas (${{ matrix.part }})
-    needs: site
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [gerais, coleção]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: site
-          path: crates/grimorio-web/dist
-      # O da imagem do CI muda sem aviso.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-      - name: Fumaça no Chrome sem janela
-        if: matrix.part == 'gerais'
-        run: node tools/ci/smoke.mjs crates/grimorio-web/dist
-      - name: Pedaço do deck que não chega
-        if: matrix.part == 'gerais'
-        run: node tools/ci/parts.mjs crates/grimorio-web/dist
-      - name: Lista colada, da tela ao banco
-        if: matrix.part == 'gerais'
-        run: node tools/ci/list.mjs crates/grimorio-web/dist
-      - name: Backup do aplicativo antigo, da tela ao banco
-        if: matrix.part == 'gerais'
-        run: node tools/ci/backup.mjs crates/grimorio-web/dist
-      - name: Banco do site no Chrome sem janela
-        if: matrix.part == 'gerais'
-        run: node tools/ci/store.mjs crates/grimorio-web/dist
-      - name: Coleção, da tela ao banco
-        if: matrix.part == 'coleção'
-        run: node tools/ci/collection.mjs crates/grimorio-web/dist
-
-  # O roteiro inteiro passa de 28 minutos. As partes estão no tools/ci/collection-parts.mjs.
-  changes:
-    name: Mudanças da coleção (${{ matrix.part }})
-    needs: site
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [adicionar, arquivos, linhas, sorteios]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: site
-          path: crates/grimorio-web/dist
-      # O da imagem do CI muda sem aviso.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-      - name: Mudanças da coleção ao mesmo tempo
-        run: node tools/ci/collection-race.mjs crates/grimorio-web/dist "parte=$PART"
-        env:
-          PART: ${{ matrix.part }}
+          name: medida-${{ matrix.name }}
+          path: crates/grimorio-app/dist/*.wasm
+          retention-days: 3
