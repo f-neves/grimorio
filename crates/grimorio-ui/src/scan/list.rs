@@ -3,11 +3,11 @@
 use leptos::prelude::*;
 
 use super::{
-    CardState, Out,
+    CardState,
     batch::Entry,
     card::printed_name,
     steady::{Act, aim, aim_at, steady_button},
-    view::{Desk, alias, code, name_of, proxy, switch_lang, told},
+    view::{Desk, alias, code, name_of, told},
 };
 use crate::{collection_list::counted, shell::ScreenHeader};
 
@@ -39,43 +39,19 @@ impl Group {
     }
 }
 
-/// O que dá para fazer com a carta.
-fn acts(entry: &Entry) -> [Option<Act>; 5] {
-    if entry.asks() {
-        return [
-            Some(Act::Answer),
-            entry.error.is_some().then_some(Act::Retry),
-            None,
-            None,
-            None,
-        ];
-    }
-    let is_failed = entry.error.is_some();
+/// O que dá para fazer com a carta. O resto está em "Mais opções".
+fn acts(entry: &Entry) -> [Option<Act>; 3] {
+    let retry = entry.error.is_some().then_some(Act::Retry);
     match &entry.state {
-        Some(CardState::In(_)) if is_failed => [
-            Some(Act::Retry),
-            (entry.copies > 0).then_some(Act::Undo),
-            None,
-            None,
-            None,
-        ],
-        Some(CardState::In(_)) if entry.copies == 0 => [Some(Act::Redo), None, None, None, None],
+        _ if entry.asks() => [Some(Act::Answer), retry, None],
+        Some(CardState::In(_)) if entry.copies == 0 => [retry.or(Some(Act::Redo)), None, None],
         Some(CardState::In(_)) => [
-            Some(Act::AddOne),
-            Some(Act::Undo),
-            Some(Act::Fix),
-            proxy(entry),
-            switch_lang(entry),
+            retry.or(Some(Act::AddOne)),
+            Some(Act::Cancel),
+            Some(Act::More),
         ],
-        _ if is_failed => [Some(Act::Retry), None, None, None, None],
-        Some(CardState::Unread) => [
-            Some(Act::Hunt),
-            Some(Act::Drop(Out::Dropped)),
-            None,
-            None,
-            None,
-        ],
-        _ => [None, None, None, None, None],
+        Some(CardState::Unread) => [retry.or(Some(Act::Hunt)), Some(Act::Cancel), None],
+        _ => [retry, None, None],
     }
 }
 
@@ -151,9 +127,22 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         let count = batch.read().count();
         format!("Leva · {}", counted(count.into(), "cópia", "cópias"))
     });
+    // O que falta conferir não segura o fim: a tela avisa quantas ficam de fora.
+    let waiting = Memo::new(move |_| batch.read().waiting().len());
     let finish = Memo::new(move |_| {
-        let can = batch.read().can_finish() && !batch.read().is_ending();
-        can.then(|| aim(0, Act::Finish))
+        let batch = batch.read();
+        if batch.is_ending() || desk.is_leaving.get() {
+            return None;
+        }
+        if waiting.get() > 0 {
+            let can = batch.problem_count() == 0 && !batch.is_writing();
+            return can.then(|| aim(0, Act::FinishAnyway));
+        }
+        batch.can_finish().then(|| aim(0, Act::Finish))
+    });
+    let check = Memo::new(move |_| {
+        let is_open = waiting.get() > 0 && !desk.is_leaving.get();
+        is_open.then(|| aim(0, Act::OpenCheck))
     });
     // Só informa: a mesma carta com outras no meio entra sem perguntar.
     let many = move || {
@@ -182,8 +171,17 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             } else {
                 "As cartas ficam na coleção, e a próxima leva começa vazia.".to_owned()
             }
-        } else if batch.is_writing() {
+        } else if batch.is_writing() || desk.is_leaving.get() {
             "Gravando…".to_owned()
+        } else if waiting.get() > 0 && batch.problem_count() == 0 {
+            let count = u64::try_from(waiting.get()).unwrap_or_default();
+            let cards = counted(count, "carta por conferir", "cartas por conferir");
+            let end = if count == 1 {
+                "não entra"
+            } else {
+                "não entram"
+            };
+            format!("{cards}: se terminar agora, {end}.")
         } else {
             "Para terminar, resolva o que falta.".to_owned()
         }
@@ -199,6 +197,7 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         </div>
         <div class="scan-foot scan-end">
             <p role="status">{why}</p>
+            {steady_button("button outline", check, Signal::stored(None), desk.run())}
             {steady_button("button primary", finish, Signal::stored(None), desk.run())}
         </div>
     }

@@ -14,9 +14,13 @@ mod card;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod catalog;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod check;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod hunt;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod list;
+#[cfg(any(feature = "scan", debug_assertions))]
+mod more;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod question;
 #[cfg(any(feature = "scan", debug_assertions))]

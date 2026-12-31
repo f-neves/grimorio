@@ -2699,11 +2699,6 @@ body:has(dialog[open]) .shell-notices {
   white-space: nowrap;
 }
 
-/* A pergunta precisa do lugar. */
-.scan.asking .scan-strip {
-  display: none;
-}
-
 .scan-hint,
 .scan-advice {
   position: absolute;
@@ -2783,13 +2778,6 @@ body:has(dialog[open]) .shell-notices {
   padding: 6px var(--space-md) var(--space-md);
 }
 
-/* A pergunta sobe por cima da parte de baixo da imagem, que não muda. */
-.scan.asking .scan-body {
-  margin-top: calc(max(var(--least), 100vh - var(--panel) - 87px) * -0.45);
-  background: var(--color-surface);
-  border-top: 1px solid var(--color-border-gold);
-}
-
 /* O nome cresce com a letra até onde os botões ainda aparecem. */
 .scan-card h2 {
   font-size: min(var(--text-xl), 11vw);
@@ -2836,16 +2824,10 @@ body:has(dialog[open]) .shell-notices {
   margin: var(--space-sm) 0 var(--space-md);
 }
 
-/* Três numa linha e, com a letra grande, dois: o que não serve a esta carta deixa o lugar vazio, e os
-   outros não andam. */
+/* Dois e dois, sempre no mesmo lugar: o que não serve a esta carta deixa o dele vazio. */
 .scan-card + .scan-acts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(max(4.9rem, 30%), 1fr));
-}
-
-/* Antes da primeira carta, só o lugar da primeira linha: na outra fica a faixa dos padrões. */
-.scan-acts.first .button:nth-child(n + 4) {
-  display: none;
+  grid-template-columns: 1fr 1fr;
 }
 
 .scan-acts .button {
@@ -2853,12 +2835,116 @@ body:has(dialog[open]) .shell-notices {
   min-width: 0;
 }
 
-/* Os três cabem a 360 px, e um nome em duas linhas não passa da altura do toque. */
 .scan-card + .scan-acts .button,
 .scan-line .scan-acts .button {
   padding-inline: var(--space-xs);
   font-size: var(--text-sm);
   line-height: 1.2;
+}
+
+.scan-page .button.scan-main {
+  min-height: max(44px, var(--touch-main));
+  border-width: 2px;
+  border-color: var(--color-gold);
+  font-size: var(--text-md);
+}
+
+/* Sem o que desfazer ele não some: só se apaga. */
+.scan-page .button.scan-undo.away {
+  opacity: 0.4;
+}
+
+.scan-offer {
+  width: 100%;
+  margin-bottom: var(--space-sm);
+}
+
+/* Duas ou mais respostas lado a lado e, com a letra grande, uma embaixo da outra. */
+.scan-pair,
+.scan-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: var(--space-sm);
+  margin: var(--space-xs) 0;
+}
+
+.scan-pair .button,
+.scan-chips .button {
+  min-height: 44px;
+  line-height: 1.2;
+}
+
+/* O palpite. */
+.scan-pair .button.primary {
+  text-transform: none;
+}
+
+.scan-chips {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 3.5rem), 1fr));
+  align-items: center;
+  text-align: center;
+}
+
+.scan-chips .button.scan-on {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.scan-check {
+  display: flex;
+  gap: var(--space-sm);
+  padding: var(--space-sm) 0;
+}
+
+.scan-check > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.scan-check h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.scan-check p {
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+}
+
+/* O lugar existe sem a imagem: nada pula quando ela vem. */
+.scan-thumb {
+  flex: none;
+  display: block;
+  width: 56px;
+  aspect-ratio: 63 / 88;
+  border-radius: 4px;
+  background: var(--color-surface-alt);
+  overflow: hidden;
+}
+
+.scan-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.scan-open-one {
+  flex: none;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.scan-more h2 {
+  margin-top: var(--space-sm);
+  font-size: var(--text-md);
 }
 
 /* O quadrado de marcar tem sempre o mesmo tamanho: nada anda. */
@@ -2944,19 +3030,29 @@ body:has(dialog[open]) .shell-notices {
   display: none;
 }
 
-/* O lugar das duas linhas, já com uma só: o pé não cresce quando a pergunta vem. */
-.scan-foot .scan-count {
-  flex-grow: 1.5;
+.scan-three {
+  gap: var(--space-sm);
+}
+
+.scan-three .button {
+  padding-inline: var(--space-xs);
+  font-size: min(var(--text-sm), 4.2vw);
+}
+
+/* O lugar das duas linhas, já com uma só: o pé não cresce quando algo falha. */
+.scan-foot :is(.scan-count, .scan-tocheck) {
   min-height: max(40px, var(--touch), calc(2.4em + var(--space-xs) * 2 + 2px));
 }
 
-.scan-count {
+.scan-count,
+.scan-tocheck {
   flex-direction: column;
   gap: 0;
   line-height: 1.2;
 }
 
-.scan-count span {
+.scan-count span,
+.scan-tocheck span {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
