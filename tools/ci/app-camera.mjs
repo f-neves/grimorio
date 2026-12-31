@@ -55,6 +55,8 @@ async function tap(label) {
 const DOUBTED = 'Cultivate';
 /** As edições dela, do índice baixado. */
 let offers;
+/** A edição como a tela a escreve. */
+const written = ({ printed_set, printed_number }) => `${printed_set.toUpperCase()} ${printed_number}`;
 /** O que a tela diz da carta de agora. */
 const told = () => run(`document.querySelector('.scan-told')?.textContent ?? ''`);
 const copies = (count) => until(`a leva não tem ${count}`, () => run(`/^Leva · ${count}(?!\\d)/.test(document.querySelector('.scan-count')?.textContent ?? '')`));
@@ -123,7 +125,10 @@ await prove(out, {
       return prints;
     };
     const prints = await printings('Sakura-Tribe Elder');
-    offers = (await printings(DOUBTED)).slice(0, 3);
+    // Três que se escrevem diferente na carta: a 211★ e a 211 a tela mostra iguais.
+    const all = await printings(DOUBTED);
+    offers = all.filter((print, at) => all.findIndex((one) => written(one) === written(print)) === at).slice(0, 3);
+    if (offers.length !== 3) throw new Error(`${DOUBTED} só tem ${offers.length} edições que se distinguem`);
     await say({ Decision: { reading: 900001, decision: decision({ Enter: prints[0] }) } });
     await until('a carta não entrou', () => run(`document.querySelector('.scan-page').innerText.includes('✓ Entrou.')`), 20_000);
     // A marca chega depois de a carta entrar, e aparece nela.
@@ -156,8 +161,8 @@ await prove(out, {
     await until('a carta respondida não saiu da lista', () => run(`${asked}.length === 0`));
     await tap('Voltar a ler');
     await copies(2);
-    const code = `${offers[1].set.toUpperCase()} ${offers[1].number}`;
-    await until(`a carta não entrou como ${code}`, async () => { const text = await told(); return text.includes('✓ Entrou.') && text.includes(code); }, 20_000);
+    const code = written(offers[1]);
+    await until(`a carta não entrou como ${code}`, async () => { const text = await told(); return text.includes('✓ Entrou.') && text.includes(`${code} ·`); }, 20_000);
     await until('a leitura não voltou', async () => holds() && (await run(`!!button('Pausar')`)));
     return code;
   },
