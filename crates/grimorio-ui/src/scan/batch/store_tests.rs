@@ -369,12 +369,8 @@ impl World {
             return;
         }
         let no = self.batch.entries()[self.dice.below(count)].no;
-        let asked = self.batch.copies_asked(no);
-        let nos = asked.map_or(vec![no], |asked| {
-            asked.seen.iter().map(|one| one.no).collect()
-        });
         let mut batch = mem::take(&mut self.batch);
-        batch.gesture(&nos, |batch| {
+        batch.gesture(|batch| {
             mem::swap(batch, &mut self.batch);
             self.touch_card(no);
             mem::swap(batch, &mut self.batch);

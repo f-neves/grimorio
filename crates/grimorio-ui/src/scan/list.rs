@@ -6,7 +6,7 @@ use super::{
     CardState,
     batch::Entry,
     card::printed_name,
-    steady::{Act, aim, aim_at, steady_button},
+    steady::{Act, aim, aim_at, moved, steady_button},
     view::{Desk, alias, code, header, name_of, told},
 };
 use crate::collection_list::counted;
@@ -103,6 +103,11 @@ fn group(desk: Desk, group: Group) -> impl IntoView {
         let cards = cards.filter(|entry| Group::of(entry) == Some(group));
         cards.map(|entry| entry.no).collect::<Vec<_>>()
     });
+    Effect::new(move |_| {
+        // A que muda de grupo sai, e a de baixo sobe para o lugar dela.
+        cards.track();
+        moved();
+    });
     let is_empty = Memo::new(move |_| cards.read().is_empty());
     move || {
         (!is_empty.get()).then(|| {
@@ -176,8 +181,8 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             "Gravando…".to_owned()
         } else if waiting.get() > 0 && batch.problem_count() == 0 {
             let count = u64::try_from(waiting.get()).unwrap_or_default();
-            let end = "por conferir não entra se terminar agora.";
-            let ends = "por conferir não entram se terminar agora.";
+            let end = "por conferir não entra se terminar agora. O que já entrou fica.";
+            let ends = "por conferir não entram se terminar agora. O que já entrou fica.";
             counted(count, &format!("carta {end}"), &format!("cartas {ends}"))
         } else {
             "Para terminar, resolva o que falta.".to_owned()

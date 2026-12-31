@@ -189,7 +189,7 @@ fn line(desk: Desk, doubt: Doubt, entry: &Entry) -> AnyView {
             desk,
             no,
             first,
-            entry.is_name_unread(),
+            entry.is_name_unread() || entry.name.is_none(),
             entry.is_first_likely(),
         )
     });
@@ -269,9 +269,12 @@ fn section(desk: Desk, doubt: Doubt) -> AnyView {
     let is_empty = Memo::new(move |_| nos.read().is_empty());
     let row = move |no: u32| {
         let entry = Memo::new(move |_| desk.batch.read().get(no).cloned());
+        // As que se respondem com ela mudam sem ela mudar.
+        let seen = Memo::new(move |_| desk.batch.read().seen(no));
         view! {
             <li>
                 {move || {
+                    seen.track();
                     let entry = entry.read();
                     let entry = entry.as_ref().filter(|entry| entry.missing() == Some(doubt))?;
                     Some(line(desk, doubt, entry))
