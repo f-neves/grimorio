@@ -30,6 +30,7 @@ on:
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
       - tools/ci/reader-models.sh
+      - tools/ci/kotlin-tests.sh
       - tools/ci/sign-apk.sh
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
@@ -46,6 +47,7 @@ on:
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
       - tools/ci/reader-models.sh
+      - tools/ci/kotlin-tests.sh
       - tools/ci/sign-apk.sh
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
@@ -105,7 +107,8 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-app-${{ steps.key.outputs.key }}
+          # O "testes" diz que o cache tem também o que os testes em Kotlin baixam.
+          key: gradle-app-testes-${{ steps.key.outputs.key }}
           restore-keys: |
             gradle-partial-${{ steps.key.outputs.key }}-
             gradle-app-
@@ -161,6 +164,10 @@ jobs:
         env:
           GRIMORIO_ACCOUNT_URL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_URL || '' }}
           GRIMORIO_ACCOUNT_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_KEY || '' }}
+      # Antes de gravar o cache do Gradle, que leva junto o que eles baixam.
+      - name: Testes em Kotlin
+        if: matrix.abi == 'arm64'
+        run: tools/ci/kotlin-tests.sh "$RUNNER_TEMP/kotlin.log"
       # No APK, a página vai comprimida: confere a pasta de onde ela saiu.
       - name: Nenhuma chave secreta no aplicativo
         run: cargo --locked xtask keys crates/grimorio-app/dist
@@ -171,7 +178,7 @@ jobs:
       # Só o main grava cache, aqui e no ci.yml: o de um PR não serve a outro, e
       # juntos eles passam dos 10 GB, quando o GitHub apaga os menos usados.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.abi == 'arm64'
         with:
           path: |
             ~/.gradle/caches

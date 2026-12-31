@@ -76,6 +76,13 @@ impl NameBook {
         self.by_key.get(key)?.get(&card).copied()
     }
 
+    /// O idioma deste nome, se é de um só. O inglês não diz nada na carta sem nome próprio em
+    /// português: ou é o mesmo nos dois, ou o índice não sabe.
+    pub(super) fn only_lang(&self, card: CardNo, key: &str) -> Option<&'static str> {
+        let lang = self.lang(card, key)?;
+        (lang != "en" || self.translated.contains(&(card, "pt"))).then_some(lang)
+    }
+
     /// Este nome da carta pode estar numa impressão deste idioma? O inglês pode, se a carta não tem
     /// nome próprio nele: ou é o mesmo, ou o índice não sabe.
     pub(super) fn is_spoken_in(&self, card: CardNo, key: &str, lang: &'static str) -> bool {

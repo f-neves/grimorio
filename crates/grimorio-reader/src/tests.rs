@@ -1750,17 +1750,21 @@ fn told(news: Vec<News>) -> Vec<String> {
         }
         News::Gone { reading } => format!("{reading} saiu"),
         News::Hint(hint) => format!("aviso {hint:?}"),
-        News::Proxy {
-            reading,
-            is_certain,
-        } => format!("{reading} proxy {is_certain}"),
+        News::Proxy { reading, mark } => format!(
+            "{reading} proxy {} {} {:?} {:?}",
+            mark.set, mark.number, mark.sign, mark.clue
+        ),
     };
     news.into_iter().map(tell).collect()
 }
 
 fn tell(teller: &mut Teller, steps: Vec<Step>) -> Vec<String> {
+    tell_in(&fake(), teller, steps)
+}
+
+fn tell_in(index: &Fake, teller: &mut Teller, steps: Vec<Step>) -> Vec<String> {
     let step = |step| {
-        let news = teller.step(step, &fake());
+        let news = teller.step(step, index);
         told(news.unwrap_or_else(|error| panic!("{error}")))
     };
     steps.into_iter().flat_map(step).collect()
@@ -1837,33 +1841,32 @@ fn a_frame_without_an_owner_does_not_reopen_the_reading() {
 }
 
 #[test]
-fn hints_and_proxies_are_told_once() {
+fn hints_are_told_once() {
     let steps = steps_of(&mut Session::default(), &one_after_another());
-    let step = |small, crowded, proxy| Step {
+    let step = |small, crowded| Step {
         small,
         crowded,
-        proxy,
         decision: None,
         ..steps[0].clone()
     };
     let gone = Step {
         change: Change::Gone,
-        ..step(true, false, Proxy::No)
+        ..step(true, false)
     };
     let mut teller = Teller::default();
     let heard = tell(
         &mut teller,
         vec![
-            step(true, false, Proxy::No),
-            step(true, false, Proxy::Once),
-            step(true, true, Proxy::Once),
-            step(false, false, Proxy::Certain),
-            step(true, false, Proxy::Certain),
+            step(true, false),
+            step(true, false),
+            step(true, true),
+            step(false, false),
+            step(true, false),
             gone,
             Step {
                 reading: 2,
                 change: Change::New,
-                ..step(true, false, Proxy::No)
+                ..step(true, false)
             },
         ],
     );
@@ -1872,10 +1875,8 @@ fn hints_and_proxies_are_told_once() {
         [
             "1 desde 1",
             "aviso Some(TooFar)",
-            "1 proxy false",
             "aviso Some(TwoCards)",
             "aviso None",
-            "1 proxy true",
             "aviso Some(TooFar)",
             "1 saiu",
             "2 desde 1",
@@ -1893,4 +1894,206 @@ fn the_last_word_comes_once() {
     }
     let heard = tell(&mut Teller::default(), steps);
     assert_eq!(heard, ["1 desde 1", "1 pergunta soa 71 neo 50"]);
+}
+
+#[test]
+fn a_refused_card_starts_from_nothing_and_never_enters_again() {
+    let harbor = || shot("Quiet Harbor", SOA);
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let first = steps_of(&mut session, &[harbor(), harbor()]);
+    assert_eq!(
+        tell(&mut teller, first),
+        ["1 desde 1", "1 nome Quiet Harbor", "1 entra soa 72"]
+    );
+    session.refuse("soa".to_owned(), "72".to_owned());
+    session.forget();
+    teller.forget();
+    // Um quadro só não prova: os dois de antes já não contam.
+    let again = steps_of(&mut session, &[harbor()]);
+    assert_eq!((again[0].reading, again[0].change), (2, Change::New));
+    assert_eq!(
+        tell(&mut teller, again),
+        ["2 desde 2", "2 nome Quiet Harbor"]
+    );
+    let again = steps_of(&mut session, &[harbor(), harbor()]);
+    assert_eq!(tell(&mut teller, again), ["2 pergunta soa 72 neo 123"]);
+    // Sair por um instante não a deixa entrar.
+    let gone = || Shot::default();
+    let back = steps_of(&mut session, &[gone(), gone(), harbor(), harbor()]);
+    let heard = tell(&mut teller, back);
+    assert_eq!(
+        heard.last().map(|own| &**own),
+        Some("3 pergunta soa 72 neo 123")
+    );
+}
+
+#[test]
+fn another_card_after_a_refused_one_enters_as_always() {
+    let mut session = Session::default();
+    steps_of(
+        &mut session,
+        &[shot("Quiet Harbor", SOA), shot("Quiet Harbor", SOA)],
+    );
+    session.refuse("soa".to_owned(), "72".to_owned());
+    session.forget();
+    let hammer = || shot("War Hammer", BOTH);
+    let steps = steps_of(&mut session, &[hammer(), hammer()]);
+    let own = |step: &Step| step.decision.as_ref().and_then(|own| entry(&own.outcome));
+    assert_eq!(
+        steps.iter().map(own).collect::<Vec<_>>(),
+        [None, Some("neo 50".to_owned())]
+    );
+}
+
+#[test]
+fn the_reading_after_a_refused_one_still_knows_the_card_before_it() {
+    let mut session = Session::default();
+    let keeper = || shot("Lantern Keeper", "U 0071\nSOA EN");
+    let hammer = || shot("War Hammer", BOTH);
+    let steps = steps_of(&mut session, &[keeper(), hammer(), hammer()]);
+    assert_eq!(steps[2].reading, 2);
+    session.forget();
+    let steps = steps_of(&mut session, &[keeper()]);
+    assert_eq!((steps[0].reading, steps[0].unbroken_from), (3, 1));
+}
+
+#[test]
+fn nothing_of_the_refused_reading_is_told_later() {
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let steps = steps_of(&mut session, &vec![shot("Lantern Keeper", ""); 2]);
+    tell(&mut teller, steps);
+    assert!(session.is_here());
+    session.forget();
+    teller.forget();
+    assert!(!session.is_here());
+    let steps = steps_of(&mut session, &[Shot::default(), Shot::default()]);
+    assert_eq!(tell(&mut teller, steps), Vec::<String>::new());
+    let rest = teller
+        .leave(&fake())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(told(rest), Vec::<String>::new());
+}
+
+/// A mesma arte de [`picture`], mais de perto: o zoom mudou de um quadro para o outro.
+fn zoomed(kind: u32, by: f32) -> Option<View> {
+    let mut img = Image::new(630, 880, 1);
+    let mut seed = kind.wrapping_mul(2_654_435_761) | 1;
+    let blocks: Vec<f32> = (0..64 * 90)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 25) as f32
+        })
+        .collect();
+    let (width, height) = (630.0 / by, 880.0 / by);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let at = |own: usize| (own as f32 * by) as usize / 30;
+            img.data[y * 630 + x] = (40.0 + blocks[at(y) * 64 + at(x)]) as u8;
+        }
+    }
+    let card = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)];
+    View::new(img, &card.map(|(x, y)| Point::new(x, y)), 1.0)
+}
+
+#[test]
+fn a_change_of_zoom_keeps_the_reading_and_never_joins_two_cards() {
+    for (before, after) in [(2.0, 1.0), (1.0, 2.0), (1.5, 1.0), (3.0, 1.5)] {
+        let mut watcher = Watcher::default();
+        let mut see = |name: &str, kind, by| watcher.see(look(name, zoomed(kind, by)));
+        assert_eq!(see("Quiet Harbor", 4, before), Change::New);
+        let same = [see("Quiet Harbor", 4, after), see("", 4, before)];
+        assert_eq!(same, [Change::Same; 2], "{before} e {after}");
+        // Outra carta no mesmo instante em que o zoom muda, com o nome lido ou não.
+        assert_ne!(see("", 9, after), Change::Same, "{before} e {after}");
+        assert_eq!(see("War Hammer", 9, before), Change::New);
+    }
+}
+
+#[test]
+fn a_written_proxy_waits_for_the_last_word() {
+    let own = shot("Quiet Harbor", "0072 C\nSOA EN");
+    let steps = steps_of(&mut Session::default(), &vec![own; 3]);
+    let is_final = |step: &&Step| step.decision.as_ref().is_some_and(|own| own.is_final);
+    let (open, last) = (steps[0].clone(), steps.iter().find(is_final));
+    let last = last.unwrap_or_else(|| panic!("sem resposta")).clone();
+    let with = |step: &Step, proxy| Step {
+        proxy,
+        ..step.clone()
+    };
+    let quiet = Step {
+        decision: None,
+        ..last.clone()
+    };
+    let gone = Step {
+        change: Change::Gone,
+        ..with(&quiet, Proxy::No)
+    };
+    let (no, once, certain) = (Proxy::No, Proxy::Once, Proxy::Certain);
+    let marks = |steps: Vec<Step>| -> Vec<String> {
+        let heard = tell(&mut Teller::default(), steps).into_iter();
+        let is_its = |one: &String| !one.contains("desde") && !one.contains("nome");
+        heard.filter(is_its).collect()
+    };
+    let (enters, doubt) = ("1 entra soa 72", "1 proxy soa 72 Doubt Printed");
+    let sure = "1 proxy soa 72 Certain Printed";
+
+    // Antes da resposta não há o que marcar. A dúvida que cresceu na espera já sai certeza.
+    let heard = marks(vec![
+        with(&open, once),
+        with(&open, certain),
+        with(&last, certain),
+    ]);
+    assert_eq!(heard, [enters, sure]);
+    // Depois, sai na hora, e uma vez cada.
+    let after = [no, once, once, certain, certain].map(|proxy| with(&quiet, proxy));
+    let mut steps = vec![open.clone(), last.clone()];
+    steps.extend(after);
+    assert_eq!(marks(steps), [enters, doubt, sure]);
+    // A linha legal, lida antes da resposta, desfaz a dúvida.
+    let heard = marks(vec![with(&open, once), with(&last, no)]);
+    assert_eq!(heard, [enters]);
+    // A carta que sai antes da resposta leva o sinal a cada opção, e nada passa à carta seguinte.
+    let next = Step {
+        reading: 2,
+        change: Change::New,
+        ..with(&last, no)
+    };
+    let heard = marks(vec![with(&open, certain), gone, next]);
+    assert_eq!(heard.last().map(String::as_str), Some("2 entra soa 72"));
+    assert_eq!(heard[heard.len() - 2], "1 saiu");
+    assert!(heard[0].starts_with("1 pergunta soa 72"), "{heard:?}");
+    let options = heard[0].split(' ').count() / 2 - 1;
+    let marked = &heard[1..heard.len() - 2];
+    assert!(options > 1);
+    assert_eq!(marked.len(), options);
+    assert!(marked.iter().all(|one| one.ends_with("Certain Printed")));
+}
+
+/// O rodapé moderno numa carta antiga, que só se leu depois de ela entrar.
+#[test]
+fn a_modern_foot_read_after_the_entry_is_told() {
+    let index = with_old();
+    let (old, modern) = ("195/215 C", "195/215 C\nOLD EN");
+    let heard = |foots: &[&str]| {
+        let shots: Vec<Shot> = foots
+            .iter()
+            .map(|foot| shot("Quiet Harbor", foot))
+            .collect();
+        let steps = steps_in(&index, &mut Session::default(), &shots);
+        let heard = tell_in(&index, &mut Teller::default(), steps).into_iter();
+        let is_its = |one: &String| !one.contains("desde") && !one.contains("nome");
+        heard.filter(is_its).collect::<Vec<_>>()
+    };
+    let (enters, doubt) = ("1 entra old 195", "1 proxy old 195 Doubt ModernFooter");
+    assert_eq!(heard(&[old, old, old]), [enters]);
+    assert_eq!(heard(&[old, old, modern]), [enters, doubt]);
+    let sure = "1 proxy old 195 Certain ModernFooter";
+    assert_eq!(
+        heard(&[old, old, modern, modern, modern]),
+        [enters, doubt, sure]
+    );
+    // O sinal que já veio com a resposta não se repete.
+    assert_eq!(heard(&[modern, modern, modern]), [enters]);
 }

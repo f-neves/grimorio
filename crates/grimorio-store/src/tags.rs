@@ -367,6 +367,11 @@ fn tag(conn: &Connection, key: &TagKey) -> Outcome<Tag> {
     all.find(|tag| tag.key == *key).ok_or(StoreError::NotFound)
 }
 
+/// As chaves das etiquetas que existem.
+pub(crate) fn living_keys(conn: &Connection) -> Outcome<BTreeSet<TagKey>> {
+    Ok(tags(conn)?.into_iter().map(|tag| tag.key).collect())
+}
+
 fn tags(conn: &Connection) -> Outcome<Vec<Tag>> {
     // Em quantas linhas está cada chave.
     let mut lines = BTreeMap::<String, u64>::new();

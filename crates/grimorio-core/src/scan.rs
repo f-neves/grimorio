@@ -10,6 +10,7 @@ mod names;
 mod parts;
 mod proof;
 mod proxy;
+mod spoken;
 #[cfg(test)]
 mod tests;
 
@@ -405,7 +406,7 @@ pub enum Why {
     NothingRead,
 }
 
-/// O idioma lido no rodapé.
+/// O idioma lido no rodapé ou, sem ele, o do nome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadLang {
     pub lang: String,
@@ -426,6 +427,13 @@ pub struct Decision {
     /// Entrou só porque a pessoa disse que na pilha não há promo nem The List.
     pub by_choice: bool,
     pub lang: Option<ReadLang>,
+    /// Os idiomas que a carta pode ter, quando não se sabe qual: `lang` vem vazio, e a tela pergunta,
+    /// só com os que a impressão tem. Quem sabe o idioma não vem aqui, e um só nunca vem.
+    pub maybe_langs: Vec<String>,
+    /// O nome alternativo que se leu por inteiro, como está em [`Print::titles`]: "Golbez, Clad in
+    /// Darkness". Só para a tela: não escolhe carta nem edição. `None` se algum quadro trouxe outro
+    /// nome da carta.
+    pub title: Option<String>,
     /// Leu-se a estrela. A pessoa confirma.
     pub maybe_foil: bool,
     /// O rodapé pode ser de ficha. A tela põe "é uma ficha" entre as respostas, porque o índice
@@ -1100,17 +1108,17 @@ impl CardReading {
                 *langs.entry(lang).or_insert(0) += crops.len();
             }
         }
-        let lang = langs.into_iter().max_by_key(|(_, times)| *times);
-        let lang = lang.map(|(lang, _)| ReadLang {
-            lang: lang.to_owned(),
-            is_known: entered
-                .is_some_and(|print| print.langs.iter().any(|known| known.lang == lang)),
-        });
+        let title = known.as_ref().map(|card| self.title_of(card, index));
+        let title = title.transpose()?.flatten();
+        let named = known.as_ref().map(|card| (card.card, title.is_some()));
+        let (lang, maybe_langs) = self.lang_of(&answer.outcome, named, langs, index)?;
         let decision = Decision {
             is_final: answer.is_final || is_late,
             by_choice: answer.by_choice,
             why: answer.why,
             lang,
+            maybe_langs,
+            title,
             maybe_foil: stars * 2 > total,
             maybe_token: answer.is_ask()
                 && (self.has_token() || matches!(answer.why, Why::TokenFooter | Why::TotalDiffers)),
@@ -1120,6 +1128,46 @@ impl CardReading {
             proxies: Vec::new(),
         };
         self.look_for_proxy(whole.unwrap_or(self), decision, index, limits, now)
+    }
+
+    /// O idioma da carta da resposta, ou os que ela pode ter. `named` é a carta, e se o nome lido foi
+    /// um alternativo, que não diz o idioma: a portuguesa também traz "Godzilla, King of the Monsters".
+    fn lang_of(
+        &self,
+        outcome: &Outcome,
+        named: Option<(CardNo, bool)>,
+        mut footers: BTreeMap<&'static str, usize>,
+        index: &dyn ScanIndex,
+    ) -> Result<(Option<ReadLang>, Vec<String>), StoreError> {
+        let all;
+        let prints = match outcome {
+            Outcome::Enter(print) => std::slice::from_ref(&**print),
+            Outcome::AskPrint { prints, .. } => &prints[..],
+            Outcome::AskFinish { prints } => &prints[..],
+            Outcome::EnterCard(card) => {
+                all = index.printings(card.card)?;
+                &all[..]
+            }
+            _ => &[],
+        };
+        // Na pergunta, a impressão certa pode estar fora da lista.
+        let is_all = !prints.is_empty() && !matches!(outcome, Outcome::AskPrint { .. });
+        // O rodapé dela que saiu sem o número também diz o idioma.
+        if let (true, Outcome::Enter(print)) = (footers.is_empty(), outcome) {
+            let is_its = |footer: &FooterReading| {
+                footer.set.literal.as_ref() == Some(&print.printed_set)
+                    && footer.number.literal.is_none()
+            };
+            let its = self.footers.iter().filter(|(footer, _)| is_its(footer));
+            for (lang, crops) in its.filter_map(|(footer, crops)| Some((footer.lang?, crops))) {
+                *footers.entry(lang).or_insert(0) += crops.len();
+            }
+        }
+        let (mut lang, maybe) = self.spoken(named, (prints, is_all), &footers, index.names());
+        if let (Some(lang), false) = (&mut lang, matches!(outcome, Outcome::Enter(_))) {
+            lang.is_known = false;
+        }
+        Ok((lang, maybe))
     }
 
     /// Põe na resposta os sinais de proxy. Nenhuma prova de nome ou de edição muda: a dúvida troca

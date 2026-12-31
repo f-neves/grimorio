@@ -20,7 +20,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::Heard;
+use crate::heard::{Heard, Zoom};
 use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
@@ -58,11 +58,41 @@ struct Opening {
     heard: JavaScriptChannelId,
     #[serde(default)]
     is_measuring: bool,
+    #[serde(default)]
+    follow: Follow,
+}
+
+/// Como a câmera procura o foco sozinha. Só a tela de medida escolhe.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Follow {
+    #[default]
+    Photo,
+    Video,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Wanted {
+    zoom: f64,
+}
+
+/// Onde a pessoa tocou, em px da página.
+#[derive(Serialize, Deserialize)]
+struct Touch {
+    left: f64,
+    top: f64,
 }
 
 #[derive(Deserialize)]
 struct Start {
     limits: Limits,
+}
+
+/// A leitura recusada, e a impressão que tinha entrado com ela.
+#[derive(Deserialize)]
+struct Refusal {
+    reading: u32,
+    refused: Option<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -79,7 +109,9 @@ struct Pairs {
 #[derive(Serialize)]
 struct Show {
     area: Area,
+    follow: Follow,
     stopped: Channel,
+    zoomed: Channel,
 }
 
 /// Onde um modelo está dentro do APK.
@@ -160,10 +192,7 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             };
             let page = opening.heard.channel_on(message.webview());
             Box::new(move |hands| {
-                answer(
-                    resolver,
-                    hands.open(opening.area, opening.is_measuring, &page),
-                );
+                answer(resolver, hands.open(&opening, &page));
             })
         }
         "camera_area" => {
@@ -172,11 +201,32 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             };
             Box::new(move |hands| answer(resolver, hands.kotlin::<()>("area", area)))
         }
+        "camera_focus" => {
+            let Some(touch) = args::<Touch>(message) else {
+                return false;
+            };
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("focus", touch)))
+        }
+        "camera_zoom" => {
+            let Some(wanted) = args::<Wanted>(message) else {
+                return false;
+            };
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("zoom", wanted)))
+        }
         "camera_start" => {
             let Some(Start { limits }) = args(message) else {
                 return false;
             };
             Box::new(move |hands| answer(resolver, hands.start(limits)))
+        }
+        "camera_reread" => {
+            let Some(Refusal { reading, refused }) = args(message) else {
+                return false;
+            };
+            Box::new(move |hands| {
+                let done = move |answer| resolver.resolve(serde_json::json!(answer));
+                hands.camera.reread(reading, refused, done);
+            })
         }
         "camera_pause" => Box::new(move |hands| {
             hands.camera.pause();
@@ -201,6 +251,9 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
         }
         "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
         "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
+        "camera_lens" => Box::new(move |hands| {
+            answer(resolver, hands.kotlin::<serde_json::Value>("lens", ()));
+        }),
         _ => return false,
     };
     if desk.0.send(work).is_err() {
@@ -285,7 +338,7 @@ impl Hands {
     }
 
     /// Mostra a câmera, sem ler ainda. Devolve em que pé ela ficou.
-    fn open(&self, area: Area, is_measuring: bool, page: &Channel<Heard>) -> Fallible<String> {
+    fn open(&self, opening: &Opening, page: &Channel<Heard>) -> Fallible<String> {
         self.camera.close();
         let camera = self.camera.clone();
         let stopped = Channel::new(move |body| {
@@ -297,7 +350,24 @@ impl Hands {
             camera.end(why.ok(), || ());
             Ok(())
         });
-        let status: String = self.kotlin("open", Show { area, stopped })?;
+        let zoomed = {
+            let page = page.clone();
+            Channel::new(move |body| {
+                if let Ok(zoom) = body.deserialize::<Zoom>() {
+                    let _ = page.send(Heard::Zoom(zoom));
+                }
+                Ok(())
+            })
+        };
+        let status: String = self.kotlin(
+            "open",
+            Show {
+                area: opening.area,
+                follow: opening.follow,
+                stopped,
+                zoomed,
+            },
+        )?;
         if status == READY {
             self.renew();
             let page = page.clone();
@@ -306,7 +376,7 @@ impl Hands {
                 move |heard| {
                     let _ = page.send(heard);
                 },
-                is_measuring,
+                opening.is_measuring,
             );
         }
         Ok(status)

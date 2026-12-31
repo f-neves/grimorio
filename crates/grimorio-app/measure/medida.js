@@ -21,6 +21,11 @@ const STATES = {
   busy: 'A câmera não abriu.',
 };
 
+// Os de `CONTROL_AF_MODE`, do Android.
+const MODES = { 0: 'parado', 1: 'no toque', 3: 'contínuo de vídeo', 4: 'contínuo de foto' };
+// Abaixo disto a carta está fora de foco, nas fotos do celular em que se mediu.
+const SHARP = 0.4;
+
 const LEFT = 'Parado: o aplicativo saiu da frente.';
 
 let isRunning = false;
@@ -46,6 +51,7 @@ function reset() {
     answers: [],
     kinds: { Enter: 0, Ask: 0, NoAnswer: 0 },
     loads: [],
+    lens: {},
   };
 }
 
@@ -81,6 +87,9 @@ function draw() {
   const { Enter, Ask, NoAnswer } = data.kinds;
   const [first, last] = [data.loads[0], data.loads.at(-1)];
   const load = (one) => (one ? `${show((one.memory ?? 0) / 1024)} MB, bateria a ${show(one.heat.battery, 1)} °C, aperto por calor ${one.heat.status ?? '·'}` : '·');
+  const sharp = [...data.sharp.yes, ...data.sharp.no];
+  const percent = (part, all) => (all ? `${show((part / all) * 100)}%` : '·');
+  const { lens } = data;
   by('numbers').innerHTML = `
     <p>${show(seconds)} s, ${data.frames} quadros, ${show(data.frames / Math.max(seconds, 1), 1)} por segundo</p>
     <table><tr><th>Em milissegundos</th><th>mediana</th><th>pior de 20</th></tr>${times.join('')}
@@ -89,6 +98,9 @@ function draw() {
     <p>Quadros com contorno ${data.outlines}, com rodapé ${data.feet}. Avisos de carta longe: ${data.small}.</p>
     <p>Altura da carta no quadro: ${show(at(data.heights, 0.5))}%, a menor de 20 ${show(at(data.heights, 0.05))}%.</p>
     <p>Nitidez com rodapé ${show(at(data.sharp.yes, 0.5), 2)}, sem rodapé ${show(at(data.sharp.no, 0.5), 2)}.</p>
+    <p>Quadros nítidos: ${percent(sharp.filter((one) => one >= SHARP).length, sharp.length)} dos que mostram uma carta.</p>
+    <p>Foco ${MODES[lens.mode] ?? '·'}, ${{ true: 'no centro', false: 'na imagem toda' }[lens.is_centered] ?? 'sem dizer onde'}, a ${show(lens.diopters, 1)} dioptrias. Zoom ${show(lens.zoom, 2)}, pedido ${show(lens.zoom_asked, 2)}.</p>
+    <p>Em foco em ${percent(lens.focused, lens.frames)} dos quadros da câmera. Perdeu o foco <b id="losses">${lens.losses ?? '·'}</b> vezes. Voltou em ${show(lens.back)} ms, a pior de 20 em ${show(lens.back_late)} ms.</p>
     <p>No começo: ${load(first)}.</p><p>Agora: ${load(last)}. Máximo de memória ${show((last?.most ?? 0) / 1024)} MB.</p>`;
 }
 
@@ -130,7 +142,7 @@ async function start() {
       reset();
       const heard = listen((event) => own === visit && hear(event));
       document.body.classList.add('is-open');
-      status = await ask('camera_open', { area: place(), heard, is_measuring: true });
+      status = await ask('camera_open', { area: place(), heard, is_measuring: true, follow: by('follow').value });
       if (isOver()) return;
     }
     if (status === 'ready') {
@@ -145,6 +157,7 @@ async function start() {
   }
   isRunning = true;
   by('stop').disabled = false;
+  by('follow').disabled = true;
   say('Lendo. Siga com as cartas, uma por vez.');
 }
 
@@ -155,7 +168,9 @@ async function finish(why) {
   if (data) data.ended = performance.now();
   document.body.classList.remove('is-open');
   by('stop').disabled = true;
+  by('follow').disabled = false;
   say(why);
+  if (data) await look();
   // A carta que estava na câmera ainda tem a última palavra, que vem antes da resposta. A mensagem
   // comprida leva um instante a mais.
   await ask('camera_close').catch(() => {});
@@ -180,10 +195,17 @@ addEventListener('resize', () => isRunning && ask('camera_area', place()));
 addEventListener('scroll', () => isRunning && ask('camera_area', place()));
 document.addEventListener('visibilitychange', () => document.hidden && isRunning && finish(LEFT));
 
+/** O foco e o zoom. Com a câmera já fechada, ficam os últimos. */
+async function look() {
+  const lens = await ask('camera_lens').catch(() => ({}));
+  if (lens?.frames) data.lens = lens;
+}
+
 let ticks = 0;
 setInterval(async () => {
   if (!isRunning) return;
   if (ticks++ % 10 === 0) data.loads.push(await ask('camera_load').catch(() => ({ heat: {} })));
+  await look();
   draw();
 }, 1000);
 ask('camera_index').then(showIndex, (why) => say(String(why)));

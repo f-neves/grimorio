@@ -114,13 +114,22 @@ await prove(out, {
     if (prints.length < 5) throw new Error(`o índice só tem ${prints.length} edições da carta`);
     await say({ Decision: { reading: 900001, decision: decision({ Enter: prints[0] }) } });
     await until('a carta não entrou', () => run(`document.querySelector('.scan-page').innerText.includes('✓ Entrou.')`), 20_000);
-    // A marca de proxy ainda não tem lugar na tela.
-    await say({ Proxy: { reading: 900001, is_certain: true } });
+    // A marca chega depois de a carta entrar, e aparece nela.
+    const mark = { set: prints[0].set, number: prints[0].number, sign: 'Certain', clue: 'Printed' };
+    await say({ Proxy: { reading: 900001, mark } });
+    await until('a carta não ficou marcada como proxy', () => run(`document.querySelector('.scan-page').innerText.includes('escrito na carta')`), 20_000);
     await say({ Decision: { reading: 900002, decision: decision({ AskPrint: { prints: prints.slice(0, 3), has_more: true } }) } });
     await until('a pergunta não apareceu', async () => (await title()).includes('qual destas?'), 20_000);
     const count = await run(`document.querySelector('.scan-count').textContent`);
     if (!/^Leva · 1/.test(count)) throw new Error(`a leva diz "${count}"`);
     await shot('ensaio');
+  },
+  'ler de novo responde, e a câmera segue lendo': async () => {
+    // A leitura dita pelo roteiro não é do leitor: ele não a guarda, e diz para pôr a carta de novo.
+    const answer = await run(`__TAURI_INTERNALS__.invoke('camera_reread', { reading: 900001, refused: ['chk', '239'] })`);
+    if (answer.is_here !== false || answer.report !== '') throw new Error(`respondeu ${JSON.stringify(answer)}`);
+    if (!holds()) throw new Error('a câmera fechou');
+    if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
   },
   'sair da câmera não recarrega a página nem deixa erro': async () => {
     await run('window.isSame = true');
@@ -160,6 +169,41 @@ await prove(out, {
     adb('shell', 'screencap -p /data/local/tmp/tela.png');
     adb('pull', '/data/local/tmp/tela.png', at('camera.png'));
   },
+  'o foco mede o centro, o toque o leva a outro lugar, e ele volta': async () => {
+    const lens = () => run(`__TAURI_INTERNALS__.invoke('camera_lens')`);
+    // 4 é o contínuo de foto, e 1, o que procura uma vez e fica.
+    const isFollowing = async () => { const now = await lens(); return now.is_centered === true && now.mode === 4; };
+    await until('o foco não mede o centro', isFollowing);
+    const touch = (part) => run(`(() => { const at = document.getElementById('place').getBoundingClientRect();
+      return __TAURI_INTERNALS__.invoke('camera_focus', { left: at.left + at.width / 2, top: at.top + at.height * ${part} }); })()`);
+    await touch(1.2);
+    await sleep(1_000);
+    if (!(await isFollowing())) throw new Error('o toque fora da imagem mudou o foco');
+    await touch(0.3);
+    await until('o toque não mudou o foco', async () => { const now = await lens(); return now.is_centered === false && now.mode === 1; }, 2_500);
+    await until('o foco não voltou ao centro', isFollowing);
+    await reads();
+    const { zoom, diopters } = await lens();
+    return `zoom ${zoom}, ${diopters} dioptrias`;
+  },
+  'o zoom muda com a câmera aberta, e a escolha fica para a próxima vez': async () => {
+    const lens = () => run(`__TAURI_INTERNALS__.invoke('camera_lens')`);
+    const ask = (zoom) => run(`__TAURI_INTERNALS__.invoke('camera_zoom', { zoom: ${zoom} })`);
+    const isAt = (zoom) => async () => { const now = await lens(); return Math.abs(now.zoom - zoom) < 0.06 && Math.abs(now.zoom_asked - zoom) < 0.06 && now.is_centered === true; };
+    const { zoom: start } = await lens();
+    await ask(2);
+    await until('o zoom de 2x não valeu', isAt(2));
+    if (!holds()) throw new Error('a câmera fechou');
+    await reads();
+    await press('stop');
+    await until('a medida não parou', () => run(`!document.getElementById('start').disabled`));
+    await press('start');
+    await reads();
+    await until('a escolha não ficou guardada', isAt(2));
+    await ask(start);
+    await until('o zoom não voltou ao do começo', isAt(start));
+    return `começa em ${start}x`;
+  },
   'girar não para a leitura': async () => {
     const own = pid();
     shell('settings put system accelerometer_rotation 0');
@@ -169,6 +213,7 @@ await prove(out, {
         shell(`settings put system user_rotation ${side}`);
         await sleep(2_000);
         await reads();
+        if (!(await run(`__TAURI_INTERNALS__.invoke('camera_lens')`)).is_centered) throw new Error('o foco saiu do centro ao girar');
       }
     } finally {
       shell('settings put system user_rotation 0');

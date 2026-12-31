@@ -50,6 +50,8 @@ fn decision(outcome: Outcome) -> Decision {
         is_final: true,
         by_choice: false,
         lang: None,
+        maybe_langs: Vec::new(),
+        title: None,
         maybe_foil: false,
         maybe_token: false,
         name_distance: Some(0),
@@ -96,6 +98,8 @@ fn banked(ask: &BatchAsk, rev: u32) -> BatchCard {
         entry: ask.entry.clone(),
         copies: ask.copies,
         auto: None,
+        was: None,
+        told: None,
         checked_at: None,
     }
 }
@@ -147,6 +151,7 @@ fn sending(no: u32) -> bank::Sending {
         seen: None,
         is_auto: false,
         take_anyway: None,
+        as_it_was: false,
     }
 }
 

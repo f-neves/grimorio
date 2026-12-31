@@ -3,16 +3,23 @@ package com.neves.grimorio.dev
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Rect
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Size
 import android.view.ViewGroup
@@ -20,14 +27,19 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -45,11 +57,16 @@ import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private const val PHOTO = "photo"
+private const val VIDEO = "video"
 
 /** O lugar da câmera na página, em px dela, contado do canto do WebView. */
 @InvokeArg
@@ -66,6 +83,24 @@ class CameraArgs {
 
   /** Avisa que a câmera parou sozinha. */
   lateinit var stopped: Channel
+
+  /** Como a câmera procura o foco sozinha: `photo` ou `video`. A tela de medida compara os dois. */
+  var follow = PHOTO
+
+  /** Conta o zoom em uso e os que se oferecem, a cada vez que a câmera liga e a cada mudança. */
+  lateinit var zoomed: Channel
+}
+
+@InvokeArg
+class ZoomArgs {
+  var zoom = 1.0
+}
+
+/** Onde a pessoa tocou, em px da página, contado do canto do WebView. */
+@InvokeArg
+class TouchArgs {
+  var left = 0.0
+  var top = 0.0
 }
 
 /**
@@ -81,9 +116,26 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   /** A imagem da tela e os quadros. Os dois precisam saber para que lado o aparelho está. */
   private var uses: Pair<Preview, ImageAnalysis>? = null
   private var stopped: Channel? = null
+  private var zoomed: Channel? = null
 
   /** O estado da câmera aberta, e quem o ouve. */
   private var watched: Pair<LiveData<CameraState>, Observer<CameraState>>? = null
+
+  private var camera: Camera? = null
+  private var follow = PHOTO
+
+  /** O zoom em que esta lente começa, se a pessoa não escolheu outro. */
+  private var start = 1.0
+
+  /** O que a lente disse desde que a câmera abriu, para a tela de medida. */
+  @Volatile private var focus = Focus()
+  @Volatile private var lens = Seen(null, null, null, null)
+
+  /** A largura do sensor inteiro, em pontos dele. */
+  @Volatile private var sensorWidth = 0
+
+  /** Cresce a cada toque: o fim de um não desfaz o seguinte. */
+  private var touches = 0
 
   /** Cresce a cada abertura e a cada fechamento: a resposta atrasada de uma não mexe na seguinte. */
   private var turn = 0
@@ -164,6 +216,8 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
       // O pedido chegou depois de a pessoa sair.
       if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread invoke.resolveObject(BUSY)
       stopped = args.stopped
+      follow = args.follow
+      zoomed = args.zoomed
       show(args.area)
       connect(invoke)
     }
@@ -226,6 +280,132 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     }
   }
 
+  /** Foca onde a pessoa tocou, por uns segundos. Depois volta a medir o centro. */
+  @Command
+  fun focus(invoke: Invoke) {
+    val touch = invoke.parseArgs(TouchArgs::class.java)
+    screen.runOnUiThread {
+      focus(touch)
+      invoke.resolve()
+    }
+  }
+
+  private fun focus(touch: TouchArgs) {
+    val view = preview ?: return
+    val camera = camera ?: return
+    val density = screen.resources.displayMetrics.density
+    val x = (touch.left * density).toFloat() - view.left
+    val y = (touch.top * density).toFloat() - view.top
+    if (x < 0 || y < 0 || x > view.width || y > view.height) return
+    val own = ++touches
+    search(camera, PHOTO)
+    val point = view.meteringPointFactory.createPoint(x, y)
+    camera.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point, METERED).disableAutoCancel().build())
+    view.postDelayed({
+      if (own == touches && camera === this.camera) letGo(camera)
+    }, TOUCH_MS)
+  }
+
+  /** Larga o lugar tocado, se há um, e volta ao centro. */
+  private fun letGo(camera: Camera) {
+    val own = ++touches
+    camera.cameraControl.cancelFocusAndMetering().addListener({
+      if (own == touches && camera === this.camera) {
+        search(camera, follow)
+        center(camera)
+      }
+    }, ContextCompat.getMainExecutor(screen))
+  }
+
+  /**
+   * Foco e luz medidos no meio da moldura, sem prazo e sem travar: a câmera segue procurando sozinha,
+   * mas só ali. O lugar é o centro do que se vê: o giro não o muda, e o zoom o pede de novo.
+   */
+  private fun center(camera: Camera) {
+    val middle = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f, MIDDLE)
+    camera.cameraControl.startFocusAndMetering(
+      FocusMeteringAction.Builder(middle, METERED).setLockingMode(0).disableAutoCancel().build(),
+    )
+  }
+
+  /** Como procurar o foco sem ninguém pedir. O de foto é o do CameraX. */
+  @SuppressLint("UnsafeOptInUsageError")
+  @OptIn(ExperimentalCamera2Interop::class)
+  private fun search(camera: Camera, follow: String) {
+    val modes = Camera2CameraInfo.from(camera.cameraInfo).getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+    val video = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+    val control = Camera2CameraControl.from(camera.cameraControl)
+    if (follow == VIDEO && modes != null && video in modes) {
+      control.setCaptureRequestOptions(CaptureRequestOptions.Builder().setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, video).build())
+    } else {
+      control.clearCaptureRequestOptions()
+    }
+  }
+
+  /** O que a lente faz em cada quadro. */
+  private class Seen(val diopters: Double?, val mode: Int?, val isCentered: Boolean?, val zoom: Double?)
+
+  @SuppressLint("UnsafeOptInUsageError")
+  @OptIn(ExperimentalCamera2Interop::class)
+  private fun watch(shown: Preview.Builder) {
+    val focus = Focus()
+    this.focus = focus
+    lens = Seen(null, null, null, null)
+    Camera2Interop.Extender(shown).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+      override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+        if (focus !== this@CameraPlugin.focus) return
+        focus.see(result.get(CaptureResult.CONTROL_AF_STATE), SystemClock.elapsedRealtime())
+        val whole = result.get(CaptureResult.SCALER_CROP_REGION)
+        val area = result.get(CaptureResult.CONTROL_AF_REGIONS)?.firstOrNull { it.meteringWeight > 0 }?.rect
+        lens = Seen(
+          result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.toDouble(),
+          result.get(CaptureResult.CONTROL_AF_MODE),
+          whole?.let { area != null && isMiddle(area, it) },
+          whole?.let { zoomOf(result, it) },
+        )
+      }
+    })
+  }
+
+  /** O zoom que valeu no quadro. Nos aparelhos antigos, é o pedaço do sensor que se usa. */
+  private fun zoomOf(result: CaptureResult, used: Rect): Double? {
+    val full = sensorWidth
+    if (full == 0 || used.width() == 0) return null
+    val ratio = if (Build.VERSION.SDK_INT >= 30) result.get(CaptureResult.CONTROL_ZOOM_RATIO)?.toDouble() ?: 1.0 else 1.0
+    return ratio * full / used.width()
+  }
+
+  private fun isMiddle(area: Rect, whole: Rect): Boolean {
+    val slack = whole.width() * 0.05
+    return abs(area.exactCenterX() - whole.exactCenterX()) < slack &&
+      abs(area.exactCenterY() - whole.exactCenterY()) < slack &&
+      abs(area.width() - whole.width() * MIDDLE) < slack
+  }
+
+  /** O foco e o zoom em uso, para a tela de medida. Nada com a câmera fechada. */
+  @Command
+  fun lens(invoke: Invoke) {
+    screen.runOnUiThread {
+      val camera = camera ?: return@runOnUiThread invoke.resolve(JSObject())
+      val (frames, focused, losses, returns) = focus.count()
+      val seen = lens
+      fun part(share: Double) = returns.getOrNull(minOf(returns.size - 1, (returns.size * share).toInt()))
+      invoke.resolve(
+        JSObject()
+          .put("zoom", seen.zoom as Any?)
+          .put("zoom_asked", camera.cameraInfo.zoomState.value?.zoomRatio?.toDouble() as Any?)
+          .put("diopters", seen.diopters as Any?)
+          .put("mode", seen.mode as Any?)
+          .put("is_centered", seen.isCentered as Any?)
+          .put("frames", frames)
+          .put("focused", focused)
+          .put("losses", losses)
+          .put("back", part(0.5) as Any?)
+          .put("back_late", part(0.95) as Any?),
+      )
+    }
+  }
+
   @Command
   fun close(invoke: Invoke) {
     screen.runOnUiThread {
@@ -271,6 +451,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   private fun close() {
     release()
     stopped = null
+    zoomed = null
     val view = preview ?: return
     preview = null
     displays.unregisterDisplayListener(turns)
@@ -286,6 +467,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     turn++
     watched?.run { first.removeObserver(second) }
     watched = null
+    camera = null
     provider?.unbindAll()
     provider = null
     uses = null
@@ -295,6 +477,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     val view = preview ?: return BUSY
     val ratio = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
     val shown = Preview.Builder()
+      .also(::watch)
       .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
       .build()
     val read = ImageAnalysis.Builder()
@@ -313,9 +496,18 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     provider.unbindAll()
     uses = Pair(shown, read)
     val camera = provider.bindToLifecycle(screen, CameraSelector.DEFAULT_BACK_CAMERA, shown, read)
-    camera.cameraControl.setZoomRatio(startZoom(camera).toFloat())
+    this.camera = camera
+    search(camera, follow)
+    val start = startZoom(camera)
+    this.start = start
+    setZoom(camera, saved.getFloat(ZOOM, start.toFloat()).toDouble())
     val state = camera.cameraInfo.cameraState
-    val observer = Observer<CameraState> { now -> if (own == turn) now.error?.let(::trouble) }
+    val observer = Observer<CameraState> { now ->
+      if (own != turn) return@Observer
+      now.error?.let(::trouble)
+      // Também quando ela reabre sozinha, depois de um erro que passou.
+      if (now.type == CameraState.Type.OPEN && own == turn) center(camera)
+    }
     state.observe(screen, observer)
     watched = Pair(state, observer)
     // O aparelho pode ter girado enquanto ela abria.
@@ -343,10 +535,42 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     listener?.send(JSObject().put("why", why))
   }
 
+  /** Muda o zoom com a câmera aberta. A escolha fica no aparelho, e vale na próxima vez. */
+  @Command
+  fun zoom(invoke: Invoke) {
+    val asked = invoke.parseArgs(ZoomArgs::class.java).zoom
+    screen.runOnUiThread {
+      camera?.takeIf { asked.isFinite() }?.let {
+        saved.edit().apply { if (Lens.isSame(asked, start)) remove(ZOOM) else putFloat(ZOOM, asked.toFloat()) }.apply()
+        setZoom(it, asked)
+      }
+      invoke.resolve()
+    }
+  }
+
+  private val saved get() = screen.getSharedPreferences("camera", Context.MODE_PRIVATE)
+
+  private fun most(camera: Camera) = camera.cameraInfo.zoomState.value?.maxZoomRatio?.toDouble() ?: 1.0
+
+  private fun setZoom(camera: Camera, zoom: Double) {
+    val most = most(camera)
+    val done = camera.cameraControl.setZoomRatio(zoom.coerceIn(1.0, maxOf(1.0, most)).toFloat())
+    done.addListener({
+      if (camera !== this.camera) return@addListener
+      // Nos aparelhos antigos, o lugar medido é contado dentro do zoom: só depois dele. Se a pessoa
+      // tocou na imagem, o toque acaba aqui.
+      letGo(camera)
+      val now = camera.cameraInfo.zoomState.value?.zoomRatio?.toDouble() ?: 1.0
+      val choices = JSArray().apply { Lens.choices(start, most).forEach { put(it) } }
+      zoomed?.send(JSObject().put("now", now).put("start", start).put("choices", choices))
+    }, ContextCompat.getMainExecutor(screen))
+  }
+
   @SuppressLint("UnsafeOptInUsageError")
   @OptIn(ExperimentalCamera2Interop::class)
   private fun startZoom(camera: Camera): Double {
     val info = Camera2CameraInfo.from(camera.cameraInfo)
+    sensorWidth = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.width() ?: 0
     val calibration = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
     val sensor = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
     val lens = Lens(
@@ -355,11 +579,12 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
       focalMm = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.toDouble(),
       sensorMm = sensor?.let { maxOf(it.width, it.height).toDouble() },
     )
-    return lens.startZoom(camera.cameraInfo.zoomState.value?.maxZoomRatio?.toDouble() ?: 1.0)
+    return lens.startZoom(most(camera))
   }
 
   companion object {
     const val CAMERA = "camera"
+    private const val ZOOM = "zoom"
     private const val READY = "ready"
     private const val NEEDS_PERMISSION = "ask"
     private const val DENIED = "denied"
@@ -372,5 +597,13 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     /** O que se vê no lugar da câmera antes da imagem. A página conta com esta cor. */
     private val WAITING = Color.rgb(0x23, 0x21, 0x1f)
     private const val LAST_IMAGE_MS = 150L
+
+    private const val METERED = FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+
+    /** O lado do pedaço medido, contra o do quadro: cabe na carta que enche a moldura, em pé e deitado. */
+    private const val MIDDLE = 0.4f
+
+    /** Quanto vale um toque. Mais que isto, a carta seguinte ficaria sem foco. */
+    private const val TOUCH_MS = 3_000L
   }
 }

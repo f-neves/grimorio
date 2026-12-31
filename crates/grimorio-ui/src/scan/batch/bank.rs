@@ -20,7 +20,9 @@ pub(in crate::scan) fn pairs(cards: &[BatchCard]) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     for card in cards {
         pairs.extend(card.reading.options.iter().cloned());
-        let entered = card.entry.as_ref().and_then(|entry| entry.print.as_ref());
+        let was = card.was.as_ref().map(|was| &was.entry);
+        let entries = [card.entry.as_ref(), was].into_iter().flatten();
+        let entered = entries.filter_map(|entry| entry.print.as_ref());
         pairs.extend(entered.map(|print| (print.set.clone(), print.number.clone())));
     }
     pairs.sort_unstable();
@@ -56,6 +58,7 @@ pub(super) fn kept(card: BatchCard, defaults: &Defaults, prints: &[Print]) -> Ke
         reading,
         entry,
         copies,
+        was,
         ..
     } = card;
     let BatchReading {
@@ -83,6 +86,11 @@ pub(super) fn kept(card: BatchCard, defaults: &Defaults, prints: &[Print]) -> Ke
         unbroken_from,
     };
     let defaults = own.unwrap_or_else(|| defaults.clone());
+    let has_was = was.is_some();
+    // A desfeita é como a linha estava, com o que a pessoa mudou na coleção.
+    let is_marked_there = was.as_ref().zip(entry.as_ref());
+    let is_marked_there = is_marked_there.is_some_and(|(was, own)| was.entry.proxy != own.proxy);
+    let entry = was.map(|was| was.entry).or(entry);
     let entry = entry.map(|entry| Box::new(entered(entry, prints)));
     let open = |entry| {
         let asking = asking.unwrap_or_default();
@@ -103,10 +111,11 @@ pub(super) fn kept(card: BatchCard, defaults: &Defaults, prints: &[Print]) -> Ke
         copies,
         against,
         same_as,
-        is_proxy_chosen,
+        is_proxy_chosen: is_proxy_chosen || is_marked_there,
         defaults,
     };
-    KeptCard { no, rev, card }
+    let was = card.entered().filter(|_| has_was).cloned();
+    KeptCard { no, rev, was, card }
 }
 
 /// A pergunta em que a carta estava. O acabamento que a pessoa não disse volta sempre a ser
@@ -125,9 +134,7 @@ fn open_state(
         })
     };
     match (asking.what, asking.finish, entry) {
-        (None, Some(finish), Some(entry)) => {
-            CardState::Twin(Box::new(Entered { finish, ..*entry }))
-        }
+        (None, Some(_), Some(entry)) => CardState::Twin(entry),
         (None | Some(AskWhat::Finish), _, Some(entry)) => ask(AskWhat::Finish, vec![entry.print]),
         // O acabamento já se sabia.
         (Some(AskWhat::Proxy), _, Some(entry)) => CardState::Ask(proxy_question(*entry)),
@@ -155,6 +162,15 @@ pub(super) fn finish_prints(prints: &[Print]) -> Vec<Print> {
 fn find<'a>(prints: &'a [Print], set: &str, number: &str) -> Option<&'a Print> {
     let mut prints = prints.iter();
     prints.find(|print| print.set == set && print.number == number)
+}
+
+/// A carta que o pedido levou, como o banco ficou com ela: a desfeita, como a linha estava, e a que
+/// voltou, como voltou. `None` se é a mesma do pedido.
+pub(super) fn returned(sent: &Card, card: &BatchCard, prints: &[Print]) -> Option<Entered> {
+    let own = sent.entered()?;
+    let now = card.was.as_ref().map(|was| &was.entry);
+    let now = now.or(card.entry.as_ref())?;
+    (entry(own).as_ref() != Some(now)).then(|| entered(now.clone(), prints))
 }
 
 fn entered(entry: BatchEntry, prints: &[Print]) -> Entered {
@@ -280,6 +296,8 @@ pub(super) struct Sending {
     pub(super) seen: Option<u32>,
     pub(super) is_auto: bool,
     pub(super) take_anyway: Option<LineSeen>,
+    /// A pessoa não mudou nada na carta desfeita.
+    pub(super) as_it_was: bool,
 }
 
 pub(super) fn ask(card: &Card, sending: Sending) -> BatchAsk {
@@ -288,6 +306,7 @@ pub(super) fn ask(card: &Card, sending: Sending) -> BatchAsk {
         seen,
         is_auto,
         take_anyway,
+        as_it_was,
     } = sending;
     let (step, asking, entry) = step(card, &card.state);
     let is_same = step == BatchStep::Same;
@@ -314,6 +333,7 @@ pub(super) fn ask(card: &Card, sending: Sending) -> BatchAsk {
         },
         is_auto,
         take_anyway,
+        as_it_was,
     }
 }
 
@@ -326,11 +346,13 @@ pub(super) fn is_kept(card: &Card, kept: &BatchCard) -> bool {
             seen: None,
             is_auto: false,
             take_anyway: None,
+            as_it_was: false,
         },
     );
+    let was = kept.was.as_ref().map(|was| &was.entry);
     ask.step == kept.step
         && ask.name == kept.name
         && ask.reading == kept.reading
-        && ask.entry == kept.entry
+        && (ask.entry == kept.entry || was.is_some() && ask.entry.as_ref() == was)
         && ask.copies == kept.copies
 }
