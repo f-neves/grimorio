@@ -51,9 +51,10 @@ async function tap(label) {
   await sleep(600);
   await device.press(label);
 }
-const CARD = 'Sakura-Tribe Elder';
+/** A carta que fica em dúvida. É outra que a primeira: duas iguais seguidas perguntam se são a mesma. */
+const DOUBTED = 'Cultivate';
 /** As edições dela, do índice baixado. */
-let prints;
+let offers;
 /** O que a tela diz da carta de agora. */
 const told = () => run(`document.querySelector('.scan-told')?.textContent ?? ''`);
 const copies = (count) => until(`a leva não tem ${count}`, () => run(`/^Leva · ${count}(?!\\d)/.test(document.querySelector('.scan-count')?.textContent ?? '')`));
@@ -116,8 +117,13 @@ await prove(out, {
       window.say = (...events) => events.forEach((message) => real({ message }));
       window.skip = () => { for (let at = 0; at < 500; at += 1) hear({ index: at, message: { Hint: null } }); index = 500; all.set(id, real); };
       window.skip(); })()`);
-    prints = await run(`__TAURI_INTERNALS__.invoke('camera_printings', { name: '${CARD}' })`);
-    if (prints.length < 5) throw new Error(`o índice só tem ${prints.length} edições da carta`);
+    const printings = async (name) => {
+      const prints = await run(`__TAURI_INTERNALS__.invoke('camera_printings', { name: '${name}' })`);
+      if (prints.length < 5) throw new Error(`o índice só tem ${prints.length} edições de ${name}`);
+      return prints;
+    };
+    const prints = await printings('Sakura-Tribe Elder');
+    offers = (await printings(DOUBTED)).slice(0, 3);
     await say({ Decision: { reading: 900001, decision: decision({ Enter: prints[0] }) } });
     await until('a carta não entrou', () => run(`document.querySelector('.scan-page').innerText.includes('✓ Entrou.')`), 20_000);
     // A marca chega depois de a carta entrar, e aparece nela.
@@ -126,7 +132,7 @@ await prove(out, {
     await until('a carta não ficou marcada como proxy', () => run(`document.querySelector('.scan-page').innerText.includes('escrito na carta')`), 20_000);
     const waiting = () => run(`Number(document.querySelector('.scan-tocheck .scan-open').textContent)`);
     const had = await waiting();
-    await say({ Decision: { reading: 900002, decision: decision({ AskPrint: { prints: prints.slice(0, 3), has_more: true } }) } });
+    await say({ Decision: { reading: 900002, decision: decision({ AskPrint: { prints: offers, has_more: true } }) } });
     await until('a carta não ficou para conferir', async () => (await told()).includes('Ficou para conferir: falta a edição.'), 20_000);
     // O desenho do emulador também pode virar leitura sem nome: o contador sobe pelo menos um.
     if (!((await waiting()) > had)) throw new Error(`"Para conferir" não subiu de ${had}`);
@@ -137,7 +143,7 @@ await prove(out, {
   },
   'em "Para conferir", um toque faz a carta entrar com a edição tocada': async () => {
     const asked = `[...document.querySelectorAll('.scan-list section')].filter((one) => one.querySelector('h2').textContent.startsWith('Falta a edição'))
-      .flatMap((one) => [...one.querySelectorAll('.scan-check')]).filter((one) => one.querySelector('h3').textContent === '${CARD}')`;
+      .flatMap((one) => [...one.querySelectorAll('.scan-check')]).filter((one) => one.querySelector('h3').textContent === '${DOUBTED}')`;
     await sleep(600);
     await click('Para conferir', `document.querySelector('.scan-tocheck')`);
     await until('"Para conferir" não abriu com a carta', () => run(`${asked}.length === 1`));
@@ -145,12 +151,12 @@ await prove(out, {
     if (offered !== 3) throw new Error(`a carta tem ${offered} opções, e não 3`);
     await shot('para-conferir');
     await sleep(600);
-    // A segunda, que não é a da carta que já entrou.
+    // A segunda: a primeira poderia ser só o palpite.
     await click('a segunda opção', `${asked}[0].querySelectorAll('.scan-option')[1]`);
     await until('a carta respondida não saiu da lista', () => run(`${asked}.length === 0`));
     await tap('Voltar a ler');
     await copies(2);
-    const code = `${prints[1].set.toUpperCase()} ${prints[1].number}`;
+    const code = `${offers[1].set.toUpperCase()} ${offers[1].number}`;
     await until(`a carta não entrou como ${code}`, async () => { const text = await told(); return text.includes('✓ Entrou.') && text.includes(code); }, 20_000);
     await until('a leitura não voltou', async () => holds() && (await run(`!!button('Pausar')`)));
     return code;
