@@ -2,7 +2,7 @@
 //!
 //! Nenhum quadro lido se perde: o que não se sabe de quem é vai para as regras só para desmentir.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::scan::{
     CardReading, Decision, FrameText, Limits, Moment, Outcome, Print, ScanIndex, TextLine, Why,
@@ -175,8 +175,8 @@ pub struct Session {
     /// A mesma carta, com os quadros entre [`NEAR_HEIGHT`] e [`MIN_HEIGHT`] valendo como os bons. Só
     /// existe depois do primeiro deles.
     near: Option<CardReading>,
-    /// O que entraria com cada quadro sozinho.
-    clean: Vec<Vec<(String, String)>>,
+    /// O que entraria com um quadro sozinho, e quantos quadros dizem cada coisa.
+    clean: BTreeMap<Vec<(String, String)>, usize>,
     reading: u64,
     seq: u64,
     seen: Seen,
@@ -402,8 +402,7 @@ impl Session {
         if let Some(near) = self.near.as_ref().filter(|_| !is_proved) {
             let own = near.decide(now, index, limits, &[])?;
             let prints = proved(&own.outcome);
-            let same = self.clean.iter().filter(|clean| **clean == prints);
-            if !prints.is_empty() && same.count() >= CLEAN {
+            if self.clean.get(&prints).is_some_and(|times| *times >= CLEAN) {
                 (decision, is_proved) = (own, true);
             }
         }
@@ -474,7 +473,7 @@ impl Session {
         index: &dyn ScanIndex,
         limits: &Limits,
     ) -> Result<(), StoreError> {
-        if self.is_answered || weight == Weight::Weak || text.only_denies {
+        if weight == Weight::Weak || text.only_denies {
             return Ok(());
         }
         let mut alone = CardReading::default();
@@ -488,7 +487,7 @@ impl Session {
         }
         let prints = proved(&alone.decide(now, index, limits, &[])?.outcome);
         if !prints.is_empty() {
-            self.clean.push(prints);
+            *self.clean.entry(prints).or_default() += 1;
         }
         Ok(())
     }
