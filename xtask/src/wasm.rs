@@ -99,6 +99,10 @@ use std::path::{Path, PathBuf};
 /// Com o leitor ligado foi a 428.744, e a 445.297 com a proxy reconhecida: a pergunta, o motivo em cada edição e a marca que chega
 /// depois. Com o "ler de novo", a 455.139, e a 472.251 com os dois nomes da
 /// carta, o idioma e a linha que diz de que carta se fala.
+/// E de 493.382 a 610.944 com a leitura que não para: "Para conferir", com as respostas na linha e
+/// para o grupo, 23.700; "Mais opções", 15.800; e o cancelar, o desfazer e o "ler de novo" na leva e
+/// na câmera. Nenhum código veio de outro pedaço. O tipo de cada grupo, repetido por dentro da tela,
+/// custava 16.000 e saiu.
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 117_000),
     ("grimorio-web-split-data", 501_000),
@@ -110,7 +114,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 504_000),
+    ("page-split-scan", 624_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_157_000),
@@ -130,8 +134,9 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// pergunta "Trocar" que conta o que cabe: a conta do limite passa a ir também no `split-data`.
 /// E a 3.220.850 com o leitor da câmera ligado à tela: 428.744 no `split-scan`, com os pedidos da leva ao
 /// banco e o que o leitor conta. Só baixa quem abre a câmera.
-/// E a 3.237.580 com a proxy reconhecida na câmera.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_303_000)];
+/// E a 3.237.580 com a proxy reconhecida na câmera. E de 3.285.968 a 3.406.350 com a leitura que não
+/// para, toda no `split-scan`.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_475_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
