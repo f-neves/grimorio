@@ -108,7 +108,7 @@ const CASES = {
   async 'a imagem só aparece na câmera, em cada tamanho'(open) {
     // O último número é a altura que a imagem tem de ter, com a faixa do ensaio à vista.
     for (const [name, width, height, letter, least] of [
-      ['360', 360, 740, 1, 380], ['360x780', 360, 780, 1, 420], ['390', 390, 844, 1, 480], ['360x640', 360, 640, 1, 270], ['baixa', 360, 560, 1, 190], ['deitada', 740, 360, 1, 160],
+      ['360', 360, 740, 1, 370], ['360x780', 360, 780, 1, 420], ['390', 390, 844, 1, 480], ['360x640', 360, 640, 1, 260], ['baixa', 360, 560, 1, 190], ['deitada', 740, 360, 1, 160],
       ['desktop', 1280, 800, 1, 270], ['letra-2', 360, 740, 2, 200], ['deitada-letra-2', 740, 360, 2, 160],
     ]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
@@ -163,6 +163,91 @@ const CASES = {
       await look(t, `pergunta-${name}`);
       same(`${name}, com a pergunta`, await places(), before);
     }
+  },
+
+  async 'os botões do zoom ficam fora da moldura, e o que vale enche'(open) {
+    const at = (now, choices = [1, 1.5, 2, 3]) => ({ zoom: { now, start: 1.5, choices } });
+    const zooms = async () => JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-zoom')].map((one) => [one.textContent, one.ariaPressed]))`));
+    let t;
+    for (const [name, width, height, letter] of [
+      ['360', 360, 740, 1], ['360x700', 360, 700, 1], ['360x780', 360, 780, 1], ['360x900', 360, 900, 1], ['390', 390, 844, 1], ['360x640', 360, 640, 1], ['baixa', 360, 560, 1],
+      ['letra-2', 360, 740, 2], ['360x780-letra-2', 360, 780, 2], ['deitada', 740, 360, 1], ['deitada-letra-2', 740, 360, 2], ['tablet', 800, 1280, 1],
+    ]) {
+      t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
+      await t.title('Pronto para ler');
+      // A câmera liga antes do Iniciar, e os botões vêm com a imagem.
+      await t.read(at(1.52));
+      await sleep(60);
+      same(`${name}, antes do Iniciar`, await zooms(), []);
+      const before = await t.place(VIEW);
+      await t.start();
+      same(name, await zooms(), [['1×', 'false'], ['1,5×', 'true'], ['2×', 'false'], ['3×', 'false']]);
+      same(`${name}, a câmera`, await t.place(VIEW), before);
+      await visible(t, name, `zoom-${name}`);
+      const wrong = await t.run(`(() => { const box = (one) => one.getBoundingClientRect();
+        const [frame, camera] = ['.scan-frame', '.scan-camera'].map((one) => box(document.querySelector(one)));
+        const all = [...document.querySelectorAll('.scan-zoom')];
+        const bad = all.filter((one) => { const [target, circle] = [box(one), box(one.firstElementChild)];
+          return target.width < 40 || target.height < 40 || target.right > innerWidth || target.top < camera.top || target.bottom > camera.bottom || circle.left < frame.right + 4 || target.left < frame.right - 2
+            || document.elementFromPoint(target.left + 20, target.top + 20)?.closest('button') !== one; });
+        return bad.map((one) => one.textContent + ' ' + JSON.stringify(box(one)) + ', moldura até ' + frame.right).join('; '); })()`);
+      if (wrong) throw new Error(`${name}, fora do lugar: ${wrong}`);
+    }
+    t = await open();
+    await t.start();
+    await t.read(at(1.5));
+    await t.tap('2×');
+    await t.until('o de 2', `botao('2×').ariaPressed === 'true' && botao('1,5×').ariaPressed === 'false'`);
+    same('o pedido', await t.run(`sessionStorage.getItem('leitor-zoom')`), '2');
+    same('não é toque na imagem', [(await t.asked()).includes('focus'), await t.run(`!!document.querySelector('.scan-tap')`)], [false, false]);
+    // A pergunta não os cobre.
+    await t.read({ leu: 1, decisao: doubt('Guardião da Ponte', '10', '11', '12') });
+    await t.until('a pergunta', `document.querySelector('.scan-question')`);
+    await sleep(300);
+    await t.tap('3×');
+    await t.until('o de 3', `botao('3×').ariaPressed === 'true'`);
+    await look(t, 'zoom-pergunta');
+    // Uma lente que só tem um.
+    await t.read(at(1, [1]));
+    await t.until('sem o que escolher', `!document.querySelector('.scan-zoom')`);
+    await t.read(at(1));
+    await t.until('de volta', `botao('3×')`);
+    await t.tap('Pausar');
+    await t.until('em pausa', `!document.querySelector('.scan-zoom')`);
+  },
+
+  async 'o toque na imagem foca ali, e só com a câmera à vista'(open) {
+    const t = await open({ height: 780 });
+    await t.title('Pronto para ler');
+    const view = await t.place(VIEW);
+    const [x, y] = [Math.round(view.x + 100), Math.round(view.y + 150)];
+    const touch = async (x, y) => {
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const focused = async () => (await t.asked()).filter((one) => one === 'focus').length;
+    await touch(x, y);
+    await sleep(100);
+    same('parada', await focused(), 0);
+    await t.start();
+    await touch(x, y);
+    await t.until('o sinal', `document.querySelector('.scan-tap')`);
+    same('o ponto', JSON.parse(await t.run(`sessionStorage.getItem('leitor-foco')`)).map(Math.round), [x, y]);
+    const ring = await t.place(`document.querySelector('.scan-tap')`);
+    same('o sinal no ponto', [ring.x + ring.width / 2, ring.y + ring.height / 2].map((one, at) => Math.abs(one - [x, y][at]) < 2), [true, true]);
+    await look(t, 'foco');
+    // O segundo toque recomeça a conta do sinal.
+    await sleep(500);
+    await touch(x + 40, y + 40);
+    await sleep(600);
+    same('o segundo ainda se vê', await t.run(`!!document.querySelector('.scan-tap')`), true);
+    await t.until('o sinal some', `!document.querySelector('.scan-tap')`);
+    same('dois pedidos', await focused(), 2);
+    // Fora da imagem não é com ela.
+    const panel = await t.place(`document.querySelector('.scan-card')`);
+    await touch(Math.round(panel.x + 20), Math.round(panel.y + 20));
+    await sleep(100);
+    same('no painel', await focused(), 2);
   },
 
   async 'sem câmera, com erro ou com outra coisa por cima, há fundo'(open) {

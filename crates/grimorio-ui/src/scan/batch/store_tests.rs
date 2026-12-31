@@ -222,7 +222,7 @@ impl World {
         };
         let (outcome, proxies) = self.signs(outcome);
         if self.dice.has(50) {
-            self.batch.named(reading, print.name);
+            self.batch.named(reading, print.name, None);
         }
         if self.dice.has(20) {
             self.batch
