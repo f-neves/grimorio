@@ -2,8 +2,10 @@
 #
 # No PR que toca no aplicativo, nas dependências ou nas ferramentas da montagem.
 # Mudança só nos outros crates monta no main, depois do merge: no PR, ela mais
-# que dobraria a espera, e os clippys do ci.yml já conferem esse código. A pedido:
-# gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os PRs leem o dele.
+# que dobraria a espera, e os clippys do ci.yml já conferem esse código. A da câmera
+# monta também no PR, mas só o arm64: ela cresce perto dos tetos da página e do APK.
+# A pedido, os dois: gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os
+# PRs leem o dele.
 #
 # Escrito para repositório público, com as regras do ci.yml: a montagem não tem
 # escrita, e de segredo só o endereço e a chave pública da conta. A chave que assina
@@ -15,6 +17,11 @@ on:
   pull_request:
     paths:
       - crates/grimorio-app/**
+      # A câmera, que cresce perto dos tetos de tamanho.
+      - crates/grimorio-core/src/scan**
+      - crates/grimorio-core/src/batch.rs
+      - crates/grimorio-ui/src/scan**
+      - xtask/src/wasm.rs
       # O index.html do aplicativo aponta para estes.
       - crates/grimorio-ui/requirements.js
       - crates/grimorio-ui/style.css
@@ -31,6 +38,7 @@ on:
       - tools/ci/check-apk.sh
       - tools/ci/reader-models.sh
       - tools/ci/kotlin-tests.sh
+      - tools/ci/apk-abis.sh
       - tools/ci/sign-apk.sh
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
@@ -48,6 +56,7 @@ on:
       - tools/ci/check-apk.sh
       - tools/ci/reader-models.sh
       - tools/ci/kotlin-tests.sh
+      - tools/ci/apk-abis.sh
       - tools/ci/sign-apk.sh
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
@@ -66,16 +75,39 @@ env:
   MODELS: crates/grimorio-app/gen/android/app/src/main/assets/leitor
 
 jobs:
+  abis:
+    name: Quais APKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # para ver os arquivos do PR
+    outputs:
+      abis: ${{ steps.abis.outputs.abis }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: abis
+        shell: bash # liga o pipefail
+        run: |
+          { [ -z "$PR" ] || gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, .previous_filename // empty'; } |
+            tools/ci/apk-abis.sh | tee -a "$GITHUB_OUTPUT"
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+
   apk:
     name: APK ${{ matrix.abi }}
+    needs: abis
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { abi: arm64, target: aarch64 }
-          - { abi: x86_64, target: x86_64 }
+        abi: ${{ fromJSON(needs.abis.outputs.abis) }}
+    env:
+      APK_ARCH: ${{ matrix.abi == 'arm64' && 'aarch64' || matrix.abi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,7 +115,7 @@ jobs:
       - name: Toolchain do rust-toolchain.toml
         run: |
           rustup toolchain install
-          rustup target add ${{ matrix.target }}-linux-android
+          rustup target add "$APK_ARCH-linux-android"
       - name: NDK e build-tools
         run: tools/ci/android.sh >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -154,7 +186,7 @@ jobs:
         shell: bash # liga o pipefail
         run: |
           for wait in 30 90 0; do
-            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} --config "$RUNNER_TEMP/version.json" --config "$RUNNER_TEMP/account.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
+            cargo tauri android build --ci --apk --split-per-abi --target "$APK_ARCH" --config "$RUNNER_TEMP/version.json" --config "$RUNNER_TEMP/account.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
             grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
             echo refused=true >> "$GITHUB_OUTPUT"
             sleep $wait
