@@ -4,12 +4,12 @@
 
 use std::cell::Cell;
 
-use grimorio_core::batch::LineSeen;
+use grimorio_core::{batch::LineSeen, csv::CardCondition};
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Entered, Out,
-    batch::{Entry, Mark, Seen},
+    batch::{Answer, Entry, Mark, Seen},
 };
 
 /// O toque que cai logo depois de o botão mudar era para o que estava nele antes.
@@ -35,25 +35,45 @@ pub(super) enum Act {
     Finish,
     /// Fecha a leva que não se lê.
     Close,
+    /// As que esperam a pessoa.
+    OpenCheck,
+    /// Volta para a câmera e segue lendo.
+    Resume,
+    /// Terminar deixando de fora o que falta conferir.
+    FinishAnyway,
     AddOne,
-    Undo,
+    RemoveOne,
+    /// Esta leitura não vale: a carta sai da leva, ou não entra.
+    Cancel,
+    /// A leitura não vale, e a câmera lê a carta outra vez.
+    Reread,
+    /// Copia o que se leu da recusada.
+    Copy,
     Redo,
+    /// Volta o último gesto.
+    UndoLast,
     Retry,
-    /// Abre as edições de uma carta que já entrou.
-    Fix,
+    /// Tudo o que se corrige dela.
+    More,
+    Condition(CardCondition),
     /// Passa a ser proxy, ou deixa de ser. O botão mostra o contrário, que é como ela está.
     Proxy(bool),
     /// A resposta: é proxy, ou é original.
     IsProxy(bool),
-    /// Traz a pergunta para a tela.
+    /// Troca o idioma da que entrou por este.
+    Lang(String),
+    /// A resposta: ela está neste idioma.
+    IsLang(String),
+    /// Abre a pergunta inteira.
     Answer,
+    /// A mesma resposta para todas estas.
+    AnswerAll(Vec<u32>, Answer),
     Pick(Box<Entered>),
     /// O acabamento, com a edição já certa.
     PickFinish(Box<Entered>),
     /// Quantas destas leituras são outra cópia. As demais são a mesma carta.
     Copies(Seen, u32),
     Drop(Out),
-    Later,
     /// Todas as edições da carta.
     Widen,
     Back,
@@ -76,19 +96,28 @@ impl Act {
             Self::Finish => "Terminar a leva",
             Self::Close => "Fechar esta leva",
             Self::AddOne => "+1 cópia",
-            Self::Undo => "Desfazer",
+            Self::OpenCheck | Self::Answer => "Conferir",
+            Self::Resume => "Voltar a ler",
+            Self::FinishAnyway => "Terminar sem elas",
+            Self::RemoveOne => "-1 cópia",
+            Self::Cancel => "Cancelar leitura",
+            Self::Reread => "Ler de novo",
+            Self::Copy => "Copiar o que li",
+            Self::UndoLast => "Desfazer",
             Self::Redo => "Pôr de volta",
             Self::Retry => "Tentar",
-            Self::Fix => "Corrigir",
+            Self::More => "Mais opções",
             Self::Proxy(_) | Self::IsProxy(true) => "Proxy",
             Self::IsProxy(false) => "Original",
-            Self::Answer => "Responder",
+            // Cada botão escreve o seu.
+            Self::Lang(_) | Self::IsLang(_) => "Este idioma",
+            Self::Condition(_) => "Esta condição",
+            Self::AnswerAll(..) => "Todas",
             Self::Pick(_) | Self::PickFinish(_) => "Esta",
             Self::Copies(_, 0) => "É a mesma",
             Self::Copies(..) => "É outra: somar 1",
             Self::Drop(Out::Token) => "É uma ficha",
             Self::Drop(Out::Dropped) => "Deixar de fora",
-            Self::Later => "Depois",
             Self::Widen => "Outra edição",
             Self::Back => "Voltar",
             Self::TakeAnyway(_) => "Tirar assim mesmo",
@@ -101,7 +130,7 @@ impl Act {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Aim {
     no: u32,
-    act: Act,
+    pub(super) act: Act,
     /// Como a carta estava, no botão que não muda quando ela muda.
     seen: Option<Box<Mark>>,
 }
