@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use leptos::{ev, prelude::*};
+use js_sys::Reflect;
+use leptos::{ev, prelude::*, wasm_bindgen::JsValue};
 
 use super::{Signal as Sign, SignalKind, view::Desk};
 use crate::{icons, parts::Icon};
@@ -11,6 +12,13 @@ use crate::{icons, parts::Icon};
 const KEPT: &str = "grimorio.camera.avisos";
 /// Quanto tempo fica à vista o que o botão fez.
 const NOTE_SHOWN: Duration = Duration::from_secs(4);
+
+/// O `localStorage`. Pelo nome: o tipo dele no `web-sys` faria crescer a página do site, que não tem
+/// câmera.
+fn storage() -> Option<JsValue> {
+    let storage = Reflect::get(&window(), &"localStorage".into()).ok()?;
+    storage.is_object().then_some(storage)
+}
 
 /// Como a câmera avisa quem não está olhando para a tela.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,15 +44,16 @@ impl Alerts {
 
     /// A escolha de antes. Sem ela, ou se não dá para ler, os dois desligados.
     pub(super) fn load() -> Self {
-        let storage = window().local_storage().ok().flatten();
-        let text = storage.and_then(|storage| storage.get_item(KEPT).ok().flatten());
+        let text = storage().and_then(|storage| Reflect::get(&storage, &KEPT.into()).ok());
+        let text = text.and_then(|text| text.as_string());
         text.map_or_default(|text| Self::read(&text))
     }
 
     /// Vale nesta vez ainda que não dê para guardar.
     fn save(self) -> bool {
-        let storage = window().local_storage().ok().flatten();
-        storage.is_some_and(|storage| storage.set_item(KEPT, &self.text()).is_ok())
+        storage().is_some_and(|storage| {
+            Reflect::set(&storage, &KEPT.into(), &self.text().into()) == Ok(true)
+        })
     }
 
     /// O aviso a pedir ao aparelho. `None` com os dois desligados.
@@ -155,7 +164,7 @@ fn toggle(
 }
 
 /// Os três botões, do outro lado da moldura. A lanterna é a última: sem ela, os outros não andam.
-pub(super) fn alerts(desk: Desk) -> impl IntoView {
+pub(super) fn alerts(desk: Desk) -> AnyView {
     let sound = Callback::new(move |()| {
         let sample = Alerts {
             has_sound: true,
@@ -188,7 +197,8 @@ pub(super) fn alerts(desk: Desk) -> impl IntoView {
     });
     let has_sound = Signal::derive(move || desk.alerts.read().has_sound);
     let has_vibration = Signal::derive(move || desk.alerts.read().has_vibration);
-    move || {
+    // De um tipo só, para não se repetir dentro do da câmera.
+    let all = move || {
         desk.is_running.get().then(|| {
             view! {
                 <div class="scan-alerts" role="group" aria-label="Avisos e lanterna">
@@ -197,8 +207,10 @@ pub(super) fn alerts(desk: Desk) -> impl IntoView {
                     {move || has_torch.get().then(|| toggle("Lanterna", icons::FLASHLIGHT, is_lit, torch))}
                 </div>
             }
+            .into_any()
         })
-    }
+    };
+    all.into_any()
 }
 
 #[cfg(test)]
