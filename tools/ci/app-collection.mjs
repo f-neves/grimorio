@@ -597,18 +597,26 @@ await prove(out, apart({
       same('a largura da tela', String(await run('innerWidth')), '360');
       await search('marcada');
       const wanted = facts("name LIKE '%marcada%'").names;
-      await until('a busca não achou as marcadas', async () => (await run('lines().rows.map(({ name }) => name).join()')) === wanted.join(), 20_000);
+      // Com a letra grande, as últimas ficam longe da tela, e a lista só as desenha quando se rola.
+      await until('a busca não achou as marcadas', async () => {
+        const { names, total } = await run('(({ rows }) => ({ names: rows.map(({ name }) => name), total: Number(rows[0]?.row.ariaSetSize) }))(lines())');
+        return total === wanted.length && names.join() === wanted.slice(0, names.length).join();
+      }, 20_000);
       await settled();
       const found = await run(`(async () => {
         const found = [];
-        for (const { row, name } of lines().rows) {
-          row.scrollIntoView({ block: 'center', behavior: 'instant' });
+        for (let place = 1; place <= ${wanted.length}; place += 1) {
+          const line = () => lines().rows.find((one) => one.place === place);
+          line()?.row.scrollIntoView({ block: 'center', behavior: 'instant' });
           await frame(); await frame();
+          const { row, name } = line() ?? {};
+          if (!row) break;
           const marks = [...row.querySelectorAll('.card-finish')].map((mark) => mark.textContent.trim());
           found.push({ name, marks: marks.join(), hidden: hidden(row) });
         }
         return found;
       })()`);
+      same('as marcadas, rolando', found.map(({ name }) => name).join(), wanted.join());
       await run(`(lines().rows[0].row.scrollIntoView({ block: 'center', behavior: 'instant' }), true)`);
       await shot(`marcas-360-letra-${scale}`);
       const { wrong } = await settled();

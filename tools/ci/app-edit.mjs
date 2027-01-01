@@ -303,14 +303,14 @@ await prove(out, apart({
   },
   'edição, com a rede de mentira: trocar de parte das cópias e de todas, e desfazer': async () => {
     // A que a carta já tinha ganha o nome quando a resposta fica guardada, e a lista pode ainda não saber.
-    const labels = new Map([OTHER_SET, ONLY_FOIL].map(({ id, set, collector_number }) => [id, `${set.toUpperCase()} ${collector_number}`]));
+    const labels = new Map([OTHER_SET, ONLY_FOIL].map(({ id, set, collector_number }) => [id, `${set.toUpperCase()} ${collector_number} · inglês`]));
     const plain = (rows) => rows.map((row) => (row.name === PRINTED ? { ...row, oracle_id: null } : row));
     await enter(HOME);
     await net.connect();
     const { rows: before } = bank();
     const row = find(before, PRINTED);
     const lists = async (rows) => {
-      const label = (text) => text.replace('TST 30', 'Buscando a edição');
+      const label = (text) => text.replace('TST 30 · inglês', 'Buscando a edição');
       const wanted = rows.filter(({ name }) => name === PRINTED).map((one) => spoken(one, ({ printing_id }) => labels.get(printing_id) ?? 'Buscando a edição')).sort().join(' | ');
       await until(`as linhas de "${PRINTED}"`, async () => {
         const shown = await run(`[...document.querySelectorAll('.line')].filter((line) => line.querySelector('.card-name').textContent === ${JSON.stringify(PRINTED)}).map((line) => line.querySelector('.card-open').ariaLabel)`);
@@ -340,8 +340,8 @@ await prove(out, apart({
       await sleep(SETTLES);
     };
     await openCard(row);
-    await goes('uma', 'BRI 88', 'Esta edição não existe em comum: a carta passa a Foil.', 1, `${PRINTED}, 1 cópia: agora BRI 88, Foil`, splitOff(before, row, 1, { printing_id: ONLY_FOIL.id, finish: 'foil' }));
-    await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
+    await goes('uma', 'BRI 88', 'Esta edição não existe em comum: a carta passa a Foil.', 1, `${PRINTED}, 1 cópia: agora BRI 88 · inglês, Foil`, splitOff(before, row, 1, { printing_id: ONLY_FOIL.id, finish: 'foil' }));
+    await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77 · inglês, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
     net.isKnown();
     return `${net.counts.names} pedidos do nome e ${net.counts.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
   },
