@@ -286,16 +286,70 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 hands.camera.reread(reading, refused, done);
             })
         }
+        "camera_keep_image"
+        | "camera_forget_image"
+        | "camera_kept_images"
+        | "camera_delete_images" => {
+            let Some(work) = images(message, resolver) else {
+                return false;
+            };
+            work
+        }
+        "camera_pause" => Box::new(move |hands| {
+            hands.camera.pause();
+            answer(resolver, hands.kotlin::<()>("pause", ()));
+        }),
+        "camera_close" => Box::new(move |hands| {
+            hands.release();
+            // Depois da última palavra sobre a carta que estava na câmera.
+            hands.camera.end(None, move || resolver.resolve(()));
+        }),
+        "camera_printings" | "camera_prints" | "camera_index" | "camera_load" => {
+            let Some(work) = lookup(message, resolver) else {
+                return false;
+            };
+            work
+        }
+        "camera_lens" => Box::new(move |hands| {
+            answer(resolver, hands.kotlin::<serde_json::Value>("lens", ()));
+        }),
+        _ => return false,
+    };
+    if desk.0.send(work).is_err() {
+        // Quem esperava já largou o pedido: a página trata o silêncio como falha.
+        return false;
+    }
+    true
+}
+
+/// Os pedidos sobre o índice.
+fn lookup(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+    let work: Work = match message.command() {
+        "camera_printings" => {
+            let Named { name } = args(message)?;
+            look(resolver, move |index| editions(index, &name))
+        }
+        "camera_prints" => {
+            let Pairs { pairs } = args(message)?;
+            look(resolver, move |index| index.prints(&pairs))
+        }
+        "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
+        "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
+        _ => return None,
+    };
+    Some(work)
+}
+
+/// Os pedidos sobre as imagens guardadas.
+fn images(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+    let work: Work = match message.command() {
         "camera_keep_image" => {
-            let Some(Keep {
+            let Keep {
                 opening,
                 reading,
                 why,
                 right,
-            }) = args(message)
-            else {
-                return false;
-            };
+            } = args(message)?;
             Box::new(move |hands| match hands.images() {
                 Ok(place) => {
                     let done = move |kept| resolver.resolve(serde_json::json!(kept));
@@ -307,9 +361,7 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             })
         }
         "camera_forget_image" => {
-            let Some(Of { opening, reading }) = args(message) else {
-                return false;
-            };
+            let Of { opening, reading } = args(message)?;
             Box::new(move |hands| match hands.images() {
                 Ok(place) => {
                     let done = move || resolver.resolve(());
@@ -332,39 +384,9 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             }
             Err(why) => resolver.reject(why),
         }),
-        "camera_pause" => Box::new(move |hands| {
-            hands.camera.pause();
-            answer(resolver, hands.kotlin::<()>("pause", ()));
-        }),
-        "camera_close" => Box::new(move |hands| {
-            hands.release();
-            // Depois da última palavra sobre a carta que estava na câmera.
-            hands.camera.end(None, move || resolver.resolve(()));
-        }),
-        "camera_printings" => {
-            let Some(Named { name }) = args(message) else {
-                return false;
-            };
-            look(resolver, move |index| editions(index, &name))
-        }
-        "camera_prints" => {
-            let Some(Pairs { pairs }) = args(message) else {
-                return false;
-            };
-            look(resolver, move |index| index.prints(&pairs))
-        }
-        "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
-        "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
-        "camera_lens" => Box::new(move |hands| {
-            answer(resolver, hands.kotlin::<serde_json::Value>("lens", ()));
-        }),
-        _ => return false,
+        _ => return None,
     };
-    if desk.0.send(work).is_err() {
-        // Quem esperava já largou o pedido: a página trata o silêncio como falha.
-        return false;
-    }
-    true
+    Some(work)
 }
 
 fn args<T: DeserializeOwned>(message: &InvokeMessage<Wry>) -> Option<T> {
