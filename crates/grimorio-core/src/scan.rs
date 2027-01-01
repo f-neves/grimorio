@@ -520,7 +520,7 @@ pub struct CardReading {
     loose: Vec<(FooterReading, Vec<u64>)>,
     /// Os totais lidos depois de uma barra. Põem a lista em ordem, e o que não é o da impressão tira a
     /// certeza da proxy.
-    totals: BTreeSet<u32>,
+    totals: BTreeMap<u32, BTreeSet<u64>>,
 }
 
 /// O que serve de um quadro que só desmente.
@@ -632,7 +632,9 @@ impl CardReading {
         lines.sort_by(|one, other| one.area[1].total_cmp(&other.area[1]));
         let lines: Vec<_> = lines.iter().map(|line| &*line.text).collect();
         let text = lines.join("\n");
-        self.totals.extend(footer::totals(&text));
+        for total in footer::totals(&text) {
+            self.totals.entry(total).or_default().insert(seq);
+        }
         let footers = read_footers(&text, &|set| index.has_set(set));
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
@@ -1717,19 +1719,6 @@ fn add_likely(
         let is_named = |print: &Print| named.is_empty() || named.contains(&print.card);
         list.add(found.into_iter().filter(is_named));
     }
-    // O total lido, ainda que sem o número.
-    let has_total = |print: &&Print| {
-        let total = print.printed_total;
-        total.is_some_and(|total| reading.totals.contains(&total))
-    };
-    // A que traz também o número vai na frente: um terreno tem dezenas com o mesmo total.
-    let has_number = |print: &&Print| {
-        let mut footers = reading.footers.iter();
-        footers.any(|(footer, _)| footer.number.literal.as_ref() == Some(&print.printed_number))
-    };
-    let mut same: Vec<_> = own.iter().filter(has_total).collect();
-    same.sort_by_key(|print| !has_number(print));
-    list.add(same.into_iter().cloned());
     // Só o número, ou só a edição.
     let is_read = |print: &&Print, footer: &FooterReading| {
         let mut sets = footer.set.literal.iter().chain(&footer.set.guesses);
@@ -1739,6 +1728,19 @@ fn add_likely(
     for (footer, _) in &reading.footers {
         list.add(own.iter().filter(|print| is_read(print, footer)).cloned());
     }
+    // O total lido, ainda que sem o número. Vem depois do número e da edição: um terreno tem dezenas
+    // de impressões com o mesmo total, e elas não deixariam lugar para a do número lido. E só vale o
+    // do quadro que trouxe o nome: o outro pode ser de outra carta.
+    let is_near = |seq: &u64, card: CardNo| {
+        let cards = reading.names.get(seq);
+        cards.is_some_and(|cards| cards.contains_key(&card))
+    };
+    let has_total = |print: &&Print| {
+        let total = print.printed_total;
+        let frames = total.and_then(|total| reading.totals.get(&total));
+        frames.is_some_and(|frames| frames.iter().any(|seq| is_near(seq, print.card)))
+    };
+    list.add(own.iter().filter(has_total).cloned());
     list.add(art.iter().cloned());
     list.add(own);
     list.add(others);

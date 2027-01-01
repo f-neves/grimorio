@@ -146,7 +146,7 @@ impl CardReading {
             read.is_some_and(|read| *read != print.printed_number)
         };
         let read = self.footers.iter().filter_map(|(footer, _)| footer.total);
-        let mut totals = read.chain(self.totals.iter().copied());
+        let mut totals = read.chain(self.totals.keys().copied());
         self.has_strange_code
             || totals.any(|total| Some(total) != print.printed_total)
             || !self.crowded.is_empty()

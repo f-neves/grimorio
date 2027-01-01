@@ -113,8 +113,15 @@ fn by_number(
     let near = all.iter().filter(|other| {
         has_near_total(print, other, limits) && other.printed_number != print.printed_number
     });
-    let near: Vec<_> = near.cloned().collect();
+    let mut near: Vec<_> = near.cloned().collect();
     if !near.is_empty() {
+        // A foil "188★" traz o mesmo 188 impresso, e a lista não pode deixá-la de fora.
+        let same = all.iter().filter(|other| {
+            let is_place = other.printed_set == print.printed_set
+                && other.printed_number == print.printed_number;
+            is_place && other.key() != print.key()
+        });
+        near.splice(0..0, same.cloned());
         return Some(ask(limits, Why::NearPrinting, print, &near, all));
     }
     // Também a pergunta do acabamento, que já dá a edição como certa.
