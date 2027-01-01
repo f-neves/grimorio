@@ -25,6 +25,7 @@ mod filters;
 mod icons;
 mod images;
 mod import_list;
+mod langs;
 mod list_check;
 pub mod modal;
 mod open_deck;

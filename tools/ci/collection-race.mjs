@@ -4548,9 +4548,11 @@ const BROUGHT = [['Alfa', 2, 1], ['Beta', 1, 2]];
 const CSV_HEADER = 'Count,Name,Edition,Collector Number,Condition,Foil,Language,Proxy,Scryfall ID';
 /** Cartas de mentira: a edição "tst" tem as de 1 a 9, e a "dup", duas da mesma. */
 const printed = (set, number, name) => ({ ...PRINTS[0], set, collector_number: `${number}`, name, id: `${set === 'tst' ? '3' : '4'}${`${number}`.padStart(7, '0')}-1111-4111-8111-111111111111`, oracle_id: `5${`${number}`.padStart(7, '0')}-1111-4111-8111-111111111111` });
+const PORTUGUESE = '80000000-1111-4111-8111-111111111111';
 const CSV_PRINTS = [
   ...['Um', 'Dois', 'Três'].map((name, at) => printed('tst', at + 1, name)),
   printed('tst', 4, 'Quatro'), { ...printed('tst', 7, 'Sete'), lang: 'pt' },
+  printed('tst', 8, 'Bilíngue'), { ...printed('tst', 8, 'Bilíngue'), id: PORTUGUESE, lang: 'pt' },
   { ...printed('dup', 1, 'Gêmea'), oracle_id: '66666666-1111-4111-8111-111111111111' }, { ...printed('dup', 2, 'Gêmea'), oracle_id: '66666666-1111-4111-8111-111111111111' },
 ];
 /** Roda na página: responde às listas e às buscas por nome, e conta os pedidos. */
@@ -4650,7 +4652,7 @@ const capture = async (t, name) => {
   if (!process.env.CAPTURES) return;
   for (const [width, height, mobile] of [[360, 740, true], [1280, 800, false], [390, 844, true]]) {
     await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
-    await t.run(`(ui.top().querySelector('.card-list') ?? ui.top()).scrollIntoView({ block: 'center' })`);
+    await t.run(`(ui.top()?.querySelector('.card-list') ?? ui.top())?.scrollIntoView({ block: 'center' })`);
     await t.sleep(500);
     const { data } = await t.send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(process.env.CAPTURES, `${name}-${width}.png`), Buffer.from(data, 'base64'));
@@ -5053,6 +5055,25 @@ const importing = {
     expect('no banco', 'Dois 1 calado, Nada 1 calado, Quatro 1 calado proxy tst 4, Quatro 1 calado tst 4, Sete 1 calado tst 7, Um 1 calado tst 1', await t.looks('Um', 'Dois', 'Quatro', 'Sete', 'Siete', 'Nada'));
     await cleanUp(t, 'Um', 'Dois', 'Quatro', 'Sete', 'Siete', 'Nada');
   },
+  'a inglesa e a portuguesa da mesma edição são duas linhas, e cada uma diz o idioma': async (t) => {
+    const english = CSV_PRINTS.find((card) => card.name === 'Bilíngue').id;
+    await openImport(t);
+    await giveFile(t, csv('idiomas.csv', `2,Bilíngue,tst,8,NM,,,,${english}`, `1,Bilíngue,tst,8,NM,,,,${PORTUGUESE}`));
+    await t.must('Continuar');
+    await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Na coleção: 3 cartas');
+    await t.must('Fechar');
+    await t.place('Toda a coleção');
+    const mine = `[...document.querySelectorAll('.line')].filter((line) => ui.text(line.querySelector('.card-name')) === 'Bilíngue')`;
+    await t.until('as duas', `${mine}.length === 2`, 20_000);
+    expect('à vista', 'EN,PT', await t.run(`${mine}.map((line) => ui.text(line.querySelector('.line-lang'))).sort().join()`));
+    const spoken = await t.run(`${mine}.map((line) => line.querySelector('.card-open').getAttribute('aria-label')).sort().join(' | ')`);
+    expect('para quem ouve', true, spoken.includes('TST 8 · inglês') && spoken.includes('TST 8 · português'));
+    await capture(t, 'idiomas');
+    await cleanUp(t, 'Bilíngue');
+  },
   'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
     await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));
     await t.shut();
@@ -5126,7 +5147,7 @@ const importing = {
     await choose(t, 'Edição', 'DUP 2');
     await capture(t, 'escolha');
     await t.must('Gravar');
-    await rowTells(t, 'Gêmea', 'agora DUP 2, comum');
+    await rowTells(t, 'Gêmea', 'agora DUP 2 · inglês, comum');
     expect('o botão fica, parado', 'Escolhida true', await t.run(`ui.text(${choiceOf('Gêmea')}) + ' ' + ${choiceOf('Gêmea')}.getAttribute('aria-disabled')`));
     expect('o foco não se perde', true, await t.run(`document.activeElement === ${choiceOf('Gêmea')}`));
     // Só parte das cópias: o que falta continua na tela.
@@ -5136,7 +5157,7 @@ const importing = {
     await rowTells(t, 'Um', '2 cópias sem edição');
     await openChoice(t, 'Um');
     await t.must('Gravar');
-    await rowTells(t, 'Um', 'agora TST 1, comum');
+    await rowTells(t, 'Um', 'agora TST 1 · inglês, comum');
     await capture(t, 'depois');
     expect('no banco', 'Dois 1 escolher tst 2, Gêmea 1 escolher dup 2, Nada 3 escolher, Um 3 escolher tst 1', await t.looks('Um', 'Dois', 'Gêmea', 'Nada'));
     await tells(t, 'como desfazer', 'também as edições que você escolher aqui');
@@ -5161,7 +5182,7 @@ const importing = {
       if (how === 'na janela') {
         await openChoice(t, 'Um');
         await t.must('Gravar');
-        await rowTells(t, 'Um', 'agora TST 1, comum');
+        await rowTells(t, 'Um', 'agora TST 1 · inglês, comum');
         // O aviso da que falhou continua, e já não oferece repetir por cima da que entrou.
         await tells(t, 'o aviso', 'Os detalhes aparecem quando esta janela fechar.');
         await t.must('Fechar');
@@ -5292,7 +5313,7 @@ const importing = {
     await t.until('dá para gravar', `ui.isOn('Gravar') && ui.find('Gravar').getAttribute('aria-disabled') !== 'true'`, 10_000);
     expect('a escolha fica', true, (await chosenIn(t, 'Edição')).includes('DUP 2'));
     await t.must('Gravar');
-    await rowTells(t, 'Gêmea', 'agora DUP 2, comum');
+    await rowTells(t, 'Gêmea', 'agora DUP 2 · inglês, comum');
     expect('no banco', 'Gêmea 1 reabre dup 2', await t.looks('Gêmea'));
     await cleanUp(t, 'Gêmea');
   },

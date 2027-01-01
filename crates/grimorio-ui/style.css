@@ -1178,6 +1178,7 @@ select.field {
 }
 
 .line-edition,
+.line-lang,
 .line-tag,
 .line-place {
   margin-right: var(--space-sm);
