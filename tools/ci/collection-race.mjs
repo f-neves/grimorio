@@ -5447,13 +5447,16 @@ const importing = {
 /** A carta em português, gravada com o nome em inglês, e a ficha que traz o impresso. */
 const PRINTED = readdirSync(ANSWERS).flatMap((file) => JSON.parse(readFileSync(new URL(file, ANSWERS), 'utf8')).body?.data ?? [])
   .find((card) => card.name === COLOSSUS && card.printed_name);
-const NAMED = [['Alfa', 1, 1], ['Cuba', 1, 1], [COLOSSUS, 2, 1, PRINTED.id], ['Zeta', 1, 1]];
+/** Duas do mesmo tipo, que ficam na mesma parte da lista: o nome em inglês dela vem depois delas, e o impresso, no meio. */
+const BESIDE = ['Alfa', 'Cuba'].map((name, at) => ({ ...PRINTED, id: `3333333${at}-3333-4333-8333-333333333333`, oracle_id: `4444444${at}-4444-4444-8444-444444444444`, name, printed_name: undefined, lang: 'en', collector_number: `90${at}` }));
+const NAMED = [...BESIDE.map(({ id, name }) => [name, 1, 1, id]), [COLOSSUS, 2, 1, PRINTED.id], ['Zeta', 1, 1]];
 const naming = {
   'a ficha que chega com a lista aberta troca o nome e o lugar da carta': async (t) => {
     const names = () => t.run(`ui.names('.line .card-name')`);
     const shown = PRINTED.printed_name;
+    await t.until('a lista', `document.querySelectorAll('.line .card-name').length === 4`);
     expect('sem a ficha, o gravado', `Alfa, Cuba, ${COLOSSUS}, Zeta`, await names());
-    await t.run(`globalThis.isSame = true; (${fakeScryfall})(${JSON.stringify([PRINTED])})`);
+    await t.run(`globalThis.isSame = true; (${fakeScryfall})(${JSON.stringify([PRINTED, ...BESIDE])})`);
     await openExport(t);
     await t.until('as fichas', `(ui.press('Buscar as fichas'), !ui.top()?.querySelector('.file-bare') && ui.isOn('Exportar'))`, 90_000);
     await t.closeAll();
