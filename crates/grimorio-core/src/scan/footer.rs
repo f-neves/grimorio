@@ -609,15 +609,23 @@ pub(super) fn lone_code(line: &str) -> Option<String> {
 }
 
 /// O ano da linha legal: o maior, de "1993-2010 Wizards of the Coast". Sem outra palavra nem o "&",
-/// quatro algarismos podem ser o número da carta.
+/// quatro algarismos podem ser o número da carta. O "1993" colado no ano não deixa essa dúvida.
 pub(super) fn year(line: &str) -> Option<u32> {
+    let digits = || line.split(|c: char| !c.is_ascii_digit());
+    // "19932011" perdeu o traço, e "9932011", também o primeiro algarismo.
+    let glued = digits().filter_map(|digits| {
+        let year = digits.strip_prefix('1').unwrap_or(digits);
+        let year = year.strip_prefix("993")?;
+        (year.len() == 4 && is_date(year)).then_some(year)
+    });
+    if let Some(year) = glued.filter_map(|year| year.parse().ok()).max() {
+        return Some(year);
+    }
     let mut parts = line.split(|c: char| !c.is_alphabetic());
     if !line.contains(['&', '©']) && !parts.any(|part| part.chars().count() > 3) {
         return None;
     }
-    let digits = line.split(|c: char| !c.is_ascii_digit());
-    // "19932010" perdeu o traço.
-    let years = digits.flat_map(|digits| match digits.len() {
+    let years = digits().flat_map(|digits| match digits.len() {
         4 => [Some(digits), None],
         8 => [digits.get(..4), digits.get(4..)],
         _ => [None, None],
@@ -943,11 +951,19 @@ mod tests {
             ("© 2022", Some(2022)),
             ("19932010 Wizards of the Coast", Some(2010)),
             ("&1993-201 Wizards", Some(1993)),
+            ("9932011C7", Some(2011)),
+            ("19932011a", Some(2011)),
+            ("9932011izand", Some(2011)),
             // O número da carta, e o que não é ano.
             ("R 2010", None),
             ("2010", None),
             ("Wizards 20101", None),
             ("Wizards 1492", None),
+            ("9931492", None),
+            ("9922011", None),
+            ("99320111", None),
+            ("59932011", None),
+            ("993201", None),
         ] {
             assert_eq!(year(line), expected, "{line}");
         }
