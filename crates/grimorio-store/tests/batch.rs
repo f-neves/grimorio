@@ -68,6 +68,7 @@ battery! {
     more_copies_on_a_touched_line
     correcting_only_the_name
     the_print_asked_for_always_counts
+    another_name_of_the_same_card_keeps_the_edition
     capitals_do_not_make_a_new_name
     a_raise_undone_after_the_copies_changed
     an_old_yes_when_the_doubt_is_over
@@ -1525,6 +1526,58 @@ fn the_print_asked_for_always_counts(file: &File) {
     keep(&mut store, &ask(1, Some(1), 1, shock));
     assert_eq!(lines(&store), ["1 s9"]);
     assert_eq!(&*line(&store, 9).name, "Shock");
+}
+
+/// A pessoa trocou a edição na coleção, e a correção da leva só muda o nome: "Golbez" e Syr Konrad são
+/// a mesma carta.
+fn another_name_of_the_same_card_keeps_the_edition(file: &File) {
+    let mut store = started(file);
+    let other = |name: &str, oracle_id: &str| {
+        let own = entry(1);
+        BatchEntry {
+            name: name.to_owned(),
+            print: own.print.map(|print| BatchPrint {
+                oracle_id: oracle_id.to_owned(),
+                ..print
+            }),
+            ..own
+        }
+    };
+    let shown = |store: &Store| {
+        let card = only(store);
+        let print = card.printing_id.unwrap();
+        (card.name, print)
+    };
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = only(&store).id;
+    change_print(&mut store, &id, 5);
+    keep(
+        &mut store,
+        &ask(1, Some(1), 1, other("Optar", "oracle-Opt")),
+    );
+    assert_eq!(shown(&store), ("Optar".to_owned(), print_id(5)));
+    // O nome que ela escreveu também fica.
+    let edit = CollectionEdit {
+        card: id,
+        printing: None,
+        name: Some("Minha Opt".to_owned()),
+        finish: None,
+        condition: None,
+    };
+    store.edit_collection(&[edit]).unwrap();
+    keep(&mut store, &ask(1, Some(2), 1, entry(1)));
+    assert_eq!(shown(&store), ("Minha Opt".to_owned(), print_id(5)));
+    // Com outra carta, a edição de lá era da errada.
+    keep(
+        &mut store,
+        &ask(1, Some(3), 1, other("Shock", "oracle-Shock")),
+    );
+    assert_eq!(shown(&store), ("Shock".to_owned(), print_id(1)));
+    // Sem o id de um dos lados, só o nome diz.
+    let id = only(&store).id;
+    change_print(&mut store, &id, 5);
+    keep(&mut store, &ask(1, Some(4), 1, named("Choque")));
+    assert_eq!(only(&store).printing_id, None);
 }
 
 fn capitals_do_not_make_a_new_name(file: &File) {
