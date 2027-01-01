@@ -8,6 +8,8 @@
 )]
 
 #[cfg(any(feature = "scan", debug_assertions))]
+mod alerts;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod batch;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod card;
@@ -102,6 +104,26 @@ pub enum ReaderEvent {
     /// Cada vez que a câmera liga, antes ou depois da resposta de [`CardReader::open`], e cada vez que
     /// o zoom muda. Não é de leitura nenhuma.
     Zoom(Zoom),
+    /// Cada vez que a câmera liga, e a cada mudança: a lanterna está acesa? `None` se esta câmera não
+    /// tem. Ao fechar não vem nada, e ela se apaga. Não é de leitura nenhuma.
+    Torch(Option<bool>),
+}
+
+/// O que se avisa a quem não está olhando para a tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalKind {
+    /// A carta entrou.
+    Entered,
+    /// A carta ficou para conferir.
+    ToCheck,
+}
+
+/// Um aviso. A escolha de som e vibração é da tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub what: SignalKind,
+    pub has_sound: bool,
+    pub has_vibration: bool,
 }
 
 /// O zoom da câmera.
@@ -150,6 +172,12 @@ pub trait CardReader {
     /// Muda o zoom sem parar a leitura. O que valeu vem em [`ReaderEvent::Zoom`]. O leitor guarda a
     /// escolha para a próxima abertura. Com a câmera solta não faz nada.
     fn set_zoom(&self, zoom: f64);
+    /// Acende ou apaga a lanterna. O que valeu vem em [`ReaderEvent::Torch`]. Ela se apaga na pausa e
+    /// ao fechar, e não volta sozinha.
+    fn set_torch(&self, is_on: bool);
+    /// Avisa da carta, uma vez por aviso. O som cala no silencioso, e a vibração só acontece com a
+    /// resposta ao toque ligada no aparelho.
+    fn signal(&self, signal: Signal);
     fn start(&self, limits: Limits);
     /// A pessoa recusou o que saiu desta leitura, tenha a carta entrado ou virado pergunta. O leitor a
     /// esquece: depois da resposta não vem mais nada dela, nem `Gone`. A impressão que tinha entrado

@@ -19,7 +19,7 @@ use grimorio_core::{
 
 use self::bank::Sending;
 use super::{
-    Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks,
+    Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks, SignalKind,
     card::{front_name, is_mark_of, printed_name},
 };
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
@@ -567,6 +567,15 @@ impl Entry {
     /// Falta algo que só a pessoa pode fazer?
     pub(super) fn needs_care(&self) -> bool {
         self.asks() || self.error.is_some() || self.state == Some(CardState::Unread)
+    }
+
+    /// O aviso que ela pede, sem a pessoa ter mexido: entrou, e o banco a tem, ou espera alguém.
+    pub(super) fn sign(&self) -> Option<SignalKind> {
+        if self.needs_care() {
+            return Some(SignalKind::ToCheck);
+        }
+        let is_in = self.is_auto && self.is_inside() && self.copies > 0;
+        (is_in && self.is_settled()).then_some(SignalKind::Entered)
     }
 
     /// O banco disse que a linha dela já não existe?

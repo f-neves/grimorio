@@ -10,7 +10,7 @@ use leptos::{
     web_sys,
 };
 
-use super::{ReaderHint, ReaderStatus, Zoom, view::Desk};
+use super::{ReaderHint, ReaderStatus, Zoom, alerts::alerts, view::Desk};
 
 /// Na raiz da página, enquanto se vê através dela. O resto é do `style.css`.
 const OPEN: &str = "data-camera";
@@ -201,7 +201,7 @@ pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> impl IntoView {
         <div class="scan-view" node_ref=camera on:click=move |event| focus_at(desk, &event)>
             // Os botões se medem a partir da moldura.
             <div class="scan-frame" class:seen=has_card>
-                {zooms(desk)}
+                {zooms(desk)} {alerts(desk)}
             </div>
             {tap}
         </div>

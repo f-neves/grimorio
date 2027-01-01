@@ -65,8 +65,8 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
-    StatusReply, Zoom,
+    Area, CardReader, CardSignal, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread,
+    ScanStores, StatusReply, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -222,6 +222,9 @@ fn parse(text: &str) -> Option<ReaderEvent> {
             choices: choices.iter().filter_map(Value::as_f64).collect(),
         }));
     }
+    if let Some(torch) = event.get("lanterna") {
+        return Some(ReaderEvent::Torch(torch.as_bool()));
+    }
     let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
@@ -375,6 +378,23 @@ impl CardReader for MemoryReader {
             start: 1.5,
             choices: vec![1.0, 1.5, 2.0, 3.0],
         }));
+    }
+
+    fn set_torch(&self, is_on: bool) {
+        note(&format!("set_torch:{is_on}"));
+        self.tell(ReaderEvent::Torch(Some(is_on)));
+    }
+
+    /// `leitor-avisos` diz quais, na ordem: a carta, o som e a vibração.
+    fn signal(&self, signal: CardSignal) {
+        let CardSignal {
+            what,
+            has_sound,
+            has_vibration,
+        } = signal;
+        let mut all = read("leitor-avisos").unwrap_or_default();
+        all.push_str(&format!("{what:?}:{has_sound}:{has_vibration} "));
+        write("leitor-avisos", &all);
     }
 
     fn start(&self, limits: Limits) {
