@@ -148,6 +148,7 @@ enum Damage {
     TotalGlued,
     RarityGlued,
     LangGlued,
+    SignChanged,
     SlashLost,
     LinesJoined,
     LinesSplit,
@@ -207,7 +208,7 @@ enum Damage {
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 68] = [
+const DAMAGES: [(Damage, &str); 69] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -222,6 +223,10 @@ const DAMAGES: [(Damage, &str); 68] = [
     (D::TotalGlued, "total colado à raridade"),
     (D::RarityGlued, "raridade colada ao número"),
     (D::LangGlued, "código colado ao idioma"),
+    (
+        D::SignChanged,
+        "ponto entre o código e o idioma lido como outro sinal",
+    ),
     (D::SlashLost, "barra perdida"),
     (D::LinesJoined, "linhas juntas"),
     (D::LinesSplit, "um pedaço por linha"),
@@ -366,6 +371,8 @@ impl Damage {
 }
 
 const DIGITS: &str = "0123456789";
+/// O que o leitor dá no lugar do ponto, na foto escura ou sem foco.
+const MISREAD: &str = "=+±≠>，/";
 const SIGNS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 fn changed(text: &str, signs: &str, dice: &mut Dice) -> String {
@@ -482,6 +489,12 @@ fn shots(
             has_code?;
             let mut all = right.lines();
             all[1] = format!("{}{}", right.code, right.lang);
+            lines(all)
+        }
+        D::SignChanged => {
+            has_code?;
+            let mut all = right.lines();
+            all[1] = all[1].replace('•', &dice.sign(MISREAD).to_string());
             lines(all)
         }
         D::SlashLost => {
