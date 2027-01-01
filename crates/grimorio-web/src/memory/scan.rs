@@ -15,6 +15,7 @@
 //! Lê do `sessionStorage`:
 //!
 //! - `leitor-estado`: `pergunta`, `negada`, `sem-camera`, `ocupada` ou, sem nada, pronto;
+//! - `leitor-imagem`: `Full`, `NoSpace` ou `NoFrame`, o que ele responde ao pedido de guardar uma imagem;
 //! - `leitor-edicoes`, uma lista de `Print`: o índice em que se procuram todas as edições, com a
 //!   espera de `leitor-espera`, em ms;
 //! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `start_batch`, `set_defaults`, `places`, `keep`, `close_batch` e, do
@@ -38,6 +39,7 @@
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
 //! - `leitor-lanterna`: o que se pediu dela por último, `true` ou `false`;
+//! - `leitor-imagens`: as imagens guardadas, por leitura, como `{"3":{"why":"Corrected","right":"Raposa ABC 146"}}`;
 //! - `leitor-sinais`: os avisos pedidos, em ordem, como `Entered:som`, `ToCheck:vibra` ou `Entered:som+vibra`;
 //! - `leitor-lugar`: o último lugar da câmera que ela disse;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
@@ -68,8 +70,8 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores, Signal,
-    StatusReply, Zoom,
+    Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
+    ReaderStatus, Reread, RightCard, ScanStores, Signal, StatusReply, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -301,6 +303,17 @@ impl MemoryReader {
     }
 }
 
+type Images = serde_json::Map<String, Value>;
+
+fn images() -> Images {
+    let images = read("leitor-imagens").and_then(|images| from_str(&images).ok());
+    images.unwrap_or_default()
+}
+
+fn write_images(images: &Images) {
+    write("leitor-imagens", &to_string(images).unwrap_or_default());
+}
+
 fn note(what: &str) {
     let mut asked = read(ASKED).unwrap_or_default();
     asked.push_str(what);
@@ -375,6 +388,48 @@ impl CardReader for MemoryReader {
     /// O zoom vale já, com os do S21 FE.
     fn set_torch(&self, is_on: bool) {
         write("leitor-lanterna", &is_on.to_string());
+    }
+
+    fn keep_image(&self, reading: u32, why: KeepWhy, right: Option<RightCard>) -> Reply<ImageKept> {
+        let kept = match read("leitor-imagem").as_deref() {
+            Some("Full") => ImageKept::Full,
+            Some("NoSpace") => ImageKept::NoSpace,
+            Some("NoFrame") => ImageKept::NoFrame,
+            _ => ImageKept::Saved,
+        };
+        if kept == ImageKept::Saved {
+            let right = right.map(|right| {
+                let print = right.print.map(|(set, number)| format!("{set} {number}"));
+                let words = [Some(right.name), print, right.lang];
+                words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+            });
+            let mut all = images();
+            let note = serde_json::json!({ "why": format!("{why:?}"), "right": right });
+            all.insert(reading.to_string(), note);
+            write_images(&all);
+        }
+        Box::pin(ready(Ok(kept)))
+    }
+
+    fn forget_image(&self, reading: u32) -> Reply<()> {
+        let mut all = images();
+        all.remove(&reading.to_string());
+        write_images(&all);
+        Box::pin(ready(Ok(())))
+    }
+
+    fn kept_images(&self) -> Reply<KeptImages> {
+        let count = u32::try_from(images().len()).unwrap_or(u32::MAX);
+        Box::pin(ready(Ok(KeptImages {
+            count,
+            bytes: u64::from(count) * 450_000,
+            limit: 100_000_000,
+        })))
+    }
+
+    fn delete_images(&self) -> Reply<KeptImages> {
+        write_images(&Images::new());
+        self.kept_images()
     }
 
     fn signal(&self, signal: Signal) {

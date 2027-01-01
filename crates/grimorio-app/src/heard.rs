@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{Decision, ProxyMark};
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,48 @@ pub struct Zoom {
     pub start: f64,
     /// Os que se oferecem, do menor ao maior, com o do começo.
     pub choices: Vec<f64>,
+}
+
+/// Por que se guarda a imagem de uma leitura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeepWhy {
+    /// A pessoa disse que era outra coisa.
+    Corrected,
+    /// A pessoa a mandou ler de novo.
+    Reread,
+    /// Foi para "Para conferir", respondida ou não.
+    Doubt,
+}
+
+/// O que a pessoa disse que a carta é. O que ela não disse fica vazio.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightCard {
+    /// O nome em inglês.
+    pub name: String,
+    /// A edição e o número no Scryfall.
+    pub print: Option<(String, String)>,
+    pub lang: Option<String>,
+    pub finish: Option<CardFinish>,
+    pub is_proxy: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageKept {
+    Saved,
+    /// O quadro já não está na memória.
+    NoFrame,
+    /// O limite encheu só com corrigidas e relidas.
+    Full,
+    /// O aparelho está com pouco espaço livre.
+    NoSpace,
+}
+
+/// As imagens guardadas no aparelho.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptImages {
+    pub count: u32,
+    pub bytes: u64,
+    pub limit: u64,
 }
 
 /// O que o leitor responde a "ler de novo".
@@ -151,6 +194,12 @@ impl Count {
     #[must_use]
     pub fn own(self, number: u32) -> Option<u32> {
         number.checked_sub(self.before).filter(|own| *own > 0)
+    }
+
+    /// Quantas leituras vieram antes desta abertura.
+    #[must_use]
+    pub const fn before(self) -> u32 {
+        self.before
     }
 
     /// A câmera abriu de novo.

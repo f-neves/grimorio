@@ -19,8 +19,9 @@ use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
+use crate::album::Place;
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::{Heard, SignalKind, Zoom};
+use crate::heard::{Heard, KeepWhy, RightCard, SignalKind, Zoom};
 use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
@@ -60,6 +61,9 @@ struct Opening {
     is_measuring: bool,
     #[serde(default)]
     follow: Follow,
+    /// Quantas leituras a tela já ouviu, se a câmera parou sozinha.
+    #[serde(default)]
+    before: u32,
 }
 
 /// Como a câmera procura o foco sozinha. Só a tela de medida escolhe.
@@ -114,6 +118,18 @@ struct Start {
 struct Refusal {
     reading: u32,
     refused: Option<(String, String)>,
+}
+
+#[derive(Deserialize)]
+struct Keep {
+    reading: u32,
+    why: KeepWhy,
+    right: Option<RightCard>,
+}
+
+#[derive(Deserialize)]
+struct Of {
+    reading: u32,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +284,49 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 hands.camera.reread(reading, refused, done);
             })
         }
+        "camera_keep_image" => {
+            let Some(Keep {
+                reading,
+                why,
+                right,
+            }) = args(message)
+            else {
+                return false;
+            };
+            Box::new(move |hands| match hands.images() {
+                Ok(place) => {
+                    let done = move |kept| resolver.resolve(serde_json::json!(kept));
+                    hands.camera.keep_image(place, reading, why, right, done);
+                }
+                Err(why) => resolver.reject(why),
+            })
+        }
+        "camera_forget_image" => {
+            let Some(Of { reading }) = args(message) else {
+                return false;
+            };
+            Box::new(move |hands| match hands.images() {
+                Ok(place) => {
+                    let done = move || resolver.resolve(());
+                    hands.camera.forget_image(place, reading, done);
+                }
+                Err(why) => resolver.reject(why),
+            })
+        }
+        "camera_kept_images" => Box::new(move |hands| match hands.images() {
+            Ok(place) => {
+                let done = move |kept| resolver.resolve(serde_json::json!(kept));
+                hands.camera.kept_images(place, done);
+            }
+            Err(why) => resolver.reject(why),
+        }),
+        "camera_delete_images" => Box::new(move |hands| match hands.images() {
+            Ok(place) => {
+                let done = move |kept| resolver.resolve(serde_json::json!(kept));
+                hands.camera.delete_images(place, done);
+            }
+            Err(why) => resolver.reject(why),
+        }),
         "camera_pause" => Box::new(move |hands| {
             hands.camera.pause();
             answer(resolver, hands.kotlin::<()>("pause", ()));
@@ -356,6 +415,11 @@ impl Hands {
         ask(&self.kotlin, command, args)
     }
 
+    /// A pasta das imagens guardadas, que o Android não copia, e quanto há livre no aparelho.
+    fn images(&self) -> Fallible<Place> {
+        self.kotlin("images", ())
+    }
+
     /// Lê daqui em diante. Depois de uma pausa, liga antes a câmera de novo.
     fn start(&self, limits: Limits) -> Fallible<String> {
         let status: String = self.kotlin("resume", ())?;
@@ -431,6 +495,7 @@ impl Hands {
                     let _ = page.send(heard);
                 },
                 opening.is_measuring,
+                opening.before,
             );
         }
         Ok(status)
