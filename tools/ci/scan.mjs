@@ -443,7 +443,7 @@ const CASES = {
     await openTerms();
     same('a câmera parou', (await t.asked()).at(-1), 'pause');
     await choose('Local', 'Caixa da estante');
-    same('de fábrica', await t.run(`[...document.querySelectorAll('.scan-terms select')].map((one) => one.selectedOptions[0].textContent).find((one) => one.startsWith('Auto'))`), 'Automático: foil se leio a estrela, e pergunto na dúvida');
+    same('de fábrica', await t.run(`[...document.querySelectorAll('.scan-terms select')].map((one) => one.selectedOptions[0].textContent).find((one) => one.startsWith('Auto'))`), 'Automático: pergunto só na dúvida');
     await shoot(t, 'padroes-automatico');
     await choose('Condição', 'SP');
     await choose('Acabamento', 'Misturadas');

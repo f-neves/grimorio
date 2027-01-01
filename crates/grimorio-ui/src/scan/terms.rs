@@ -21,10 +21,7 @@ use crate::{
 
 /// O acabamento, e se é o automático.
 const FINISHES: [((Option<CardFinish>, bool), &str); 4] = [
-    (
-        (None, true),
-        "Automático: foil se leio a estrela, e pergunto na dúvida",
-    ),
+    ((None, true), "Automático: pergunto só na dúvida"),
     ((Some(CardFinish::Nonfoil), false), "Comuns"),
     ((Some(CardFinish::Foil), false), "Foil"),
     ((None, false), "Misturadas: pergunto em cada uma"),
