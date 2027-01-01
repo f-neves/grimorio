@@ -507,3 +507,4 @@ mod tests {
         assert_eq!(files, [dir.join("a.wasm"), dir.join("area/b.wasm")]);
     }
 }
+// Ensaio do CI.
