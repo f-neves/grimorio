@@ -74,6 +74,10 @@ pub enum ReaderHint {
     TooFar,
     /// Parece haver duas cartas. Não vir nunca quer dizer que há uma só.
     TwoCards,
+    /// Falta luz, e a lanterna do aparelho está apagada.
+    TooDark,
+    /// A imagem sai tremida ou fora de foco.
+    Unsteady,
 }
 
 /// O que o leitor conta. `reading` é o número da carta física: a primeira é 1, só cresce, e

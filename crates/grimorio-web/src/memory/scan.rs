@@ -6,7 +6,7 @@
 //! - `{"leu":1,"decisao":{...}}`: a `Decision` dela;
 //! - `{"leu":1,"proxy":{...}}`: um sinal de proxy à parte da decisão, um `ProxyMark`;
 //! - `{"saiu":1}`: ela saiu da câmera;
-//! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
+//! - `{"aviso":"TooFar"}`, `TwoCards`, `TooDark`, `Unsteady` ou `null`: o que ajudaria a ler;
 //! - `{"lanterna":true}`, `{"lanterna":false}` ou `{"lanterna":null}`: se ela está acesa, ou se não há;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
 //!
@@ -211,6 +211,8 @@ fn parse(text: &str) -> Option<ReaderEvent> {
         return Some(ReaderEvent::Hint(match hint.as_str() {
             Some("TooFar") => Some(ReaderHint::TooFar),
             Some("TwoCards") => Some(ReaderHint::TwoCards),
+            Some("TooDark") => Some(ReaderHint::TooDark),
+            Some("Unsteady") => Some(ReaderHint::Unsteady),
             Some(_) => return None,
             None => None,
         }));

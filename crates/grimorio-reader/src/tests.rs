@@ -2103,6 +2103,92 @@ fn hints_are_told_once() {
     );
 }
 
+/// Um quadro sem nada lido, escuro e tremido.
+fn poor_shot() -> Shot {
+    Shot {
+        found: true,
+        height: 850.0,
+        has_text: true,
+        light: Some(30.0),
+        sharpness: Some(0.2),
+        can_light: true,
+        ..Shot::default()
+    }
+}
+
+/// O que a tela ouve destes quadros, só os avisos.
+fn hints_of(shots: &[Shot]) -> Vec<String> {
+    let steps = steps_of(&mut Session::default(), shots);
+    let heard = tell(&mut Teller::default(), steps).into_iter();
+    heard.filter(|own| own.starts_with("aviso")).collect()
+}
+
+#[test]
+fn four_poor_frames_ask_for_light_and_then_for_a_firm_hand() {
+    let dark = "aviso Some(TooDark)";
+    assert_eq!(hints_of(&vec![poor_shot(); 3]), [""; 0]);
+    assert_eq!(hints_of(&vec![poor_shot(); 9]), [dark], "uma vez só");
+    // Acesa a lanterna, e a imagem ainda ruim, o que falta é firmeza.
+    let lit = Shot {
+        can_light: false,
+        ..poor_shot()
+    };
+    let heard = hints_of(&[vec![poor_shot(); 4], vec![lit.clone()]].concat());
+    assert_eq!(heard, [dark, "aviso Some(Unsteady)"]);
+    assert_eq!(hints_of(&vec![lit; 4]), ["aviso Some(Unsteady)"]);
+    let good = Shot {
+        light: Some(150.0),
+        sharpness: Some(0.5),
+        ..poor_shot()
+    };
+    let heard = hints_of(&[vec![poor_shot(); 4], vec![good]].concat());
+    assert_eq!(heard, [dark, "aviso None"], "o quadro melhorou");
+    // A mesa escura não é carta.
+    let table = Shot {
+        found: false,
+        ..poor_shot()
+    };
+    assert_eq!(hints_of(&vec![table; 9]), [""; 0]);
+    // Os de antes vêm primeiro.
+    let far = Shot {
+        height: 300.0,
+        ..poor_shot()
+    };
+    assert_eq!(hints_of(&vec![far; 9]), ["aviso Some(TooFar)"]);
+}
+
+#[test]
+fn an_answer_ends_the_call_for_light() {
+    let read = Shot {
+        name: shot("Quiet Harbor", SOA).name,
+        foot: shot("Quiet Harbor", SOA).foot,
+        ..poor_shot()
+    };
+    // A que entra antes do quarto quadro nem chega a pedir.
+    assert_eq!(hints_of(&vec![read.clone(); 9]), [""; 0]);
+    let heard = hints_of(&[vec![poor_shot(); 4], vec![read; 5]].concat());
+    assert_eq!(heard, ["aviso Some(TooDark)", "aviso None"]);
+    // O "nada" do prazo não a cala; a pergunta do prazo, sim, sem esperar quadro novo.
+    let steps = steps_of(&mut Session::default(), &vec![poor_shot(); 4]);
+    let Some(nothing) = steps[3].decision.clone() else {
+        panic!("sem resposta")
+    };
+    let mut teller = Teller::default();
+    tell(&mut teller, steps);
+    let hint = |news: &[News]| news.iter().any(|one| matches!(one, News::Hint(None)));
+    let late = |outcome| Decision {
+        outcome,
+        is_final: true,
+        ..nothing.clone()
+    };
+    assert!(!hint(&teller.decided(late(Outcome::NoAnswer))));
+    let asked = Outcome::AskPrint {
+        prints: fake().prints,
+        has_more: false,
+    };
+    assert!(hint(&teller.decided(late(asked))));
+}
+
 #[test]
 fn the_last_word_comes_once() {
     let mut steps = steps_of(&mut Session::default(), &one_after_another());

@@ -37,7 +37,7 @@ pub use frame::{Frame, Plane, Turn};
 pub use image::{Homography, Image, Point, Quad, Smooth};
 pub use read::{EdgeSearch, Part, Reader, Reading, Spot};
 pub use session::{Proxy, Session, Shot, Step, height_of};
-pub use sharp::sharpness;
+pub use sharp::{Lack, light, sharpness};
 pub use tell::{Hint, News, Teller};
 pub use watch::{Change, Look, View, Watcher, alike, name_in};
 
