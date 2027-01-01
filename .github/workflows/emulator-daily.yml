@@ -1,0 +1,87 @@
+# QUANDO O REPOSITÓRIO FOR PRIVADO, os minutos passam a contar, e esta rodada gasta uns 230 por
+# dia: nessa hora, tire a agenda ou a deixe semanal.
+#
+# Os roteiros do emulador que o main não roda a cada montagem, uma vez por dia, na última
+# montagem boa dele. Se ela já passou por todos, não roda nada. Os de cada montagem estão no
+# emulator.yml, e os que ficam só no botão dele são "salvar sem espaço em exFAT" e "WebView antigo".
+#
+# A falha é só a rodada vermelha. Nada aqui escreve no repositório, e a página do APK não lê isto.
+# Roteiro que falha não se repete sozinho.
+name: Emulador, todo dia
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 3h43 em Brasília. Fora da hora cheia, quando o GitHub atrasa mais.
+    - cron: '43 6 * * *'
+
+permissions:
+  contents: read
+  actions: read # para achar a montagem e baixar o APK dela
+
+concurrency:
+  group: emulador-todo-dia-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Montagem
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.build.outputs.number }}
+      scripts: ${{ steps.build.outputs.scripts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: build
+        run: node tools/ci/emulator-daily.mjs >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  scripts:
+    # O nome deste trabalho e o do passo "Roteiro" são lidos pelo emulator-daily.mjs.
+    name: ${{ matrix.name }} · montagem ${{ needs.build.outputs.number }}
+    needs: build
+    if: needs.build.outputs.number != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # Sobra lugar para os fluxos do main: o GitHub dá 20 ao mesmo tempo.
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.scripts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: APK
+        shell: bash
+        run: |
+          key=$RUNNER_TEMP/prova.jks
+          keytool -genkeypair -keystore "$key" -storepass provisoria -alias prova -keyalg RSA -keysize 2048 -validity 2 -dname CN=prova
+          tools/ci/app-apk.sh "$NUMBER" "$key" novo.apk
+        env:
+          NUMBER: ${{ needs.build.outputs.number }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Emulador
+        run: tools/ci/emulator.sh 34 "$RUNNER_TEMP/emulador.txt"
+      - name: Roteiro
+        run: node "tools/ci/$FILE" novo.apk saida ${EXTRA:+"$EXTRA"}
+        env:
+          FILE: ${{ matrix.file }}
+          EXTRA: ${{ matrix.extra }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: telas-${{ matrix.name }}
+          path: |
+            saida/
+            ${{ runner.temp }}/emulador.txt
+          if-no-files-found: ignore
+          retention-days: 7
