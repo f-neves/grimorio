@@ -122,6 +122,7 @@ struct Refusal {
 
 #[derive(Deserialize)]
 struct Keep {
+    opening: u64,
     reading: u32,
     why: KeepWhy,
     right: Option<RightCard>,
@@ -129,6 +130,7 @@ struct Keep {
 
 #[derive(Deserialize)]
 struct Of {
+    opening: u64,
     reading: u32,
 }
 
@@ -286,6 +288,7 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
         }
         "camera_keep_image" => {
             let Some(Keep {
+                opening,
                 reading,
                 why,
                 right,
@@ -296,19 +299,21 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             Box::new(move |hands| match hands.images() {
                 Ok(place) => {
                     let done = move |kept| resolver.resolve(serde_json::json!(kept));
-                    hands.camera.keep_image(place, reading, why, right, done);
+                    hands
+                        .camera
+                        .keep_image(place, (opening, reading), why, right, done);
                 }
                 Err(why) => resolver.reject(why),
             })
         }
         "camera_forget_image" => {
-            let Some(Of { reading }) = args(message) else {
+            let Some(Of { opening, reading }) = args(message) else {
                 return false;
             };
             Box::new(move |hands| match hands.images() {
                 Ok(place) => {
                     let done = move || resolver.resolve(());
-                    hands.camera.forget_image(place, reading, done);
+                    hands.camera.forget_image(place, (opening, reading), done);
                 }
                 Err(why) => resolver.reject(why),
             })

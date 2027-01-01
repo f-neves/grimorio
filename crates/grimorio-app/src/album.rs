@@ -73,6 +73,8 @@ struct Note {
 
 #[derive(Debug)]
 pub struct Album<P> {
+    /// O número desta abertura da câmera, que não se repete nem com o aplicativo fechado. Zero sem nenhuma.
+    opening: u64,
     best: Option<Best<P>>,
     past: VecDeque<Past>,
     wanted: BTreeMap<u32, Wanted>,
@@ -82,6 +84,7 @@ pub struct Album<P> {
 impl<P> Default for Album<P> {
     fn default() -> Self {
         Self {
+            opening: 0,
             best: None,
             past: VecDeque::new(),
             wanted: BTreeMap::new(),
@@ -91,6 +94,19 @@ impl<P> Default for Album<P> {
 }
 
 impl<P: Photo> Album<P> {
+    /// Outra abertura: o que era da anterior sai da memória. Devolve o número desta.
+    pub fn open(&mut self) -> u64 {
+        // Duas no mesmo milésimo, ou o relógio atrasado, ainda são duas.
+        let next = self.opening + 1;
+        self.close();
+        self.opening = next.max(now_ms());
+        self.opening
+    }
+
+    pub const fn opening(&self) -> u64 {
+        self.opening
+    }
+
     /// Um quadro desta leitura. `text` é o que se leu até aqui da que estava antes.
     pub fn offer(
         &mut self,
@@ -137,15 +153,19 @@ impl<P: Photo> Album<P> {
         }
     }
 
-    /// Guarda a imagem desta leitura, ou troca o porquê e a resposta da que já se guardou.
+    /// Guarda a imagem desta leitura desta abertura, ou troca o porquê e a resposta da que já se guardou.
     pub fn keep(
         &mut self,
-        reading: u32,
+        (opening, reading): (u64, u32),
         why: KeepWhy,
         right: Option<RightCard>,
         home: Place,
         text: impl FnOnce(u32) -> String,
     ) -> ImageKept {
+        // O número da leitura recomeça a cada abertura: o pedido de outra acertaria a imagem errada.
+        if opening != self.opening {
+            return ImageKept::NoFrame;
+        }
         self.drawer(home);
         if self
             .best
@@ -199,8 +219,11 @@ impl<P: Photo> Album<P> {
         drawer.put(&wanted.id, past.map(|past| &*past.jpeg), &note)
     }
 
-    /// Apaga a desta leitura. A da memória fica: a pessoa ainda pode corrigir a carta.
-    pub fn forget(&mut self, reading: u32, home: Place) {
+    /// Apaga a desta leitura desta abertura. A da memória fica: a pessoa ainda pode corrigir a carta.
+    pub fn forget(&mut self, (opening, reading): (u64, u32), home: Place) {
+        if opening != self.opening {
+            return;
+        }
         self.drawer(home);
         if let (Some(wanted), Some(drawer)) = (self.wanted.remove(&reading), &mut self.drawer) {
             drawer.remove(&wanted.id);
@@ -235,8 +258,12 @@ impl<P: Photo> Album<P> {
 
 /// O nome da imagem no aparelho. O número da leitura recomeça a cada abertura, e a hora não.
 fn new_id(reading: u32) -> String {
+    format!("{:013}-{reading}", now_ms())
+}
+
+fn now_ms() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    format!("{:013}-{reading}", now.map_or(0, |now| now.as_millis()))
+    now.map_or(0, |now| u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Uma imagem no aparelho, com a nota dela.
@@ -480,12 +507,12 @@ mod tests {
         }
         assert!(!folder.0.exists());
         assert_eq!(album.count(folder.place()).count, 0);
-        let kept = album.keep(2, Corrected, Some(right("Lobo")), folder.place(), text);
+        let kept = album.keep((0, 2), Corrected, Some(right("Lobo")), folder.place(), text);
         assert_eq!(kept, ImageKept::Saved);
         assert_eq!(folder.kept(), [(1, Corrected)]);
         // Uma que não passou pela câmera, e uma depois de a tela fechar.
         let doubt = |album: &mut Album<Fake>, reading| {
-            album.keep(reading, Doubt, None, folder.place(), text)
+            album.keep((0, reading), Doubt, None, folder.place(), text)
         };
         assert_eq!(doubt(&mut album, 9), ImageKept::NoFrame);
         album.close();
@@ -498,7 +525,7 @@ mod tests {
         let folder = Folder::new("melhor");
         let mut album = Album::default();
         album.offer(1, BAD, Fake(1), text);
-        album.keep(1, Doubt, None, folder.place(), text);
+        album.keep((0, 1), Doubt, None, folder.place(), text);
         assert_eq!(folder.kept(), [(1, Doubt)]);
         album.offer(1, GOOD, Fake(2), text);
         album.offer(1, BAD, Fake(3), text);
@@ -511,8 +538,9 @@ mod tests {
         let folder = Folder::new("uma");
         let mut album = Album::default();
         album.offer(1, GOOD, Fake(1), text);
-        let keep =
-            |album: &mut Album<Fake>, why, right| album.keep(1, why, right, folder.place(), text);
+        let keep = |album: &mut Album<Fake>, why, right| {
+            album.keep((0, 1), why, right, folder.place(), text)
+        };
         keep(&mut album, Doubt, None);
         keep(&mut album, Corrected, Some(right("Lobo")));
         assert_eq!(folder.kept(), [(1, Corrected)]);
@@ -529,7 +557,7 @@ mod tests {
         let note = note_of(&drawer.file(&drawer.items[0].id, "json"));
         let note = note.map(|note| (note.why, note.right, note.text));
         assert_eq!(note, Some((Reread, Some(right("Urso")), text(1))));
-        album.forget(1, folder.place());
+        album.forget((0, 1), folder.place());
         assert_eq!(folder.kept(), []);
         assert_eq!(keep(&mut album, Doubt, None), ImageKept::NoFrame);
     }
@@ -547,7 +575,7 @@ mod tests {
                 .as_mut()
                 .into_iter()
                 .for_each(|drawer| drawer.limit = 3_500);
-            album.keep(reading.into(), why, None, folder.place(), text)
+            album.keep((0, reading.into()), why, None, folder.place(), text)
         };
         for (reading, why) in [(1, Doubt), (2, Corrected), (3, Doubt), (4, Doubt)] {
             assert_eq!(keep(reading, why), ImageKept::Saved);
@@ -569,7 +597,10 @@ mod tests {
             free: MIN_FREE,
             ..folder.place()
         };
-        assert_eq!(album.keep(1, Doubt, None, place, text), ImageKept::NoSpace);
+        assert_eq!(
+            album.keep((0, 1), Doubt, None, place, text),
+            ImageKept::NoSpace
+        );
         assert_eq!(folder.kept(), []);
     }
 
@@ -579,7 +610,7 @@ mod tests {
         let mut album = Album::default();
         for reading in 1..4 {
             album.offer(reading, GOOD, Fake(1), text);
-            album.keep(reading, Doubt, None, folder.place(), text);
+            album.keep((0, reading), Doubt, None, folder.place(), text);
         }
         assert_eq!(album.count(folder.place()).count, 3);
         assert_eq!(album.delete(folder.place()).count, 0);
@@ -608,5 +639,40 @@ mod tests {
         }
         let left: Vec<u32> = album.past.iter().map(|one| one.reading).collect();
         assert_eq!(left, [5, 6, 7]);
+    }
+
+    #[test]
+    fn a_request_of_another_opening_touches_nothing() {
+        let folder = Folder::new("outra");
+        let mut album = Album::default();
+        let old = album.open();
+        album.offer(1, GOOD, Fake(1), text);
+        let keep = |album: &mut Album<Fake>, opening, name| {
+            album.keep(
+                (opening, 1),
+                Corrected,
+                Some(right(name)),
+                folder.place(),
+                text,
+            )
+        };
+        assert_eq!(keep(&mut album, old, "Lobo"), ImageKept::Saved);
+        // A leitura 1 de agora é outra carta.
+        let new = album.open();
+        assert!(new > old);
+        album.offer(1, GOOD, Fake(2), text);
+        assert_eq!(keep(&mut album, old, "Urso"), ImageKept::NoFrame);
+        assert_eq!(folder.kept(), [(1, Corrected)]);
+        assert_eq!(keep(&mut album, new, "Gato"), ImageKept::Saved);
+        // O pedido atrasado, com a de agora já guardada.
+        assert_eq!(keep(&mut album, old, "Urso"), ImageKept::NoFrame);
+        album.forget((old, 1), folder.place());
+        assert_eq!(folder.kept(), [(1, Corrected), (2, Corrected)]);
+        let drawer = Drawer::open(folder.0.clone());
+        let names = drawer.items.iter().filter_map(|item| {
+            let note = note_of(&drawer.file(&item.id, "json"))?;
+            Some(note.right?.name)
+        });
+        assert_eq!(names.collect::<Vec<_>>(), ["Lobo", "Gato"]);
     }
 }

@@ -670,8 +670,8 @@ impl Desk {
                 return;
             }
             ReaderEvent::Stopped(why) => self.stop(Some(why)),
-            // A tela ainda não tem o botão da lanterna.
-            ReaderEvent::Zoom(_) | ReaderEvent::Torch(_) => {}
+            // A tela ainda não tem o botão da lanterna nem guarda imagens.
+            ReaderEvent::Zoom(_) | ReaderEvent::Torch(_) | ReaderEvent::Opened(_) => {}
         }
         self.save();
     }

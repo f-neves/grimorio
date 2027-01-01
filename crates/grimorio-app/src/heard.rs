@@ -15,6 +15,8 @@ pub enum Heard {
         name: String,
         title: Option<String>,
     },
+    /// O número desta abertura, antes de qualquer leitura. A câmera que parou sozinha e volta tem o mesmo.
+    Opened(u64),
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u32, from: u32 },
     /// A última palavra sobre a carta.

@@ -131,6 +131,7 @@ struct Opening {
 
 #[derive(Serialize)]
 struct Keep {
+    opening: u64,
     reading: u32,
     why: heard::KeepWhy,
     right: Option<heard::RightCard>,
@@ -138,6 +139,7 @@ struct Keep {
 
 #[derive(Serialize)]
 struct Of {
+    opening: u64,
     reading: u32,
 }
 
@@ -231,6 +233,7 @@ impl Reader {
                 start,
                 choices,
             }),
+            Heard::Opened(opening) => ReaderEvent::Opened(opening),
             Heard::Torch(is_on) => ReaderEvent::Torch(is_on),
             Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
                 reading: number(reading),
@@ -423,7 +426,13 @@ impl CardReader for Reader {
         })
     }
 
-    fn keep_image(&self, reading: u32, why: KeepWhy, right: Option<RightCard>) -> Reply<ImageKept> {
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept> {
         let why = match why {
             KeepWhy::Corrected => heard::KeepWhy::Corrected,
             KeepWhy::Reread => heard::KeepWhy::Reread,
@@ -437,6 +446,7 @@ impl CardReader for Reader {
             is_proxy: right.is_proxy,
         });
         let keep = Keep {
+            opening,
             reading,
             why,
             right,
@@ -452,8 +462,8 @@ impl CardReader for Reader {
         })
     }
 
-    fn forget_image(&self, reading: u32) -> Reply<()> {
-        let answer = invoke("camera_forget_image", &args(&Of { reading }));
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()> {
+        let answer = invoke("camera_forget_image", &args(&Of { opening, reading }));
         Box::pin(async move { answer.await.map(|_| ()) })
     }
 

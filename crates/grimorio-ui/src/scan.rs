@@ -83,6 +83,10 @@ pub enum ReaderEvent {
         name: String,
         title: Option<String>,
     },
+    /// O número desta abertura da câmera, antes de qualquer leitura. Não se repete, nem com o aplicativo
+    /// fechado. Guarde-o com cada carta lida: [`CardReader::keep_image`] o pede de volta. A câmera que
+    /// parou sozinha e volta tem o mesmo.
+    Opened(u64),
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u32, from: u32 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).
@@ -227,11 +231,18 @@ pub trait CardReader {
     /// Pedir de novo a mesma leitura dá a mesma resposta e não mexe na nova.
     fn reread(&self, reading: u32) -> Reply<Reread>;
     /// Guarda no aparelho a imagem desta leitura, a do melhor quadro. A mesma leitura outra vez troca o
-    /// porquê e a resposta: diga sempre como a carta ficou, também depois de um Desfazer. Só valem as
-    /// leituras desta abertura. Não atrapalha a leitura, nem quando falha.
-    fn keep_image(&self, reading: u32, why: KeepWhy, right: Option<RightCard>) -> Reply<ImageKept>;
+    /// porquê e a resposta: diga sempre como a carta ficou, também depois de um Desfazer. `opening` é
+    /// a de quando a carta foi lida ([`ReaderEvent::Opened`]): se não é a de agora, a resposta é
+    /// `NoFrame`, e nada muda. Não atrapalha a leitura, nem quando falha.
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept>;
     /// Apaga do aparelho a imagem desta leitura: a dúvida se resolveu sozinha, ou a correção se desfez.
-    fn forget_image(&self, reading: u32) -> Reply<()>;
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()>;
     fn kept_images(&self) -> Reply<KeptImages>;
     /// Apaga todas, e diz o que sobrou. Quem confirma com a pessoa é a tela.
     fn delete_images(&self) -> Reply<KeptImages>;

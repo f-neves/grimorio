@@ -78,13 +78,13 @@ enum Job {
 
 enum Images {
     Keep {
-        reading: u32,
+        of: (u64, u32),
         why: KeepWhy,
         right: Option<RightCard>,
         done: Box<dyn FnOnce(ImageKept) + Send>,
     },
     Forget {
-        reading: u32,
+        of: (u64, u32),
         done: Box<dyn FnOnce() + Send>,
     },
     Count(Box<dyn FnOnce(KeptImages) + Send>),
@@ -130,19 +130,20 @@ impl Camera {
         });
     }
 
-    /// Guarda no aparelho a imagem desta leitura, pelo número que a tela lhe dá. A mesma outra vez
+    /// Guarda no aparelho a imagem desta abertura e leitura, pelos números que a tela conhece. De outra
+    /// abertura, nada muda. A mesma outra vez
     /// troca o porquê e a resposta.
     pub fn keep_image(
         &self,
         place: Place,
-        reading: u32,
+        of: (u64, u32),
         why: KeepWhy,
         right: Option<RightCard>,
         done: impl FnOnce(ImageKept) + Send + 'static,
     ) {
         let done = Box::new(done);
         let keep = Images::Keep {
-            reading,
+            of,
             why,
             right,
             done,
@@ -151,9 +152,9 @@ impl Camera {
     }
 
     /// Apaga do aparelho a imagem desta leitura.
-    pub fn forget_image(&self, place: Place, reading: u32, done: impl FnOnce() + Send + 'static) {
+    pub fn forget_image(&self, place: Place, of: (u64, u32), done: impl FnOnce() + Send + 'static) {
         let done = Box::new(done);
-        self.send(Job::Images(place, Images::Forget { reading, done }));
+        self.send(Job::Images(place, Images::Forget { of, done }));
     }
 
     pub fn kept_images(&self, place: Place, done: impl FnOnce(KeptImages) + Send + 'static) {
@@ -425,9 +426,14 @@ fn step<S: Sight>(
             is_measuring,
             before,
         }) => {
-            if before == 0 {
-                album.close();
-            }
+            // A que parou sozinha e volta segue a contagem, e é a mesma abertura.
+            let is_same = before > 0 && album.opening() > 0;
+            let opening = if is_same {
+                album.opening()
+            } else {
+                album.open()
+            };
+            tell(Heard::Opened(opening));
             // Antes de abrir as redes: se isso falha, é a quem abriu que se conta.
             let mut own = Visit::new(tell, is_measuring, before);
             for (set, number) in refused.iter().cloned() {
@@ -520,13 +526,13 @@ impl Images {
         let text = |reading| visit.map_or_else(String::new, |visit| visit.text(reading));
         match self {
             Self::Keep {
-                reading,
+                of,
                 why,
                 right,
                 done,
-            } => done(album.keep(reading, why, right, place, text)),
-            Self::Forget { reading, done } => {
-                album.forget(reading, place);
+            } => done(album.keep(of, why, right, place, text)),
+            Self::Forget { of, done } => {
+                album.forget(of, place);
                 done();
             }
             Self::Count(done) => done(album.count(place)),
@@ -890,6 +896,7 @@ mod tests {
                 Heard::Unbroken { reading, .. } => format!("{reading} começou"),
                 Heard::Decision { reading, .. } => format!("{reading} resposta"),
                 Heard::Gone { reading } => format!("{reading} saiu"),
+                Heard::Opened(_) => return,
                 Heard::Measure(_) => "medida".to_owned(),
                 Heard::Took { reading, time } if time >= 150.0 => format!("{reading} levou"),
                 other => format!("{other:?}"),
@@ -1018,17 +1025,28 @@ mod tests {
             free: u64::MAX,
         };
         let (camera, _) = ready();
-        let keep = |reading| {
+        let keep = |opening, reading| {
             let (send, answer) = channel();
-            camera.keep_image(place(), reading, KeepWhy::Doubt, None, move |own| {
-                let _ = send.send(own);
-            });
+            camera.keep_image(
+                place(),
+                (opening, reading),
+                KeepWhy::Doubt,
+                None,
+                move |own| {
+                    let _ = send.send(own);
+                },
+            );
             answer.recv_timeout(Duration::from_secs(5)).ok()
         };
         let read = |before, event: &str| {
             let log = Log::default();
             let heard = Arc::clone(&log);
+            let (send, opening) = channel();
             let tell = move |event| {
+                if let Heard::Opened(opening) = event {
+                    let _ = send.send(opening);
+                    return;
+                }
                 if let (Heard::Unbroken { reading, .. }, Ok(mut log)) = (event, heard.lock()) {
                     log.push(format!("{reading} começou"));
                 }
@@ -1038,13 +1056,14 @@ mod tests {
             show(&camera, 1);
             assert!(wait(|| said(&log) == [event]));
             assert!(wait(|| camera.is_free()));
+            opening.recv_timeout(Duration::from_secs(5)).unwrap_or(0)
         };
-        read(0, "1 começou");
+        let old = read(0, "1 começou");
         // Parou sozinha e abriu de novo: a tela chama de 2 a primeira desta.
         camera.end(Some("parou".to_owned()), || ());
-        read(1, "1 começou");
+        assert_eq!(read(1, "1 começou"), old);
         assert_eq!(
-            [1, 2, 3].map(keep),
+            [1, 2, 3].map(|reading| keep(old, reading)),
             [
                 Some(ImageKept::Saved),
                 Some(ImageKept::Saved),
@@ -1061,8 +1080,12 @@ mod tests {
         );
         // A tela que fecha leva as da memória, e as do aparelho ficam.
         camera.end(None, || ());
-        read(0, "1 começou");
-        assert_eq!(keep(2), Some(ImageKept::NoFrame));
+        let new = read(0, "1 começou");
+        let asked = [(old, 1), (new, 2), (new, 1)].map(|(opening, reading)| keep(opening, reading));
+        assert_eq!(
+            asked,
+            [ImageKept::NoFrame, ImageKept::NoFrame, ImageKept::Saved].map(Some)
+        );
         let (send, answer) = channel();
         camera.delete_images(place(), move |left| {
             let _ = send.send(left);
@@ -1129,8 +1152,10 @@ mod tests {
         let log = Log::default();
         let heard = Arc::clone(&log);
         let tell = move |event| {
-            if let Heard::Gone { .. } = event {
-                panic!("caiu");
+            match event {
+                Heard::Gone { .. } => panic!("caiu"),
+                Heard::Opened(_) => return,
+                _ => {}
             }
             if let Ok(mut log) = heard.lock() {
                 log.push("ouvi".to_owned());

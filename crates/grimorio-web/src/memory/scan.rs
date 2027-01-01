@@ -38,6 +38,7 @@
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-abertura`: o número da última abertura da câmera, que só cresce;
 //! - `leitor-lanterna`: o que se pediu dela por último, `true` ou `false`;
 //! - `leitor-imagens`: as imagens guardadas, por leitura, como `{"3":{"why":"Corrected","right":"Raposa ABC 146"}}`;
 //! - `leitor-sinais`: os avisos pedidos, em ordem, como `Entered:som`, `ToCheck:vibra` ou `Entered:som+vibra`;
@@ -303,6 +304,14 @@ impl MemoryReader {
     }
 }
 
+/// O número da última abertura da câmera.
+const OPENING_NO: &str = "leitor-abertura";
+
+fn opening_no() -> u64 {
+    let no = read(OPENING_NO).and_then(|no| no.parse().ok());
+    no.unwrap_or_default()
+}
+
 type Images = serde_json::Map<String, Value>;
 
 fn images() -> Images {
@@ -372,7 +381,12 @@ impl CardReader for MemoryReader {
         note("open");
         draw(Some(area));
         self.is_open.set(true);
-        Box::pin(ready(status()))
+        write(OPENING_NO, &(opening_no() + 1).to_string());
+        let reader = self.clone();
+        Box::pin(async move {
+            reader.tell(ReaderEvent::Opened(opening_no()));
+            status()
+        })
     }
 
     fn set_area(&self, area: Area) {
@@ -389,11 +403,18 @@ impl CardReader for MemoryReader {
         write("leitor-lanterna", &is_on.to_string());
     }
 
-    fn keep_image(&self, reading: u32, why: KeepWhy, right: Option<RightCard>) -> Reply<ImageKept> {
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept> {
         let kept = match read("leitor-imagem").as_deref() {
             Some("Full") => ImageKept::Full,
             Some("NoSpace") => ImageKept::NoSpace,
             Some("NoFrame") => ImageKept::NoFrame,
+            _ if opening != opening_no() => ImageKept::NoFrame,
             _ => ImageKept::Saved,
         };
         if kept == ImageKept::Saved {
@@ -410,10 +431,12 @@ impl CardReader for MemoryReader {
         Box::pin(ready(Ok(kept)))
     }
 
-    fn forget_image(&self, reading: u32) -> Reply<()> {
-        let mut all = images();
-        all.remove(&reading.to_string());
-        write_images(&all);
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()> {
+        if opening == opening_no() {
+            let mut all = images();
+            all.remove(&reading.to_string());
+            write_images(&all);
+        }
         Box::pin(ready(Ok(())))
     }
 
