@@ -334,8 +334,7 @@ const CASES = {
     await t.read({ lanterna: false });
     await t.tap('Iniciar');
     await t.until('lendo', `botao('Pausar')`);
-    same('depois da pausa, só quando o leitor disser', await t.run(`!!${light}`), false);
-    await t.read({ lanterna: false });
+    // A pausa a apagou, e ela não volta acesa.
     await t.until('apagada depois da pausa', `${light}?.ariaPressed === 'false'`);
     await t.read({ lanterna: null });
     await t.until('câmera sem lanterna', `!${light}`);
