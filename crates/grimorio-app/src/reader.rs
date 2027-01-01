@@ -15,8 +15,8 @@ use grimorio_core::scan::{Limits, Outcome, Print};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores, Signal,
-    SignalKind, StatusReply, Zoom,
+    Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
+    ReaderStatus, Reread, RightCard, ScanStores, Signal, SignalKind, StatusReply, Zoom,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
@@ -126,6 +126,21 @@ struct Alert {
 struct Opening {
     area: Place,
     heard: String,
+    before: u32,
+}
+
+#[derive(Serialize)]
+struct Keep {
+    opening: u64,
+    reading: u32,
+    why: heard::KeepWhy,
+    right: Option<heard::RightCard>,
+}
+
+#[derive(Serialize)]
+struct Of {
+    opening: u64,
+    reading: u32,
 }
 
 #[derive(Serialize)]
@@ -218,6 +233,7 @@ impl Reader {
                 start,
                 choices,
             }),
+            Heard::Opened(opening) => ReaderEvent::Opened(opening),
             Heard::Torch(is_on) => ReaderEvent::Torch(is_on),
             Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
                 reading: number(reading),
@@ -292,6 +308,7 @@ impl Reader {
             let opening = Opening {
                 area: place(area),
                 heard: format!("__CHANNEL__:{channel}"),
+                before: self.0.count.get().before(),
             };
             ask_status("camera_open", &args(&opening))
         });
@@ -409,6 +426,55 @@ impl CardReader for Reader {
         })
     }
 
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept> {
+        let why = match why {
+            KeepWhy::Corrected => heard::KeepWhy::Corrected,
+            KeepWhy::Reread => heard::KeepWhy::Reread,
+            KeepWhy::Doubt => heard::KeepWhy::Doubt,
+        };
+        let right = right.map(|right| heard::RightCard {
+            name: right.name,
+            print: right.print,
+            lang: right.lang,
+            finish: right.finish,
+            is_proxy: right.is_proxy,
+        });
+        let keep = Keep {
+            opening,
+            reading,
+            why,
+            right,
+        };
+        let answer = invoke("camera_keep_image", &args(&keep));
+        Box::pin(async move {
+            Ok(match read(&answer.await?)? {
+                heard::ImageKept::Saved => ImageKept::Saved,
+                heard::ImageKept::NoFrame => ImageKept::NoFrame,
+                heard::ImageKept::Full => ImageKept::Full,
+                heard::ImageKept::NoSpace => ImageKept::NoSpace,
+            })
+        })
+    }
+
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()> {
+        let answer = invoke("camera_forget_image", &args(&Of { opening, reading }));
+        Box::pin(async move { answer.await.map(|_| ()) })
+    }
+
+    fn kept_images(&self) -> Reply<KeptImages> {
+        count_images("camera_kept_images")
+    }
+
+    fn delete_images(&self) -> Reply<KeptImages> {
+        count_images("camera_delete_images")
+    }
+
     fn pause(&self) {
         order("camera_pause", &JsValue::UNDEFINED);
     }
@@ -431,6 +497,25 @@ impl CardReader for Reader {
     fn listen(&self, heard: Box<dyn Fn(ReaderEvent)>) {
         *self.0.hearer.borrow_mut() = Some(Rc::from(heard));
     }
+}
+
+/// Pergunta das imagens guardadas, com este comando.
+fn count_images(command: &str) -> Reply<KeptImages> {
+    let answer = invoke(command, &JsValue::UNDEFINED);
+    Box::pin(async move {
+        let heard::KeptImages {
+            corrected,
+            doubts,
+            bytes,
+            limit,
+        } = read(&answer.await?)?;
+        Ok(KeptImages {
+            corrected,
+            doubts,
+            bytes,
+            limit,
+        })
+    })
 }
 
 /// Por que não se lê, com a câmera assim.

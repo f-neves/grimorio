@@ -10,6 +10,7 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{
     Defaults,
     batch::Batch,
+    images::images,
     view::{Desk, LANGS, finish_name, header, lang_name},
 };
 use crate::{
@@ -271,6 +272,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
                     on:input:target=move |event| set.set(event.target().value())
                 />
             </label>
+            {images(desk)}
         </div>
         <div class="scan-foot">
             <p role="status">{said}</p>

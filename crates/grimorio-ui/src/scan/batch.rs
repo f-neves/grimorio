@@ -21,6 +21,7 @@ use self::bank::Sending;
 use super::{
     Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks, SignalKind,
     card::{front_name, is_mark_of, printed_name},
+    images::{ImageAsk, ImageMark},
 };
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
@@ -87,6 +88,7 @@ pub(super) struct Entry {
     doubt: Vec<u32>,
     /// O que o banco achou no lugar do que se esperava.
     found: Option<Found>,
+    image: ImageMark,
 }
 
 impl Entry {
@@ -114,6 +116,7 @@ impl Entry {
             same_as: None,
             doubt: Vec::new(),
             found: None,
+            image: ImageMark::default(),
         }
     }
 
@@ -848,6 +851,8 @@ pub(crate) struct Batch {
     is_place_lost: bool,
     /// O número da última carta de quando o leitor abriu: a conta dele recomeça.
     base: u32,
+    /// O número desta abertura da câmera, que o leitor diz.
+    opening: Option<u64>,
     /// Em ordem de número.
     entries: Vec<Entry>,
     /// O fim que se pediu ao banco.
@@ -874,6 +879,7 @@ impl Default for Batch {
             defaults: first_defaults(),
             is_place_lost: false,
             base: 0,
+            opening: None,
             entries: Vec::new(),
             end: None,
             saving: None,
@@ -1137,7 +1143,8 @@ impl Batch {
         match find(&self.entries, no) {
             Ok(at) => at,
             Err(at) => {
-                let entry = Entry::new(no, self.defaults.clone());
+                let mut entry = Entry::new(no, self.defaults.clone());
+                entry.image = ImageMark::of(self.opening);
                 self.entries.insert(at, entry);
                 at
             }
@@ -1536,7 +1543,8 @@ impl Batch {
         };
         entry.name = name;
         entry.state = Some(state);
-        if entry.entered().is_some() {
+        if let Some(CardState::In(card)) = &entry.state {
+            entry.image.entered(entry.name.as_ref(), card);
             entry.copies = 1;
             entry.is_auto = true;
         }
@@ -1571,6 +1579,37 @@ impl Batch {
     /// O número dela para o leitor, se ela é desta abertura da câmera.
     pub(super) fn reading_of(&self, no: u32) -> Option<u32> {
         no.checked_sub(self.base).filter(|reading| *reading > 0)
+    }
+
+    /// A câmera abriu, e as leituras daqui em diante são desta abertura.
+    pub(super) fn opened(&mut self, opening: u64) {
+        self.opening = Some(opening);
+    }
+
+    /// O que dizer ao leitor da imagem desta, se mudou. A que não tem cópia fica como estava.
+    pub(super) fn image_ask(&mut self, no: u32) -> Option<ImageAsk> {
+        let reading = self.reading_of(no)?;
+        let entry = self.get_mut(no)?;
+        if entry.entered().is_some() && entry.copies == 0 {
+            return None;
+        }
+        let (name, state) = (entry.name.as_ref(), entry.state.as_ref());
+        entry.image.ask([no, reading], name, state, entry.is_auto)
+    }
+
+    /// O mesmo, da que a pessoa mandou ler de novo.
+    pub(super) fn image_reread(&mut self, no: u32) -> Option<ImageAsk> {
+        let reading = self.reading_of(no)?;
+        self.get_mut(no)?.image.reread([no, reading])
+    }
+
+    /// O leitor não guardou a imagem desta.
+    pub(super) fn image_failed(&mut self, no: u32, opening: u64) {
+        if self.opening == Some(opening)
+            && let Some(entry) = self.get_mut(no)
+        {
+            entry.image.failed();
+        }
     }
 
     /// Dá para mandar ler esta de novo? Só a que tem resposta, e não se recusou.

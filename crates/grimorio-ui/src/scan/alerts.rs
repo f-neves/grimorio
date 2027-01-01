@@ -98,7 +98,7 @@ impl Ring {
 }
 
 /// Diz o que o botão fez, à vista e a quem ouve.
-fn tell(desk: Desk, text: &'static str) {
+pub(super) fn tell(desk: Desk, text: &'static str) {
     desk.said.set(text.to_owned());
     desk.note.set(Some(text));
     let at = desk.noted.try_update_value(|count| {

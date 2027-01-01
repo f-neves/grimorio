@@ -3,6 +3,8 @@
 //! WebAssembly.
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod album;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bank;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod eye;

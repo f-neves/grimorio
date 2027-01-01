@@ -19,8 +19,9 @@ use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
+use crate::album::Place;
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::{Heard, SignalKind, Zoom};
+use crate::heard::{Heard, KeepWhy, RightCard, SignalKind, Zoom};
 use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
@@ -60,6 +61,9 @@ struct Opening {
     is_measuring: bool,
     #[serde(default)]
     follow: Follow,
+    /// Quantas leituras a tela já ouviu, se a câmera parou sozinha.
+    #[serde(default)]
+    before: u32,
 }
 
 /// Como a câmera procura o foco sozinha. Só a tela de medida escolhe.
@@ -114,6 +118,20 @@ struct Start {
 struct Refusal {
     reading: u32,
     refused: Option<(String, String)>,
+}
+
+#[derive(Deserialize)]
+struct Keep {
+    opening: u64,
+    reading: u32,
+    why: KeepWhy,
+    right: Option<RightCard>,
+}
+
+#[derive(Deserialize)]
+struct Of {
+    opening: u64,
+    reading: u32,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +286,15 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 hands.camera.reread(reading, refused, done);
             })
         }
+        "camera_keep_image"
+        | "camera_forget_image"
+        | "camera_kept_images"
+        | "camera_delete_images" => {
+            let Some(work) = images(message, resolver) else {
+                return false;
+            };
+            work
+        }
         "camera_pause" => Box::new(move |hands| {
             hands.camera.pause();
             answer(resolver, hands.kotlin::<()>("pause", ()));
@@ -277,20 +304,12 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             // Depois da última palavra sobre a carta que estava na câmera.
             hands.camera.end(None, move || resolver.resolve(()));
         }),
-        "camera_printings" => {
-            let Some(Named { name }) = args(message) else {
+        "camera_printings" | "camera_prints" | "camera_index" | "camera_load" => {
+            let Some(work) = lookup(message, resolver) else {
                 return false;
             };
-            look(resolver, move |index| editions(index, &name))
+            work
         }
-        "camera_prints" => {
-            let Some(Pairs { pairs }) = args(message) else {
-                return false;
-            };
-            look(resolver, move |index| index.prints(&pairs))
-        }
-        "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
-        "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
         "camera_lens" => Box::new(move |hands| {
             answer(resolver, hands.kotlin::<serde_json::Value>("lens", ()));
         }),
@@ -301,6 +320,73 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
         return false;
     }
     true
+}
+
+/// Os pedidos sobre o índice.
+fn lookup(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+    let work: Work = match message.command() {
+        "camera_printings" => {
+            let Named { name } = args(message)?;
+            look(resolver, move |index| editions(index, &name))
+        }
+        "camera_prints" => {
+            let Pairs { pairs } = args(message)?;
+            look(resolver, move |index| index.prints(&pairs))
+        }
+        "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
+        "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
+        _ => return None,
+    };
+    Some(work)
+}
+
+/// Os pedidos sobre as imagens guardadas.
+fn images(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+    let work: Work = match message.command() {
+        "camera_keep_image" => {
+            let Keep {
+                opening,
+                reading,
+                why,
+                right,
+            } = args(message)?;
+            Box::new(move |hands| match hands.images() {
+                Ok(place) => {
+                    let done = move |kept| resolver.resolve(serde_json::json!(kept));
+                    hands
+                        .camera
+                        .keep_image(place, (opening, reading), why, right, done);
+                }
+                Err(why) => resolver.reject(why),
+            })
+        }
+        "camera_forget_image" => {
+            let Of { opening, reading } = args(message)?;
+            Box::new(move |hands| match hands.images() {
+                Ok(place) => {
+                    let done = move || resolver.resolve(());
+                    hands.camera.forget_image(place, (opening, reading), done);
+                }
+                Err(why) => resolver.reject(why),
+            })
+        }
+        "camera_kept_images" => Box::new(move |hands| match hands.images() {
+            Ok(place) => {
+                let done = move |kept| resolver.resolve(serde_json::json!(kept));
+                hands.camera.kept_images(place, done);
+            }
+            Err(why) => resolver.reject(why),
+        }),
+        "camera_delete_images" => Box::new(move |hands| match hands.images() {
+            Ok(place) => {
+                let done = move |kept| resolver.resolve(serde_json::json!(kept));
+                hands.camera.delete_images(place, done);
+            }
+            Err(why) => resolver.reject(why),
+        }),
+        _ => return None,
+    };
+    Some(work)
 }
 
 fn args<T: DeserializeOwned>(message: &InvokeMessage<Wry>) -> Option<T> {
@@ -354,6 +440,11 @@ fn ask<T: DeserializeOwned>(
 impl Hands {
     fn kotlin<T: DeserializeOwned>(&self, command: &str, args: impl Serialize) -> Fallible<T> {
         ask(&self.kotlin, command, args)
+    }
+
+    /// A pasta das imagens guardadas, que o Android não copia, e quanto há livre no aparelho.
+    fn images(&self) -> Fallible<Place> {
+        self.kotlin("images", ())
     }
 
     /// Lê daqui em diante. Depois de uma pausa, liga antes a câmera de novo.
@@ -431,6 +522,7 @@ impl Hands {
                     let _ = page.send(heard);
                 },
                 opening.is_measuring,
+                opening.before,
             );
         }
         Ok(status)
