@@ -348,6 +348,7 @@ fn the_text_in_the_file(file: &File) {
         maybe_langs: vec!["en".to_owned(), "pt".to_owned()],
         is_first_likely: true,
         maybe_foil: true,
+        is_foil: true,
         maybe_token: false,
         options: vec![("s1".to_owned(), "1".to_owned())],
         has_more: true,
@@ -375,7 +376,7 @@ fn the_text_in_the_file(file: &File) {
     );
     assert_eq!(
         text("SELECT reading FROM scan_cards"),
-        r#"{"why":"NearPrinting","by_choice":true,"lang":"pt","maybe_langs":["en","pt"],"is_first_likely":true,"maybe_foil":true,"maybe_token":false,"options":[["s1","1"]],"has_more":true,"is_proxy_chosen":true,"defaults":{"condition":"NearMint","finish":null,"lang":null,"proxy":false,"no_promos":false,"set":null},"asking":{"what":"Finish","finish":"Foil"},"against":[3,5],"unbroken_from":2,"same_as":{"no":4,"name":"Opt","print":["s1","1"]}}"#
+        r#"{"why":"NearPrinting","by_choice":true,"lang":"pt","maybe_langs":["en","pt"],"is_first_likely":true,"maybe_foil":true,"is_foil":true,"maybe_token":false,"options":[["s1","1"]],"has_more":true,"is_proxy_chosen":true,"defaults":{"condition":"NearMint","finish":null,"lang":null,"proxy":false,"no_promos":false,"set":null},"asking":{"what":"Finish","finish":"Foil"},"against":[3,5],"unbroken_from":2,"same_as":{"no":4,"name":"Opt","print":["s1","1"]}}"#
     );
     let entry = r#"{"name":"Opt","print":{"id":"00000000-0000-4000-8000-000000000001","oracle_id":"oracle-Opt","set":"s1","number":"1"},"finish":"Nonfoil","condition":"NearMint","proxy":false}"#;
     assert_eq!(text("SELECT entry FROM scan_cards"), entry);

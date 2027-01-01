@@ -273,6 +273,7 @@ impl World {
             maybe_langs,
             title: None,
             maybe_foil: self.dice.has(15),
+            is_foil: false,
             maybe_token: self.dice.has(5),
             name_distance: Some(0),
         };
@@ -980,6 +981,7 @@ fn enter(print: Print) -> Decision {
         maybe_langs,
         title: None,
         maybe_foil: false,
+        is_foil: false,
         maybe_token: false,
         name_distance: Some(0),
     }

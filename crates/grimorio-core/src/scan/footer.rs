@@ -22,6 +22,15 @@ impl Field {
     }
 }
 
+/// O sinal entre o código e o idioma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    /// O da carta comum.
+    Dot,
+    /// O da foil.
+    Star,
+}
+
 /// Um recorte do rodapé.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FooterReading {
@@ -34,8 +43,8 @@ pub struct FooterReading {
     /// O idioma, como o Scryfall o escreve.
     pub lang: Option<&'static str>,
     pub rarity: Option<char>,
-    /// Leu-se a estrela do foil. É sugestão: ela sai instável.
-    pub has_star: bool,
+    /// O que se leu entre o código e o idioma. `None` se não se leu nem um nem outro.
+    pub sign: Option<Sign>,
     /// Rodapé de promo ("PRM", "Promo", "P 0001"): nem o código nem o número são os da edição.
     pub is_promo: bool,
 }
@@ -412,21 +421,21 @@ fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut Fo
     let separator = |word: &Word<'_>| {
         let mut signs = word.after.chars();
         match (signs.next(), signs.next()) {
-            (None, _) => Some((false, false)),
-            (Some(c), None) if is_star(c) => Some((true, true)),
-            (Some(c), None) if is_dot(c) => Some((true, false)),
+            (None, _) => Some(None),
+            (Some(c), None) if is_star(c) => Some(Some(Sign::Star)),
+            (Some(c), None) if is_dot(c) => Some(Some(Sign::Dot)),
             _ => None,
         }
     };
     for (at, word) in words.iter().enumerate() {
-        let Some((has_sign, has_star)) = separator(word) else {
+        let Some(sign) = separator(word) else {
             continue;
         };
         let lang = words.get(at + 1).and_then(|next| lang(next.text));
         if word.text == "PRM" && lang.is_some() {
             reading.is_promo = true;
             reading.lang = lang;
-            reading.has_star = has_star;
+            reading.sign = sign;
             return;
         }
         if !is_code(word.text) {
@@ -443,10 +452,10 @@ fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut Fo
             // Sem o sinal no meio, "JOAO DE" seria a edição JOAO em alemão. Com ele, um código
             // que o índice não tem pode ser o de uma edição nova.
             Field {
-                literal: (is_known || (has_sign && alike.is_empty())).then_some(code),
+                literal: (is_known || (sign.is_some() && alike.is_empty())).then_some(code),
                 guesses: alike,
             }
-        } else if has_sign && word.has_space && word.text.len() > 2 && is_known {
+        } else if sign.is_some() && word.has_space && word.text.len() > 2 && is_known {
             Field {
                 literal: Some(code),
                 guesses: Vec::new(),
@@ -457,7 +466,7 @@ fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut Fo
         if !field.is_empty() {
             reading.set = field;
             reading.lang = lang;
-            reading.has_star = has_star;
+            reading.sign = sign;
             return;
         }
     }
@@ -871,13 +880,14 @@ mod tests {
     }
 
     #[test]
-    fn the_star_only_suggests() {
-        for (text, has_star) in [
-            ("0057 R\nNEO ★ EN", true),
-            ("0057 R\nNEO * EN", true),
-            ("0057 R\nNEO • EN", false),
+    fn the_sign_is_the_dot_or_the_star() {
+        for (text, sign) in [
+            ("0057 R\nNEO ★ EN", Some(Sign::Star)),
+            ("0057 R\nNEO * EN", Some(Sign::Star)),
+            ("0057 R\nNEO • EN", Some(Sign::Dot)),
+            ("0057 R\nNEO EN", None),
         ] {
-            assert_eq!(read(text).unwrap().has_star, has_star, "{text}");
+            assert_eq!(read(text).unwrap().sign, sign, "{text}");
         }
         // Um sinal que não é nem ponto nem estrela não separa nada.
         assert_eq!(literal("0057 R\nNEO ± EN")[0], "");
