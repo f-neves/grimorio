@@ -183,7 +183,7 @@ await prove(out, {
     const ask = (command, args = {}) => run(`__TAURI_INTERNALS__.invoke('camera_${command}', ${JSON.stringify(args)})`);
     const folder = `/data/data/${PACKAGE}/no_backup/leituras`;
     const files = () => device.root(`ls ${folder} 2>/dev/null || true`).split('\n').filter(Boolean);
-    if (files().length || (await ask('kept_images')).count !== 0) throw new Error('já havia imagem guardada sem ninguém pedir');
+    if (files().length || (await ask('kept_images')).bytes !== 0) throw new Error('já havia imagem guardada sem ninguém pedir');
     // O desenho do emulador não é carta: as leituras dele servem, se vierem. O número é o do leitor.
     let reading = 0;
     const opening = await run('window.opening ?? 0');
@@ -198,8 +198,8 @@ await prove(out, {
     await ask('keep_image', { opening, reading, why: 'Corrected', right: { name: DOUBTED, print: null, lang: null, finish: null, is_proxy: false } });
     if (files().join() !== names.join()) throw new Error('a correção fez outra imagem');
     if (!device.root(`cat ${folder}/${image.replace('.jpg', '.json')}`).includes(DOUBTED)) throw new Error('a correção não ficou na nota');
-    const { count, bytes: size, limit } = await ask('kept_images');
-    if (count !== 1 || !(size > 1000) || limit !== 100_000_000) throw new Error(`conta ${count}, ${size} bytes, limite ${limit}`);
+    const { corrected, doubts, bytes: size, limit } = await ask('kept_images');
+    if (corrected !== 1 || doubts !== 0 || !(size > 1000) || limit !== 100_000_000) throw new Error(`conta ${corrected} e ${doubts}, ${size} bytes, limite ${limit}`);
     await ask('forget_image', { opening: opening - 1, reading });
     const late = await ask('keep_image', { opening: opening - 1, reading, why: 'Doubt', right: null });
     if (late !== 'NoFrame' || files().length !== 2) throw new Error(`o pedido de outra abertura mexeu na imagem: ${late}`);
@@ -207,7 +207,7 @@ await prove(out, {
     if (files().length) throw new Error('a esquecida ficou');
     await ask('keep_image', { opening, reading, why: 'Reread', right: null });
     const left = await ask('delete_images');
-    if (left.count !== 0 || files().length) throw new Error('apagar deixou imagem');
+    if (left.corrected + left.doubts !== 0 || files().length) throw new Error('apagar deixou imagem');
     if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
     return `${Math.round(size / 1000)} kB, e a câmera segue lendo`;
   },

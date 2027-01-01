@@ -504,12 +504,14 @@ fn count_images(command: &str) -> Reply<KeptImages> {
     let answer = invoke(command, &JsValue::UNDEFINED);
     Box::pin(async move {
         let heard::KeptImages {
-            count,
+            corrected,
+            doubts,
             bytes,
             limit,
         } = read(&answer.await?)?;
         Ok(KeptImages {
-            count,
+            corrected,
+            doubts,
             bytes,
             limit,
         })

@@ -398,8 +398,13 @@ impl Drawer {
     }
 
     fn count(&self) -> KeptImages {
+        let doubts = self.items.iter().filter(|item| item.why == KeepWhy::Doubt);
+        let doubts = doubts.count();
+        let [corrected, doubts] = [self.items.len() - doubts, doubts]
+            .map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         KeptImages {
-            count: u32::try_from(self.items.len()).unwrap_or(u32::MAX),
+            corrected,
+            doubts,
             bytes: self.items.iter().map(|item| item.bytes).sum(),
             limit: self.limit,
         }
@@ -506,7 +511,7 @@ mod tests {
             album.offer(reading, GOOD, Fake(1), text);
         }
         assert!(!folder.0.exists());
-        assert_eq!(album.count(folder.place()).count, 0);
+        assert_eq!(album.count(folder.place()).doubts, 0);
         let kept = album.keep((0, 2), Corrected, Some(right("Lobo")), folder.place(), text);
         assert_eq!(kept, ImageKept::Saved);
         assert_eq!(folder.kept(), [(1, Corrected)]);
@@ -612,8 +617,11 @@ mod tests {
             album.offer(reading, GOOD, Fake(1), text);
             album.keep((0, reading), Doubt, None, folder.place(), text);
         }
-        assert_eq!(album.count(folder.place()).count, 3);
-        assert_eq!(album.delete(folder.place()).count, 0);
+        album.keep((0, 2), Reread, None, folder.place(), text);
+        let kept = album.count(folder.place());
+        assert_eq!((kept.corrected, kept.doubts), (1, 2));
+        let left = album.delete(folder.place());
+        assert_eq!((left.corrected, left.doubts, left.bytes), (0, 0, 0));
         // A leitura seguinte não traz de volta a que se apagou.
         album.offer(4, GOOD, Fake(1), text);
         let files = || fs::read_dir(&folder.0).map_or(0, Iterator::count);
