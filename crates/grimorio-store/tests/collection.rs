@@ -75,6 +75,7 @@ battery! {
     editing_with_a_new_oracle_id
     random_writes
     editing_some_copies
+    a_new_edition_brings_its_name
     parted_copies_keep_the_date
     undoing_each_change
     undoing_a_join
@@ -2095,6 +2096,84 @@ fn part_of(card: &CollectionCardId, quantity: u32) -> CopiesEdit {
         for_trade: None,
         tags: TagEdit::default(),
     }
+}
+
+/// A linha em português, com o nome que a busca grava.
+fn optar() -> Printing {
+    Printing {
+        lang: "pt".to_owned(),
+        printed_name: Some("Optar".to_owned()),
+        ..printing("Opt", "pt")
+    }
+}
+
+fn a_new_edition_brings_its_name(file: &File) {
+    let mut store = file.store();
+    let names = |store: &Store| -> Vec<(String, String, u32)> {
+        let cards = all(store).into_iter();
+        let names = cards.map(|card| {
+            (
+                card.name.clone(),
+                card.shown_name().to_owned(),
+                card.quantity,
+            )
+        });
+        names.collect()
+    };
+    let name = |saved: &str, shown: &str, copies| (saved.to_owned(), shown.to_owned(), copies);
+    for (saved, shown, after) in [
+        ("Optar", "Optar", "Opt"),
+        ("Opt", "Optar", "Opt"),
+        ("Minha Opt", "Minha Opt", "Minha Opt"),
+    ] {
+        store.clear_collection(&Place::Everywhere).unwrap();
+        let card = NewCollectionCard {
+            name: saved.to_owned(),
+            ..times(3, new(optar()))
+        };
+        let id = add(&mut store, &[card]).remove(0);
+        let before = all(&store);
+        assert_eq!(names(&store), [name(saved, shown, 3)]);
+        // A mesma edição não é troca.
+        let to = |printing| CollectionEdit {
+            printing: Some(printing),
+            ..edit(&id)
+        };
+        store.edit_collection(&[to(optar())]).unwrap();
+        assert_eq!(all(&store), before);
+        let whole = store.edit_collection(&[to(printing("Opt", "a"))]).unwrap();
+        assert_eq!(names(&store), [name(after, after, 3)]);
+        store.restore_collection(&undone(whole)).unwrap();
+        assert_eq!(all(&store), before);
+        // O nome dito vale mais.
+        let said = CollectionEdit {
+            name: Some("Outra".to_owned()),
+            ..to(printing("Opt", "a"))
+        };
+        let said = store.edit_collection(&[said]).unwrap();
+        assert_eq!(names(&store), [name("Outra", "Outra", 3)]);
+        store.restore_collection(&undone(said)).unwrap();
+        // Só uma das cópias.
+        let part = CopiesEdit {
+            printing: Some(printing("Opt", "a")),
+            ..part_of(&id, 1)
+        };
+        let part = store.edit_collection_copies(&part).unwrap();
+        let mut both = names(&store);
+        both.sort_by_key(|name| name.2);
+        assert_eq!(both, [name(after, after, 1), name(saved, shown, 2)]);
+        store.restore_collection(&undone(part)).unwrap();
+        assert_eq!(all(&store), before);
+    }
+    // Sem a ficha de antes, não se sabe de quem é o nome.
+    store.clear_collection(&Place::Everywhere).unwrap();
+    let id = add(&mut store, &[loose("Optar")]).remove(0);
+    let edit = CollectionEdit {
+        printing: Some(printing("Opt", "a")),
+        ..edit(&id)
+    };
+    store.edit_collection(&[edit]).unwrap();
+    assert_eq!(names(&store), [name("Optar", "Optar", 1)]);
 }
 
 fn editing_some_copies(file: &File) {

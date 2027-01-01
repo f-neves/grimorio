@@ -334,12 +334,11 @@ impl Store {
             for edit in edits {
                 let card = read_card(tx, &edit.card)?;
                 let mut line = Line::of(&card);
+                if let Some(printing) = &edit.printing {
+                    line.change_printing(&card, printing);
+                }
                 if let Some(name) = &edit.name {
                     line.name = card_name(name)?;
-                }
-                if let Some(printing) = &edit.printing {
-                    line.printing_id = Some(printing.id.clone());
-                    line.oracle_id = Some(printing.oracle_id.clone());
                 }
                 line.finish = edit.finish.unwrap_or(line.finish);
                 line.condition = edit.condition.unwrap_or(line.condition);
@@ -361,8 +360,7 @@ impl Store {
             let old = Line::of(&card);
             let mut line = old.clone();
             if let Some(printing) = &edit.printing {
-                line.printing_id = Some(printing.id.clone());
-                line.oracle_id = Some(printing.oracle_id.clone());
+                line.change_printing(&card, printing);
             }
             line.finish = edit.finish.unwrap_or(line.finish);
             line.condition = edit.condition.unwrap_or(line.condition);
@@ -693,6 +691,16 @@ struct Line {
 }
 
 impl Line {
+    /// Troca a edição de `card`, a linha como estava. O nome que veio da ficha de antes passa ao em inglês
+    /// da nova, e o que a pessoa escreveu fica.
+    fn change_printing(&mut self, card: &CollectionCard, new: &Printing) {
+        if card.printing_id.as_ref() != Some(&new.id) && card.is_named_by_sheet() {
+            self.name.clone_from(&new.name);
+        }
+        self.printing_id = Some(new.id.clone());
+        self.oracle_id = Some(new.oracle_id.clone());
+    }
+
     /// `printing_id` só vale sem a ficha.
     fn new(card: &NewCollectionCard, printing_id: Option<&str>) -> Outcome<Self> {
         if card.quantity == 0 {

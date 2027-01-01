@@ -10,6 +10,7 @@ use crate::decks::{DeckCardId, DeckId, Printing};
 use crate::import::{ImportConfirmation, ImportOverlap, ImportTotals};
 use crate::storage::Reply;
 use crate::tags::{TagEdit, TagKey};
+use crate::text::normalize_name;
 use crate::undo::CollectionUndo;
 
 /// Identificador de um local, um uuid criado no aparelho.
@@ -74,7 +75,7 @@ pub struct Shelves {
 pub struct CollectionCard {
     pub id: CollectionCardId,
     pub location: Option<LocationId>,
-    /// Nome como o usuário o vê.
+    /// O nome gravado. O que a tela mostra é o de [`Self::shown_name`].
     pub name: String,
     pub quantity: u32,
     pub finish: CardFinish,
@@ -91,6 +92,33 @@ pub struct CollectionCard {
     /// Na ordem em que foram postas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<TagKey>,
+}
+
+impl CollectionCard {
+    /// O nome a mostrar: o da carta, como na busca, que é o impresso em português ou o de sabor. O gravado
+    /// vale se não é o em inglês da ficha, ou enquanto ela não chega.
+    pub fn shown_name(&self) -> &str {
+        let sheet = self.printing.as_ref();
+        let sheet = sheet.filter(|sheet| matches!(&*sheet.lang, "en" | "pt"));
+        let printed = sheet.and_then(|sheet| sheet.printed_name.as_ref().zip(Some(&sheet.name)));
+        match printed {
+            Some((printed, english)) if is_same_name(&self.name, english) => printed,
+            _ => &self.name,
+        }
+    }
+
+    /// O nome gravado é um dos que a ficha da impressão traz? Então não é da pessoa.
+    pub fn is_named_by_sheet(&self) -> bool {
+        self.printing.as_ref().is_some_and(|sheet| {
+            let mut names = std::iter::once(&sheet.name).chain(&sheet.printed_name);
+            names.any(|name| is_same_name(&self.name, name))
+        })
+    }
+}
+
+/// Os iguais letra a letra, que são quase todos, não pagam a conta.
+fn is_same_name(one: &str, other: &str) -> bool {
+    one == other || normalize_name(one) == normalize_name(other)
 }
 
 /// As linhas de um lugar, todas de uma leitura só.
@@ -501,4 +529,73 @@ pub trait CollectionUse {
     /// Marca a carta como usada em múltiplos decks, com a quantidade real. `None`
     /// desmarca.
     fn set_shared(&self, card: CardRef, copies: Option<u32>) -> Reply<CardUse>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CollectionCard, CollectionCardId};
+    use crate::csv::{CardCondition, CardFinish};
+    use crate::decks::Printing;
+
+    /// A linha com este nome gravado, e a ficha: o idioma, o nome em inglês e o impresso.
+    fn card(name: &str, sheet: Option<(&str, &str, Option<&str>)>) -> CollectionCard {
+        CollectionCard {
+            id: CollectionCardId("um".to_owned()),
+            location: None,
+            name: name.to_owned(),
+            quantity: 1,
+            finish: CardFinish::Nonfoil,
+            condition: CardCondition::NearMint,
+            proxy: false,
+            for_trade: false,
+            oracle_id: None,
+            printing_id: Some("a".to_owned()),
+            printing: sheet.map(|(lang, english, printed)| Printing {
+                id: "a".to_owned(),
+                oracle_id: "o".to_owned(),
+                set_code: "s".to_owned(),
+                collector_number: "1".to_owned(),
+                lang: lang.to_owned(),
+                name: english.to_owned(),
+                printed_name: printed.map(str::to_owned),
+                type_line: String::new(),
+                oracle_text: String::new(),
+                mana_cost: String::new(),
+                mana_value: 0.0,
+                colors: Vec::new(),
+                color_identity: Vec::new(),
+                layout: "normal".to_owned(),
+                has_back: false,
+            }),
+            added_at: 0,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_name_on_the_card() {
+        let opt = Some(("pt", "Opt", Some("Optar")));
+        let fire = Some(("pt", "Fire // Ice", Some("Fogo // Gelo")));
+        let golbez = "Golbez, Clad In Darkness";
+        let konrad = Some(("en", "Syr Konrad, the Grim", Some(golbez)));
+        for (name, sheet, shown, is_of_sheet) in [
+            ("Opt", opt, "Optar", true),
+            ("  OPT ", opt, "Optar", true),
+            ("Optar", opt, "Optar", true),
+            ("Minha Opt", opt, "Minha Opt", false),
+            // As duas faces, e uma só: a linha não diz a carta inteira.
+            ("Fire // Ice", fire, "Fogo // Gelo", true),
+            ("Fire", fire, "Fire", false),
+            // O nome de sabor.
+            ("Syr Konrad, the Grim", konrad, golbez, true),
+            // Outro idioma aparece em inglês, como na busca.
+            ("Opt", Some(("ja", "Opt", Some("選択"))), "Opt", true),
+            ("Opt", Some(("en", "Opt", None)), "Opt", true),
+            ("Opt", None, "Opt", false),
+        ] {
+            let card = card(name, sheet);
+            assert_eq!(card.shown_name(), shown, "{name} {sheet:?}");
+            assert_eq!(card.is_named_by_sheet(), is_of_sheet, "{name} {sheet:?}");
+        }
+    }
 }
