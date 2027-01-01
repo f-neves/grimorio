@@ -34,6 +34,8 @@ pub struct PrintFile {
     /// Pela edição e pelo número, os idiomas em que ela não saiu nos acabamentos de sempre: o lugar
     /// em [`LANGS`] e os acabamentos.
     apart: BTreeMap<(String, String), Vec<(u8, u32)>>,
+    /// Pela edição e pelo número, as antigas cuja portuguesa traz o nome em inglês.
+    english_pt: BTreeSet<(String, String)>,
 }
 
 impl PrintFile {
@@ -82,6 +84,16 @@ impl PrintFile {
             apart.entry(key).or_default().push(of_lang);
             Ok(())
         })?;
+        let mut english_pt = BTreeSet::new();
+        // O arquivo publicado antes desta tabela tem o mesmo formato.
+        if conn.table_exists(None, "name_langs").map_err(failed)? {
+            let select = "SELECT s.code, n.number FROM name_langs n JOIN sets s ON s.id = n.set_id
+                          WHERE n.is_pt = 0 AND n.langs & 2";
+            each(&conn, select, |row| {
+                english_pt.insert((row.get(0)?, row.get(1)?));
+                Ok(())
+            })?;
+        }
         let mut titles: BTreeMap<_, Vec<_>> = BTreeMap::new();
         let select = "SELECT s.code, t.number, t.name FROM titles t JOIN sets s ON s.id = t.set_id
                       ORDER BY t.name LIKE '% // %' DESC, t.name";
@@ -93,6 +105,7 @@ impl PrintFile {
         Ok(Self {
             titles,
             apart,
+            english_pt,
             conn,
             updated_at: date,
             names: NameBook::new(all.iter().map(|(name, card, lang)| (&**name, *card, *lang))),
@@ -149,6 +162,7 @@ impl PrintFile {
             })
         };
         let titles = self.titles.get(&key).cloned().unwrap_or_default();
+        let has_english_pt = self.english_pt.contains(&key);
         let (set, number) = key;
         let look: u32 = row.get(16)?;
         let frame = PrintFrame::from_code(look & 7);
@@ -186,6 +200,7 @@ impl PrintFile {
             has_token: row.get(14)?,
             has_named_token: row.get(15)?,
             titles,
+            has_english_pt,
             langs: LANGS.iter().enumerate().filter_map(lang).collect(),
             finishes: finishes_of(finishes),
             look: PrintLook {

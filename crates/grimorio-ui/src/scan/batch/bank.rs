@@ -239,6 +239,7 @@ fn bare(name: String, print: Option<BatchPrint>, finish: CardFinish) -> Print {
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
+        has_english_pt: false,
         langs: Vec::new(),
         finishes: vec![finish],
         look: PrintLook::default(),

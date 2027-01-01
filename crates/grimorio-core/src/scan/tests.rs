@@ -240,6 +240,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
+        has_english_pt: false,
         langs: vec![
             lang("en", Some(format!("{set}-{number}-en"))),
             lang("ja", None),
@@ -3169,6 +3170,36 @@ mod spoken {
     #[test]
     fn a_title_says_nothing() {
         assert_eq!(entered(&[("The Kind Judge", "99/215 C")]), unsure());
+    }
+
+    /// Uma portuguesa saiu com o nome em inglês, e a carta tem outro nome em português.
+    #[test]
+    fn the_english_name_of_a_portuguese_print_says_nothing() {
+        let mut index = old();
+        index.prints[0].has_english_pt = true;
+        let of = |index: &Fake, name: &str, footer: &str| {
+            let reading = reading_of(index, &[(name, footer)]);
+            let decision = reading.decide(at(1_500), index, &limits(), &[]).unwrap();
+            let has_entered = has_entered(&decision);
+            let lang = decision.lang.map(|lang| lang.lang);
+            (has_entered, (lang, decision.maybe_langs))
+        };
+        assert_eq!(of(&index, "Quiet Harbor", "195/215 C"), (true, unsure()));
+        assert_eq!(of(&index, "Porto Calmo", "195/215 C"), (true, sure("pt")));
+        // Outra impressão da carta não é dúvida, se o rodapé a prova.
+        index.prints.push(Print {
+            printed_total: Some(300),
+            modern_footer: ModernFooter::Never,
+            ..in_portuguese(print(HARBOR, "abc", "7", 1998))
+        });
+        assert_eq!(of(&index, "Quiet Harbor", "7/300 C"), (true, sure("en")));
+        // Na pergunta ela pode ser a certa, mesmo fora da lista.
+        assert_eq!(of(&index, "Quiet Harbor", ""), (false, unsure()));
+        index.prints.extend((0..10).map(|at| {
+            let set = format!("q{at}x");
+            in_portuguese(print(HARBOR, &set, "5", 2000 + at))
+        }));
+        assert_eq!(of(&index, "Quiet Harbor", ""), (false, unsure()));
     }
 
     /// O nome só parecido não dá certeza.

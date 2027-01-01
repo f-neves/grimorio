@@ -253,6 +253,10 @@ pub struct Print {
     /// Os nomes que só algumas impressões da carta trazem: "The Recycler" é a Loxodon Warhammer
     /// de uma Secret Lair. Vazio na que só traz o nome comum.
     pub titles: Vec<String>,
+    /// A portuguesa traz o mesmo nome que a inglesa, como a "Valor" da Judgment. Só na antiga, que não
+    /// diz o idioma no rodapé. Falso também se o índice é de antes deste campo.
+    #[serde(default)]
+    pub has_english_pt: bool,
     pub langs: Vec<PrintLang>,
     /// Em que acabamentos ela saiu, em algum idioma. Os de cada um estão em [`PrintLang`].
     pub finishes: Vec<CardFinish>,
@@ -1282,7 +1286,16 @@ impl CardReading {
                 *footers.entry(lang).or_insert(0) += crops.len();
             }
         }
-        let (mut lang, maybe) = self.spoken(named, (prints, is_all), &footers, index.names());
+        // Com mais do que cabe na lista, a certa pode ser uma das que ficaram fora.
+        let is_shared = match (outcome, named) {
+            (Outcome::AskPrint { has_more: true, .. }, Some((card, _))) => {
+                let all = index.printings(card)?;
+                all.iter().any(|print| print.has_english_pt)
+            }
+            _ => prints.iter().any(|print| print.has_english_pt),
+        };
+        let prints = (prints, is_all, is_shared);
+        let (mut lang, maybe) = self.spoken(named, prints, &footers, index.names());
         if let (Some(lang), false) = (&mut lang, matches!(outcome, Outcome::Enter(_))) {
             lang.is_known = false;
         }

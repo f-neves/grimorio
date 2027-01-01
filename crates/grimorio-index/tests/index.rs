@@ -770,6 +770,100 @@ fn what_only_one_printing_has() {
     assert!(matches!(error, Err(IndexError::Lang(lang)) if lang == "xx"));
 }
 
+/// O nome alternativo da portuguesa que também tem nome impresso, e o da segunda face da carta de duas
+/// faces iguais.
+#[test]
+fn every_title_finds_its_card() {
+    let folder = Folder::new("nomes-alternativos");
+    let twice = json!({"name": "Opt // Opt", "layout": "reversible_card", "card_faces": [
+        {"name": "Opt", "flavor_name": "Um Lado",
+         "oracle_id": "00000000-0000-0000-0000-000000000101"},
+        {"name": "Opt", "flavor_name": "Outro Lado",
+         "oracle_id": "00000000-0000-0000-0000-000000000101"}]});
+    let lines = [
+        printing(1, 1, twice),
+        printing(
+            2,
+            2,
+            json!({"name": "Fire", "lang": "pt", "printed_name": "Fogo", "flavor_name": "Mothra"}),
+        ),
+    ];
+    let path = build_prints(&folder, "a.db", &lines);
+    let index = PrintFile::open(&path).unwrap();
+    for (name, card) in [
+        ("Um Lado", "Opt"),
+        ("Outro Lado", "Opt"),
+        ("Mothra", "Fire"),
+        ("Fogo", "Fire"),
+    ] {
+        let found = index.names().find(name).exact;
+        let shown = |card: &CardNo| index.printings(*card).unwrap()[0].name.clone();
+        assert_eq!(
+            found.iter().map(shown).collect::<Vec<_>>(),
+            [card],
+            "{name}"
+        );
+    }
+    let conn = Connection::open(&path).unwrap();
+    let select = "SELECT COUNT(*) FROM names WHERE name LIKE '%//%'";
+    let joined: u32 = conn.query_row(select, [], |row| row.get(0)).unwrap();
+    assert_eq!(joined, 0);
+}
+
+/// O nome de uma impressão antiga, igual noutro idioma.
+#[test]
+fn an_old_print_says_which_languages_share_its_name() {
+    let folder = Folder::new("nomes-iguais");
+    let of = |id: u8, number: &str, lang: &str, name: &str, date: &str| {
+        let mut change = json!({"collector_number": number, "lang": lang, "released_at": date});
+        if lang != "en" {
+            change["printed_name"] = name.into();
+        }
+        printing(1, id, change)
+    };
+    let (old, new) = ("2010-01-01", "2014-07-18");
+    let lines = [
+        of(1, "1", "en", "", old),
+        of(2, "1", "pt", "Opt", old),
+        of(3, "1", "de", "Opt", old),
+        of(4, "2", "en", "", old),
+        of(5, "2", "pt", "Optar", old),
+        of(6, "2", "es", "Optar", old),
+        of(7, "2", "it", "Scelta", old),
+        // Esta traz o idioma no rodapé.
+        of(8, "3", "en", "", new),
+        of(9, "3", "pt", "Opt", new),
+    ];
+    let path = build_prints(&folder, "a.db", &lines);
+    let conn = Connection::open(&path).unwrap();
+    let rows = |sql: &str| -> Vec<(String, i64, i64)> {
+        let mut select = conn.prepare(sql).unwrap();
+        let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let found = rows("SELECT number, is_pt, langs FROM name_langs ORDER BY number, is_pt");
+    // Português é o bit 1, espanhol o 2 e alemão o 4.
+    assert_eq!(
+        found,
+        [("1".to_owned(), 0, 0b1_0010), ("2".to_owned(), 1, 0b100)]
+    );
+    let format: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(format, PRINTS_FORMAT);
+
+    let shared = || -> Vec<bool> {
+        let index = PrintFile::open(&path).unwrap();
+        let card = *index.names().find("opt").exact.first().unwrap();
+        let all = index.printings(card).unwrap();
+        all.iter().map(|print| print.has_english_pt).collect()
+    };
+    assert_eq!(shared(), [true, false, false]);
+    // O arquivo publicado antes da tabela abre, e fica como era.
+    conn.execute_batch("DROP TABLE name_langs").unwrap();
+    assert_eq!(shared(), [false; 3]);
+}
+
 #[test]
 fn the_same_cards_give_the_same_file() {
     let folder = Folder::new("iguais");
