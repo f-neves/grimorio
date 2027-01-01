@@ -14,16 +14,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use grimorio_core::scan::{Decision, Limits, Moment, Outcome, Print, ScanIndex, TextLine};
 use grimorio_core::storage::StoreError;
 use grimorio_frame::{Eye, RawFrame};
-use grimorio_reader::{Hint, News, Session, Shot, Step, Teller};
+use grimorio_reader::{Change, Hint, News, Session, Shot, Step, Teller};
 
-use crate::heard::{self, Heard, Measure, Reread};
+use crate::album::{Album, Photo, Place};
+use crate::heard::{self, Heard, ImageKept, KeepWhy, KeptImages, Measure, Reread, RightCard};
 
 /// De quanto em quanto se olha se o prazo de uma carta passou, sem quadro novo.
 const TICK: Duration = Duration::from_millis(100);
 
-/// O que se tira de um quadro. `Kept` é o que a linha da direita ainda vai precisar dele.
+/// O que se tira de um quadro. `Kept` é o que ainda se vai precisar dele: a linha da direita e a imagem.
 pub trait Sight {
-    type Kept;
+    type Kept: Photo;
     /// O quadro lido, sem a hora. `None` se ele não bate com o tamanho que diz ter.
     fn see(
         &mut self,
@@ -48,6 +49,7 @@ enum Job {
     Open {
         tell: Tell,
         is_measuring: bool,
+        before: u32,
     },
     Start(Limits),
     Pause,
@@ -70,6 +72,23 @@ enum Job {
     },
     /// Uma consulta da tela ao índice, com a câmera aberta ou não.
     Look(Look),
+    /// Um pedido sobre as imagens das leituras, com a câmera aberta ou não.
+    Images(Place, Images),
+}
+
+enum Images {
+    Keep {
+        of: (u64, u32),
+        why: KeepWhy,
+        right: Option<RightCard>,
+        done: Box<dyn FnOnce(ImageKept) + Send>,
+    },
+    Forget {
+        of: (u64, u32),
+        done: Box<dyn FnOnce() + Send>,
+    },
+    Count(Box<dyn FnOnce(KeptImages) + Send>),
+    Delete(Box<dyn FnOnce(KeptImages) + Send>),
 }
 
 /// Quem manda no fio do leitor.
@@ -100,9 +119,51 @@ impl Camera {
         Self { jobs, is_free }
     }
 
-    pub fn open(&self, tell: impl Fn(Heard) + Send + 'static, is_measuring: bool) {
+    /// `before` é quantas leituras a tela já ouviu desta câmera, se ela parou sozinha e abre de novo.
+    /// Com zero, é outra tela, e as imagens da anterior saem da memória.
+    pub fn open(&self, tell: impl Fn(Heard) + Send + 'static, is_measuring: bool, before: u32) {
         let tell = Box::new(tell);
-        self.send(Job::Open { tell, is_measuring });
+        self.send(Job::Open {
+            tell,
+            is_measuring,
+            before,
+        });
+    }
+
+    /// Guarda no aparelho a imagem desta abertura e leitura, pelos números que a tela conhece. De outra
+    /// abertura, nada muda. A mesma outra vez
+    /// troca o porquê e a resposta.
+    pub fn keep_image(
+        &self,
+        place: Place,
+        of: (u64, u32),
+        why: KeepWhy,
+        right: Option<RightCard>,
+        done: impl FnOnce(ImageKept) + Send + 'static,
+    ) {
+        let done = Box::new(done);
+        let keep = Images::Keep {
+            of,
+            why,
+            right,
+            done,
+        };
+        self.send(Job::Images(place, keep));
+    }
+
+    /// Apaga do aparelho a imagem desta leitura.
+    pub fn forget_image(&self, place: Place, of: (u64, u32), done: impl FnOnce() + Send + 'static) {
+        let done = Box::new(done);
+        self.send(Job::Images(place, Images::Forget { of, done }));
+    }
+
+    pub fn kept_images(&self, place: Place, done: impl FnOnce(KeptImages) + Send + 'static) {
+        self.send(Job::Images(place, Images::Count(Box::new(done))));
+    }
+
+    /// Apaga todas as imagens do aparelho, e diz o que sobrou.
+    pub fn delete_images(&self, place: Place, done: impl FnOnce(KeptImages) + Send + 'static) {
+        self.send(Job::Images(place, Images::Delete(Box::new(done))));
     }
 
     pub fn read(&self, limits: Limits) {
@@ -175,6 +236,8 @@ impl Eye for Camera {
 struct Visit {
     tell: Tell,
     is_measuring: bool,
+    /// Quanto somar ao número da leitura para dar o que a tela conhece.
+    before: u32,
     session: Session,
     teller: Teller,
     /// Vazio em pausa.
@@ -185,6 +248,8 @@ struct Visit {
     /// A leitura em curso, e quando o primeiro quadro dela chegou.
     began: Option<(u64, Instant)>,
     notes: Notes,
+    /// As leituras que tiveram resposta neste passo.
+    answered: Vec<u64>,
     /// A última recusada, e o que se respondeu.
     reread: Option<(u64, Reread)>,
 }
@@ -192,7 +257,14 @@ struct Visit {
 /// O que se leu nas últimas leituras, em texto, para a pessoa copiar quando o leitor erra. Só na
 /// memória.
 #[derive(Default)]
-struct Notes(VecDeque<(u64, Vec<String>)>);
+struct Notes(VecDeque<Note>);
+
+/// Uma leitura, linha por linha, e a última palavra sobre ela.
+struct Note {
+    reading: u64,
+    lines: Vec<String>,
+    last: Option<String>,
+}
 
 impl Notes {
     /// Quantas leituras se guardam, e quantas linhas de cada uma.
@@ -200,22 +272,41 @@ impl Notes {
     const LINES: usize = 60;
 
     fn add(&mut self, reading: u64, line: impl FnOnce() -> String) {
-        if self.0.back().is_none_or(|(last, _)| *last != reading) {
+        if self.0.back().is_none_or(|last| last.reading != reading) {
             if self.0.len() >= Self::KEPT {
                 self.0.pop_front();
             }
-            self.0.push_back((reading, Vec::new()));
+            self.0.push_back(Note {
+                reading,
+                lines: Vec::new(),
+                last: None,
+            });
         }
-        if let Some((_, lines)) = self.0.back_mut()
-            && lines.len() < Self::LINES
+        if let Some(note) = self.0.back_mut()
+            && note.lines.len() < Self::LINES
         {
-            lines.push(line());
+            note.lines.push(line());
+        }
+    }
+
+    /// Pode vir depois de a leitura seguinte começar, e vale a mais nova.
+    fn close(&mut self, reading: u64, answer: &str) {
+        if let Some(note) = self.0.iter_mut().find(|note| note.reading == reading) {
+            note.last = Some(format!("última palavra -> {answer}"));
         }
     }
 
     fn of(&self, reading: u64) -> String {
-        let own = self.0.iter().find(|(own, _)| *own == reading);
-        own.map_or_else(String::new, |(_, lines)| lines.join("\n"))
+        let Some(own) = self.0.iter().find(|note| note.reading == reading) else {
+            return String::new();
+        };
+        let lines: Vec<&str> = own
+            .lines
+            .iter()
+            .chain(&own.last)
+            .map(|line| &**line)
+            .collect();
+        lines.join("\n")
     }
 }
 
@@ -304,6 +395,8 @@ fn attend<S: Sight>(
     let mut visit: Option<Visit> = None;
     // Fora da abertura: a pessoa pode fechar a câmera e pôr a mesma carta de novo.
     let mut refused = Vec::new();
+    // Fora dela também: a câmera pode parar sozinha, e a pessoa ainda corrige o que já se leu.
+    let mut album = Album::default();
     loop {
         let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
         let job = if is_reading {
@@ -318,15 +411,25 @@ fn attend<S: Sight>(
         // atrás dele, e dali em diante se leria sempre um quadro velho.
         let is_aside = matches!(
             job,
-            Ok(Job::Look(_) | Job::Reread { .. }) | Err(RecvTimeoutError::Timeout)
+            Ok(Job::Look(_) | Job::Reread { .. } | Job::Images(..))
+                | Err(RecvTimeoutError::Timeout)
         );
         // Pânico no meio de um quadro não pode calar a câmera.
-        let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, &mut refused, load));
+        let work = AssertUnwindSafe(|| {
+            step(
+                job.ok(),
+                &mut visit,
+                &mut tools,
+                &mut refused,
+                &mut album,
+                load,
+            )
+        });
         let done = catch_unwind(work).unwrap_or_else(|_| Err(FELL.to_owned()));
         if let Err(why) = done {
             // O índice ainda serve para a última palavra: as redes é que podem ter ficado pela metade.
             if let Some(visit) = visit.take() {
-                visit.end(index_of(tools.as_ref()), Some(why));
+                visit.end(index_of(tools.as_ref()), Some(why), &mut album);
             }
             tools = None;
         }
@@ -342,12 +445,25 @@ fn step<S: Sight>(
     visit: &mut Option<Visit>,
     tools: &mut Option<Tools<S>>,
     refused: &mut Vec<(String, String)>,
+    album: &mut Album<S::Kept>,
     load: &impl Fn() -> Fallible<Tools<S>>,
 ) -> Fallible<()> {
     match job {
-        Some(Job::Open { tell, is_measuring }) => {
+        Some(Job::Open {
+            tell,
+            is_measuring,
+            before,
+        }) => {
+            // A que parou sozinha e volta segue a contagem, e é a mesma abertura.
+            let is_same = before > 0 && album.opening() > 0;
+            let opening = if is_same {
+                album.opening()
+            } else {
+                album.open()
+            };
+            tell(Heard::Opened(opening));
             // Antes de abrir as redes: se isso falha, é a quem abriu que se conta.
-            let mut own = Visit::new(tell, is_measuring);
+            let mut own = Visit::new(tell, is_measuring, before);
             for (set, number) in refused.iter().cloned() {
                 own.session.refuse(set, number);
             }
@@ -358,10 +474,18 @@ fn step<S: Sight>(
         }
         Some(Job::Close) => *visit = None,
         Some(Job::End { why, done }) => {
+            // Sem um porquê, foi a tela que fechou.
+            let is_last = why.is_none();
             if let Some(visit) = visit.take() {
-                visit.end(index_of(tools.as_ref()), why);
+                visit.end(index_of(tools.as_ref()), why, album);
+            }
+            if is_last {
+                album.close();
             }
             done();
+        }
+        Some(Job::Images(place, images)) => {
+            images.attend(place, album, visit.as_ref());
         }
         Some(Job::Forget) => (*visit, *tools) = (None, None),
         Some(Job::Start(limits)) => {
@@ -375,11 +499,14 @@ fn step<S: Sight>(
             if let Some(visit) = visit {
                 visit.limits = None;
                 visit.clock.stop();
+                visit.seal(album);
             }
         }
         Some(Job::Frame(frame)) => {
             if let (Some(visit), Some((sight, index))) = (visit, tools) {
-                visit.frame(&frame, sight, &**index)?;
+                let done = visit.frame(&frame, sight, &**index, album);
+                visit.relay(album);
+                done?;
             }
         }
         Some(Job::Reread {
@@ -414,14 +541,36 @@ fn step<S: Sight>(
         }
         None => {
             if let (Some(own), Some((_, index))) = (visit.as_mut(), tools.as_ref()) {
-                own.tick(&**index)?;
+                let done = own.tick(&**index);
+                own.relay(album);
+                done?;
             }
             if let Some(own) = visit.take_if(|own| own.heard_from.elapsed() > SILENCE) {
-                own.end(index_of(tools.as_ref()), Some(SILENT.to_owned()));
+                own.end(index_of(tools.as_ref()), Some(SILENT.to_owned()), album);
             }
         }
     }
     Ok(())
+}
+
+impl Images {
+    fn attend<P: Photo>(self, place: Place, album: &mut Album<P>, visit: Option<&Visit>) {
+        let text = |reading| visit.map_or_else(String::new, |visit| visit.text(reading));
+        match self {
+            Self::Keep {
+                of,
+                why,
+                right,
+                done,
+            } => done(album.keep(of, why, right, place, text)),
+            Self::Forget { of, done } => {
+                album.forget(of, place);
+                done();
+            }
+            Self::Count(done) => done(album.count(place)),
+            Self::Delete(done) => done(album.delete(place)),
+        }
+    }
 }
 
 fn index_of<S>(tools: Option<&Tools<S>>) -> Option<&dyn ScanIndex> {
@@ -429,10 +578,11 @@ fn index_of<S>(tools: Option<&Tools<S>>) -> Option<&dyn ScanIndex> {
 }
 
 impl Visit {
-    fn new(tell: Tell, is_measuring: bool) -> Self {
+    fn new(tell: Tell, is_measuring: bool, before: u32) -> Self {
         Self {
             tell,
             is_measuring,
+            before,
             session: Session::default(),
             teller: Teller::default(),
             limits: None,
@@ -440,7 +590,28 @@ impl Visit {
             heard_from: Instant::now(),
             began: None,
             notes: Notes::default(),
+            answered: Vec::new(),
             reread: None,
+        }
+    }
+
+    /// O que se leu desta leitura, pelo número que a tela lhe dá.
+    fn text(&self, reading: u32) -> String {
+        let own = reading.saturating_sub(self.before);
+        self.notes.of(own.into())
+    }
+
+    /// Depois disto, nenhum quadro é imagem da leitura de agora.
+    fn seal<P: Photo>(&self, album: &mut Album<P>) {
+        let reading = self.before.saturating_add(number(self.session.reading()));
+        album.seal(reading, |reading| self.text(reading));
+    }
+
+    /// Passa adiante o texto das leituras que tiveram resposta agora.
+    fn relay<P: Photo>(&mut self, album: &mut Album<P>) {
+        for reading in std::mem::take(&mut self.answered) {
+            let reading = self.before.saturating_add(number(reading));
+            album.said(reading, &self.text(reading));
         }
     }
 
@@ -467,7 +638,12 @@ impl Visit {
 
     /// A última palavra sobre a carta que estava na câmera e, se há um porquê, por que parou. Nunca
     /// falha nem cai: quem fecha espera a resposta. Sem o índice, a carta sai sem a pergunta.
-    fn end(mut self, index: Option<&dyn ScanIndex>, why: Option<String>) {
+    fn end<P: Photo>(
+        mut self,
+        index: Option<&dyn ScanIndex>,
+        why: Option<String>,
+        album: &mut Album<P>,
+    ) {
         let last = AssertUnwindSafe(|| {
             if let Some(index) = index {
                 let news = self.teller.leave(index).unwrap_or_default();
@@ -475,6 +651,11 @@ impl Visit {
             }
         });
         let _ = catch_unwind(last);
+        let images = AssertUnwindSafe(|| {
+            self.seal(album);
+            self.relay(album);
+        });
+        let _ = catch_unwind(images);
         let stop = AssertUnwindSafe(|| {
             if let Some(why) = why {
                 (self.tell)(Heard::Stopped(why));
@@ -488,6 +669,7 @@ impl Visit {
         frame: &RawFrame,
         sight: &mut S,
         index: &dyn ScanIndex,
+        album: &mut Album<S::Kept>,
     ) -> Fallible<()> {
         // O quadro que chegou depois da pausa.
         let Some(limits) = &self.limits else {
@@ -506,9 +688,17 @@ impl Visit {
         let start = Instant::now();
         let shot = Shot { at_ms, ..shot };
         let text = text_of(&shot);
+        let score = (
+            !shot.name.is_empty(),
+            !shot.foot.is_empty(),
+            measure.sharpness.unwrap_or_default(),
+        );
+        let has_two = shot.has_two;
         let step = self.session.push(shot, index, limits, &today());
         let step: Step = step.map_err(|_| INDEX_FAILED)?;
         let reading = step.reading;
+        // O que pode ser de outra carta não é imagem desta.
+        let is_own = !has_two && !matches!(step.change, Change::Unsure | Change::Gone);
         self.notes.add(reading, || {
             let answer = step.decision.as_ref().map(answer_of);
             let answer = answer.map_or_else(String::new, |answer| format!(" -> {answer}"));
@@ -533,6 +723,9 @@ impl Visit {
             measure.reading = number(reading);
             measure.whole = ms(whole);
             (self.tell)(Heard::Measure(measure));
+        } else if is_own {
+            let reading = self.before.saturating_add(number(reading));
+            album.offer(reading, score, kept, |reading| self.text(reading));
         }
         Ok(())
     }
@@ -565,6 +758,10 @@ impl Visit {
             _ => None,
         });
         for one in news {
+            if let News::Decision { reading, decision } = &one {
+                self.notes.close(*reading, &answer_of(decision));
+                self.answered.push(*reading);
+            }
             let mut answered = None;
             match one {
                 News::Unbroken { reading, .. } => self.began = arrived.map(|at| (reading, at)),
@@ -703,10 +900,17 @@ mod tests {
     /// legível, 2 um quadro que não bate, 3 um erro e 4 um pânico.
     struct Fake;
 
-    impl Sight for Fake {
-        type Kept = ();
+    /// O número do quadro, no lugar da imagem.
+    impl Photo for u8 {
+        fn jpeg(&self) -> Option<Vec<u8>> {
+            Some(vec![*self; 10])
+        }
+    }
 
-        fn see(&mut self, frame: &RawFrame, _: &mut Measure) -> Fallible<Option<(Shot, ())>> {
+    impl Sight for Fake {
+        type Kept = u8;
+
+        fn see(&mut self, frame: &RawFrame, _: &mut Measure) -> Fallible<Option<(Shot, u8)>> {
             match frame.width {
                 2 => return Ok(None),
                 5 => thread::sleep(Duration::from_millis(100)),
@@ -714,7 +918,13 @@ mod tests {
                 4 => panic!("caiu"),
                 _ => {}
             }
-            let has_card = [1, 5].contains(&frame.width);
+            // O 6 e o 7 têm rodapé, e o 7, duas cartas.
+            let has_card = [1, 5, 6, 7].contains(&frame.width);
+            let foot = TextLine {
+                text: "Ilus. Fulano".to_owned(),
+                area: [0.1, 0.94, 0.6, 0.96],
+                confidence: None,
+            };
             let line = TextLine {
                 text: "Xyzzy Qwfp".to_owned(),
                 area: [0.1, 0.05, 0.6, 0.09],
@@ -724,12 +934,14 @@ mod tests {
                 found: has_card,
                 height: 900.0,
                 name: vec![line; usize::from(has_card)],
+                foot: vec![foot; usize::from(frame.width > 5)],
+                has_two: frame.width == 7,
                 ..Shot::default()
             };
-            Ok(Some((shot, ())))
+            Ok(Some((shot, u8::try_from(frame.width).unwrap_or(0))))
         }
 
-        fn maker(&mut self, (): &()) -> Fallible<Option<TextLine>> {
+        fn maker(&mut self, _: &u8) -> Fallible<Option<TextLine>> {
             Ok(None)
         }
     }
@@ -755,6 +967,7 @@ mod tests {
                 Heard::Unbroken { reading, .. } => format!("{reading} começou"),
                 Heard::Decision { reading, .. } => format!("{reading} resposta"),
                 Heard::Gone { reading } => format!("{reading} saiu"),
+                Heard::Opened(_) => return,
                 Heard::Measure(_) => "medida".to_owned(),
                 Heard::Took { reading, time } if time >= 150.0 => format!("{reading} levou"),
                 other => format!("{other:?}"),
@@ -763,7 +976,7 @@ mod tests {
                 log.push(text);
             }
         };
-        camera.open(tell, is_measuring);
+        camera.open(tell, is_measuring, 0);
         log
     }
 
@@ -874,6 +1087,150 @@ mod tests {
     }
 
     #[test]
+    fn an_image_outlives_the_camera_that_stopped_but_not_the_screen() {
+        let folder = std::env::temp_dir().join(format!("grimorio-olho-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let place = || Place {
+            folder: folder.clone(),
+            free: u64::MAX,
+        };
+        let (camera, _) = ready();
+        let keep = |opening, reading| {
+            let (send, answer) = channel();
+            camera.keep_image(
+                place(),
+                (opening, reading),
+                KeepWhy::Doubt,
+                None,
+                move |own| {
+                    let _ = send.send(own);
+                },
+            );
+            answer.recv_timeout(Duration::from_secs(5)).ok()
+        };
+        let read = |before, event: &str| {
+            let log = Log::default();
+            let heard = Arc::clone(&log);
+            let (send, opening) = channel();
+            let tell = move |event| {
+                if let Heard::Opened(opening) = event {
+                    let _ = send.send(opening);
+                    return;
+                }
+                if let (Heard::Unbroken { reading, .. }, Ok(mut log)) = (event, heard.lock()) {
+                    log.push(format!("{reading} começou"));
+                }
+            };
+            camera.open(tell, false, before);
+            camera.read(limits(60_000));
+            show(&camera, 1);
+            assert!(wait(|| said(&log) == [event]));
+            assert!(wait(|| camera.is_free()));
+            opening.recv_timeout(Duration::from_secs(5)).unwrap_or(0)
+        };
+        let old = read(0, "1 começou");
+        // Parou sozinha e abriu de novo: a tela chama de 2 a primeira desta.
+        camera.end(Some("parou".to_owned()), || ());
+        assert_eq!(read(1, "1 começou"), old);
+        assert_eq!(
+            [1, 2, 3].map(|reading| keep(old, reading)),
+            [
+                Some(ImageKept::Saved),
+                Some(ImageKept::Saved),
+                Some(ImageKept::NoFrame)
+            ]
+        );
+        let texts = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        let texts = texts.filter_map(|file| std::fs::read_to_string(file.path()).ok());
+        assert_eq!(
+            texts
+                .filter(|text| text.contains("nome [Xyzzy Qwfp]"))
+                .count(),
+            2
+        );
+        // A tela que fecha leva as da memória, e as do aparelho ficam.
+        camera.end(None, || ());
+        let new = read(0, "1 começou");
+        let asked = [(old, 1), (new, 2), (new, 1)].map(|(opening, reading)| keep(opening, reading));
+        assert_eq!(
+            asked,
+            [ImageKept::NoFrame, ImageKept::NoFrame, ImageKept::Saved].map(Some)
+        );
+        let (send, answer) = channel();
+        camera.delete_images(place(), move |left| {
+            let _ = send.send(left);
+        });
+        let left = answer.recv_timeout(Duration::from_secs(5)).ok();
+        assert_eq!(left.map(|left| (left.corrected, left.doubts)), Some((0, 0)));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_image_is_of_the_card_before_the_pause_and_has_the_last_word() {
+        let folder =
+            std::env::temp_dir().join(format!("grimorio-olho-pausa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (camera, _) = ready();
+        // Os quadros antes da pausa, os de depois, e o que se guarda.
+        for (before, after, kept) in [(&[1, 7][..], &[6][..], 1), (&[1, 7, 6], &[1], 6)] {
+            let log = Log::default();
+            let heard = Arc::clone(&log);
+            let (send, opening) = channel();
+            let (send_answer, answer) = channel();
+            let tell = move |event| match event {
+                Heard::Opened(opening) => drop(send.send(opening)),
+                Heard::Unbroken { .. } => {
+                    if let Ok(mut log) = heard.lock() {
+                        log.push("começou".to_owned());
+                    }
+                }
+                Heard::Decision { .. } => {
+                    let _ = send_answer.send(());
+                }
+                _ => {}
+            };
+            camera.open(tell, false, 0);
+            camera.read(limits(400));
+            for width in before {
+                show(&camera, *width);
+            }
+            assert!(wait(|| camera.is_free() && said(&log) == ["começou"]));
+            let opening = opening.recv_timeout(Duration::from_secs(5)).unwrap_or(0);
+            let place = Place {
+                folder: folder.clone(),
+                free: u64::MAX,
+            };
+            camera.keep_image(place.clone(), (opening, 1), KeepWhy::Doubt, None, |_| ());
+            camera.pause();
+            camera.read(limits(400));
+            for width in after {
+                show(&camera, *width);
+            }
+            // O prazo, que só corre com a câmera lendo, traz a resposta depois da pausa.
+            assert!(answer.recv_timeout(Duration::from_secs(5)).is_ok());
+            let (send, ended) = channel();
+            camera.end(None, move || {
+                let _ = send.send(());
+            });
+            assert!(ended.recv_timeout(Duration::from_secs(5)).is_ok());
+            assert_eq!(said(&log), ["começou"], "é a mesma leitura");
+            let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            let (mut image, mut note) = (Vec::new(), String::new());
+            for path in files.map(|file| file.path()) {
+                if path.extension().is_some_and(|kind| kind == "jpg") {
+                    image = std::fs::read(path).unwrap_or_default();
+                } else {
+                    note = std::fs::read_to_string(path).unwrap_or_default();
+                }
+            }
+            assert_eq!(image.first(), Some(&kept));
+            assert!(note.contains("última palavra -> "), "{note}");
+            camera.delete_images(place, |_| ());
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn a_paused_camera_takes_nothing_and_its_clock_stops() {
         let (camera, _) = ready();
         let log = open(&camera, false);
@@ -930,14 +1287,16 @@ mod tests {
         let log = Log::default();
         let heard = Arc::clone(&log);
         let tell = move |event| {
-            if let Heard::Gone { .. } = event {
-                panic!("caiu");
+            match event {
+                Heard::Gone { .. } => panic!("caiu"),
+                Heard::Opened(_) => return,
+                _ => {}
             }
             if let Ok(mut log) = heard.lock() {
                 log.push("ouvi".to_owned());
             }
         };
-        camera.open(tell, false);
+        camera.open(tell, false, 0);
         camera.read(limits(60_000));
         show(&camera, 1);
         assert!(wait(|| said(&log) == ["ouvi"]));

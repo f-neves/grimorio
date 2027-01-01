@@ -104,6 +104,8 @@ pub enum AskWhat {
     Finish,
     /// Se é uma ficha.
     Token,
+    /// Em que idioma ela está. A edição e o acabamento já se sabem.
+    Lang,
     /// Se é uma proxy. O resto já se sabe.
     Proxy,
 }
@@ -616,6 +618,17 @@ mod tests {
         let text = "Certain Printed por 195\nMaybe Printed por 1\nCertain\nDoubt Smell por 2";
         assert_eq!(marks_from(text), [certain]);
         assert_eq!(marks_text(&[]), None);
+    }
+
+    /// A leva guardada antes de haver a pergunta do idioma.
+    #[test]
+    fn an_older_reading_still_opens() {
+        let text = r#"{"why":"FooterAndName","by_choice":false,"maybe_foil":false,"maybe_token":false,"defaults":{"condition":"NearMint","finish":"Nonfoil","lang":"en","proxy":false,"no_promos":false,"set":null},"asking":{"what":"Proxy","finish":"Nonfoil"}}"#;
+        let reading: BatchReading = serde_json::from_str(text).unwrap();
+        assert_eq!(reading.maybe_langs, Vec::<String>::new());
+        assert_eq!(reading.asking.unwrap().what, Some(AskWhat::Proxy));
+        let text = serde_json::to_string(&AskWhat::Lang).unwrap();
+        assert_eq!(text, r#""Lang""#);
     }
 
     #[test]

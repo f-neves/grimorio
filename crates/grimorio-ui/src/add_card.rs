@@ -24,6 +24,7 @@ use crate::{
     deck_view::{ZONES, zone_label},
     dialogs::{Dialog, Placement},
     images::{NORMAL, SMALL, card_image},
+    langs::lang_name,
     modal::Modal,
     open_deck::Added,
     over_limit::{Room, rest_text},
@@ -623,7 +624,7 @@ pub(crate) fn edition_label(edition: &Edition) -> String {
         edition.set_name.clone(),
         Some(format!("{code} {}", printing.collector_number)),
         year.map(str::to_owned),
-        (printing.lang == "pt").then(|| "português".to_owned()),
+        Some(lang_name(&printing.lang).to_owned()),
     ];
     let parts: Vec<_> = parts.into_iter().flatten().collect();
     parts.join(" · ")

@@ -35,7 +35,7 @@ pub use engine::Lane;
 pub use find::{find_card, guide};
 pub use frame::{Frame, Plane, Turn};
 pub use image::{Homography, Image, Point, Quad, Smooth};
-pub use read::{Part, Reader, Reading, Spot};
+pub use read::{EdgeSearch, Part, Reader, Reading, Spot};
 pub use session::{Proxy, Session, Shot, Step, height_of};
 pub use sharp::sharpness;
 pub use tell::{Hint, News, Teller};

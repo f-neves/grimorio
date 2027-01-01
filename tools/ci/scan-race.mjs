@@ -20,11 +20,15 @@ const whole = ([name, number, set = 'abc']) => print(name, number, {
 const PRINTS = [...CARDS, FOUND].map(whole);
 /** A edição e o número, que dizem qual é a impressão. */
 const key = ({ set, number }) => `${set} ${number}`;
-const LEFT_OUT = ['Undo', 'Drop(Dropped)', 'Drop(Token)', 'Again(0)'];
-/** A pergunta que se guarda: da edição, do acabamento ou das cópias. */
-const isAsk = ({ Ask, Twin }) => !!(Ask || Twin);
+const LEFT_OUT = ['Cancel', 'Reread', 'Drop(Token)', 'Again(0)', 'Volta'];
+/** O que se guarda e espera a pessoa: a pergunta, a que pode ser a mesma, e a que não se leu. */
+const isAsk = (state) => state === 'Unread' || !!(state.Ask || state.Twin);
+/** Já se sabe a edição, e falta outra coisa? */
+const only = ({ Ask }) => (Ask && !['Edition', 'Token'].includes(Ask.asked) && Ask.prints.length === 1 ? Ask.prints[0] : undefined);
 const PLACES = { azul: 'Fichário azul', caixa: 'Caixa da estante' };
 const CODES = { NearMint: 'NM', SlightlyPlayed: 'SP' };
+/** O que se toca em "Para conferir" e na pergunta inteira. */
+const ANSWERS = ['Cancelar leitura', 'A mesma', 'Outra cópia', 'É a mesma', 'É a mesma: tirar as 2', 'É outra: somar 1', 'É outra cópia', 'Nenhuma', '2', 'São 2 cópias', 'São 3 cópias', 'Outro número', 'Comum', 'Foil', 'Inglês', 'Português', 'Ver todas', 'Voltar', 'Responder', 'Deixar como está'];
 const PERMITS = ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva', 'Pôr de novo'];
 
 function dice(seed) {
@@ -42,7 +46,10 @@ function dice(seed) {
 const LOOK = `JSON.stringify({
   path: location.pathname,
   foot: [...document.querySelectorAll('.scan-count span')].map((one) => one.textContent),
-  told: document.querySelector('.scan-question') ? '' : texto('.scan-told'),
+  told: document.querySelector('.scan-camera') ? texto('.scan-told') : '',
+  waits: Number(texto('.scan-tocheck .scan-open') || /^Para conferir · (\\d+)/.exec(texto('h1'))?.[1] || 0),
+  checking: texto('h1').startsWith('Para conferir'),
+  camera: !!document.querySelector('.scan-camera') && !document.querySelector('.scan-list'),
   finish: !!botao('Terminar a leva'),
   running: !!botao('Pausar'),
   ready: !!botao('Iniciar'),
@@ -83,8 +90,9 @@ const TAPS = `{
       return;
     }
     // A impressão, o acabamento e o idioma.
-    const pick = /^Pick/.test(found[2]) && [part(/[ {]set: "([^"]*)"/) + ' ' + part(/[ {]number: "([^"]*)"/), part(/\\}, finish: (\\w+)/), part(/, lang: Some\\("(\\w+)"\\), condition/)];
-    acts.push([Number(found[1]), found[2], ...(pick ? [pick] : [])]);
+    const lang = /^(?:Is)?Lang/.test(found[2]) && part(/Lang\\("(\\w+)"/);
+    const pick = /^Pick/.test(found[2]) && [part(/[ {]set: "([^"]*)"/) + ' ' + part(/[ {]number: "([^"]*)"/), part(/\\}, finish: (\\w+)/), part(/, lang: Some\\("(\\w+)"\\), condition/)].filter(Boolean);
+    acts.push([Number(found[1]), found[2], ...(pick ? [pick] : lang ? [lang] : [])]);
     sessionStorage.setItem('acoes', JSON.stringify(acts));
   };
 }`;
@@ -102,6 +110,8 @@ async function race(t, seed) {
   /** Decisões que ainda não chegaram. */
   let late = [];
   let batchId = null;
+  /** O que a faixa disse por último: com uma carta na tela, ela não aparece. */
+  let terms = '';
   /** Quantos toques e licenças houve antes desta leva. */
   let before = { acts: 0, permits: 0 };
   /** Outra janela terminou a leva: até tocar em algo, a tela não sabe. */
@@ -131,6 +141,7 @@ async function race(t, seed) {
   const look = async () => {
     const seen = JSON.parse(await t.run(LOOK));
     seen.batch = stored(seen.batch);
+    if (seen.strip) terms = seen.strip;
     if (seen.batch && seen.batch.id !== batchId) {
       if (batchId !== null) log.push('(leva nova)');
       if (batchId !== null && !seen.acts.slice(before.acts).some(([no, act]) => !no && act === 'Terminou')) throw new Error('a leva mudou sem a tela dizer que a outra terminou');
@@ -152,10 +163,12 @@ async function race(t, seed) {
       if (one !== no) continue;
       const again = /^Again\((\d+)\)/.exec(act);
       // "Deixar como está" volta ao que o banco tem.
-      if (act === 'LeaveIt') return null;
+      // E do que mudou várias de uma vez, o núcleo tem o sorteio dele.
+      if (act === 'LeaveIt' || act === 'Volta') return null;
       if (act === 'AddOne') copies += 1;
-      else if (act === 'Undo') copies = 0;
-      else if (act === 'Redo') copies = Math.max(copies, 1);
+      else if (act === 'RemoveOne') copies = Math.max(copies - 1, 1);
+      else if (act === 'Cancel' || act === 'Reread') [copies, isOut] = [0, true];
+      else if (act === 'Redo') [copies, isOut] = [Math.max(copies, 1), false];
       else if (again) [copies, isOut] = again[1] === '0' ? [0, true] : [Math.max(copies, 1), false];
       else if (act.startsWith('Drop')) [copies, isOut] = [0, true];
       else if (act.startsWith('Pick') && isOut) [copies, isOut] = [1, false];
@@ -175,10 +188,14 @@ async function race(t, seed) {
       if (act === 'PickFinish' && (trying ?? edition)) same(`a edição da ${no}, entre a escolha e o acabamento`, pick[0], trying ?? edition);
       if (act.startsWith('Pick') && own[at + 1]?.[1] === 'Falta') trying = pick[0];
       else if (act.startsWith('Pick')) [edition, trying] = [pick[0], undefined];
-      else if (['Back', 'Fix', 'Wide'].includes(act)) trying = undefined;
+      else if (['Back', 'Hunt', 'Widen', 'More'].includes(act)) trying = undefined;
       else if (act === 'LeaveIt') [edition, trying] = [];
     }
-    return picks.at(-1)?.[2] ?? from.pick;
+    const pick = picks.at(-1)?.[2] ?? from.pick;
+    // O idioma também se troca, ou se diz, à parte.
+    const after = own.slice(own.lastIndexOf(picks.at(-1)) + 1);
+    const lang = after.findLast(([, act]) => /^(Is)?Lang/.test(act))?.[2];
+    return pick && lang ? [pick[0], pick[1], lang] : pick;
   };
 
   /** A marca de proxy que a pessoa pôs, ou tirou, por último. Sem toque nela, não se sabe por aqui. */
@@ -187,23 +204,35 @@ async function race(t, seed) {
     let { proxy } = from;
     for (const [one, act] of seen.acts.slice(from.at)) {
       if (one !== no) continue;
-      if (act.startsWith('Proxy')) proxy = act === 'Proxy(true)';
+      if (/^(Is)?Proxy/.test(act)) proxy = act.endsWith('Proxy(true)');
       else if (act === 'LeaveIt') proxy = undefined;
     }
     return proxy;
   };
 
+  /** O "Desfazer" voltou esta resposta das cópias? Só se ela foi o último gesto antes dele. */
+  const isUndone = (acts, at) => {
+    const [no] = acts[at];
+    const looks = ['Volta', 'More', 'Answer', 'Hunt', 'Widen', 'Back', 'Copy'];
+    const isOther = ([one, act]) => act.startsWith('AnswerAll') || (one !== 0 && !looks.includes(act) && !act.startsWith('Again('));
+    const undo = acts.findIndex(([, act], place) => place > at && act === 'UndoLast');
+    if (undo < 0 || acts.slice(at + 1, undo).some(isOther)) return false;
+    const after = acts.slice(undo + 1);
+    const end = after.findIndex(([, act]) => act !== 'Volta');
+    return after.slice(0, end < 0 ? undefined : end).some(([one]) => one === no);
+  };
+
   /** De quais a pessoa disse que esta é outra cópia, só pelos toques. O número de uma leitura que se
    * perdeu passou para outra carta, e o que se disse antes não vale para ela. */
   const compared = (seen, no) => seen.acts.flatMap(([one, act, others], at) => {
-    if (at < before.acts || one !== no || act !== 'Again(1)' || at < (lost.get(no) ?? 0)) return [];
+    if (at < before.acts || one !== no || act !== 'Again(1)' || at < (lost.get(no) ?? 0) || isUndone(seen.acts, at)) return [];
     return others.filter((other) => at >= (lost.get(other) ?? 0));
   });
 
   /** Que carta ela é, pelo que está guardado: o nome e a impressão, se já se sabe. */
   const identity = ({ name, state }) => {
     const own = state.Same ?? state;
-    const print = (own.In ?? own.Twin)?.print ?? (own.Ask?.asked === 'Finish' && own.Ask.prints.length === 1 ? own.Ask.prints[0] : undefined);
+    const print = (own.In ?? own.Twin)?.print ?? only(own);
     return { name, print: print && key(print) };
   };
 
@@ -300,8 +329,8 @@ async function race(t, seed) {
 
   /** Daqui em diante, isto é o que se sabe de cada carta. */
   const settleCard = (seen, { no, card }) => known.set(no, {
-    at: seen.acts.length, copies: isAsk(card.state) || card.state === 'Unread' ? 1 : card.copies, isOut: !!(card.state.Out || card.state.Same), pick: picked(card), proxy: card.state.In?.proxy,
-    edition: picked(card)?.[0] ?? (card.state.Ask?.asked === 'Finish' && card.state.Ask.prints.length === 1 ? key(card.state.Ask.prints[0]) : undefined),
+    at: seen.acts.length, copies: isAsk(card.state) ? 1 : card.copies, isOut: !!(card.state.Out || card.state.Same) || (!!card.state.In && !card.copies), pick: picked(card), proxy: card.state.In?.proxy,
+    edition: picked(card)?.[0] ?? (only(card.state) && key(only(card.state))),
   });
   /** Só das que podiam estar por gravar: das outras, vale o que se respondeu. */
   const settleCopies = (seen, kept, nos) => {
@@ -335,34 +364,35 @@ async function race(t, seed) {
       const { name, oracle_id, set, number } = PRINTS.find((one) => key(one) === key(entered.print));
       same(`a impressão da ${no}`, entered.print, { name, oracle_id, set, number });
       if (entered.print.name !== read.name && !acts(no, 'Pick') && !known.get(no)?.pick) throw new Error(`a ${no} era ${read.name}, e entrou ${entered.print.name}`);
-      // O que não se leu é o do padrão da leva, que aqui não muda de idioma.
-      const lang = read.isEarly && entered.lang === 'en' ? 'en' : (read.lang ?? 'en');
-      same(`o idioma da ${no}`, entered.lang, lang);
+      // O que não se leu, a pessoa disse.
+      const isSaid = acts(no, 'IsLang', 'Lang', 'Pick', 'Volta') > 0;
+      if (!isSaid) same(`o idioma da ${no}`, entered.lang, read.lang);
       if (key(entered.print) !== read.key && !acts(no, 'Pick')) throw new Error(`a edição da ${no} mudou sem ninguém escolher`);
       // A faixa dizia para onde ela ia quando passou, e corrigir não muda isso.
       const words = [PLACES[entered.location] ?? 'sem local', CODES[entered.condition]].filter(Boolean).join(' · ');
-      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^(comum|proxies$)/.test(part)).join(' · '));
-      if (!terms.includes(words)) throw new Error(`a ${no} entrou em "${words}", e a faixa dizia "${read.strips.join('" ou "')}"`);
+      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^(comum|proxies$|inglês$|português$)/.test(part)).join(' · '));
+      const isPlaced = acts(no, 'Condition', 'Volta') ? terms.some((one) => one.startsWith(PLACES[entered.location] ?? 'sem local')) : terms.includes(words);
+      if (!isPlaced) throw new Error(`a ${no} entrou em "${words}", e a faixa dizia "${read.strips.join('" ou "')}"`);
       // A marca de proxy é a da faixa, ou uma que a pessoa pôs só nela.
-      const isProxy = [...read.strips.map((strip) => strip.endsWith('proxies')), ...['true', 'false'].filter((to) => acts(no, `Proxy(${to})`)).map((to) => to === 'true')];
+      const isProxy = [...read.strips.map((strip) => strip.includes('proxies')), ...['true', 'false'].filter((to) => acts(no, `Proxy(${to})`, `IsProxy(${to})`, 'Volta')).map((to) => to === 'true')];
       if (!isProxy.includes(entered.proxy)) throw new Error(`a ${no} entrou com a marca de proxy em ${entered.proxy}, sem ninguém dizer`);
       const isMixed = read.strips.every((strip) => strip.includes('comum ou foil'));
       const isAsked = entered.finish !== 'Nonfoil' || isMixed || (read.maybeFoil && !read.isEarly);
-      if (isAsked && !acts(no, 'PickFinish')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
-      if (!card.copies && !acts(no, 'Undo')) throw new Error(`a ${no} saiu sem ninguém desfazer`);
+      if (isAsked && !acts(no, 'PickFinish', 'Volta')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
+      if (!card.copies && !acts(no, 'Cancel', 'Reread', 'Volta')) throw new Error(`a ${no} saiu sem ninguém cancelar`);
     }
     if (seen.finish) {
       same('pedidos a caminho com "Terminar" à vista', seen.sent, []);
       if (!isStale && !isUnsure && !hasBlocks) checkRepeats(seen, kept);
-      if (!isStale) same('perguntas com "Terminar" à vista', kept.filter(({ card }) => isAsk(card.state) || card.state === 'Unread').map(({ no }) => no), []);
+      if (!isStale) same('perguntas com "Terminar" à vista', kept.filter(({ card }) => isAsk(card.state)).map(({ no }) => no), []);
     }
     const current = kept.at(-1);
-    if (current && !isStale && /^✓ Entrou|^Desfeita/.test(seen.told)) {
+    if (current && !isStale && /^✓ Entrou|^Cancelada(?!. Ficou de fora)/.test(seen.told)) {
       if (seen.sent.includes(current.no)) throw new Error(`a tela diz "${seen.told}" com um pedido a caminho`);
       same(`"${seen.told}"`, current.card.copies > 0, seen.told.startsWith('✓'));
     }
     if (!seen.foot.length || seen.sent.length || seen.opening || seen.ending || isStale) return;
-    const [copies, left] = seen.foot;
+    const [copies, left = ''] = seen.foot;
     if (isUnsure && !seen.fails && !left.includes('pendente')) isUnsure = false;
     if (isUnsure) return;
     const inside = kept.reduce((sum, { card }) => sum + card.copies, 0);
@@ -370,13 +400,13 @@ async function race(t, seed) {
     else same('as cópias', copies, `Leva · ${inside}`);
     if (left.includes('pendente')) return;
     const asks = kept.filter(({ card }) => isAsk(card.state)).length;
-    const shown = Number(/^(\d+) pergunta/.exec(left)?.[1] ?? 0);
+    const shown = seen.waits;
     if (!hasBlocks && !shown) checkRepeats(seen, kept);
     // Com uma linha mexida por responder, o banco ainda tem o de antes.
     if (!hasBlocks || (!shown && !asks)) {
       let total = 0;
       for (const { no, card } of kept) {
-        const isOpen = isAsk(card.state) || card.state === 'Unread';
+        const isOpen = isAsk(card.state);
         let copies = isOpen ? 0 : expected(seen, no);
         if (copies === null) {
           copies = card.copies;
@@ -400,7 +430,7 @@ async function race(t, seed) {
       for (const [no, read] of [...cards].filter(([, one]) => one.isNamed).concat([[Infinity, {}]])) {
         if (run.length && run[0][1].name !== read.name) {
           const states = run.map(([one]) => isKept.get(one)).filter(Boolean);
-          const isOpen = states.some(({ state }) => isAsk(state) || state.Same || state === 'Unread') || run.some(([one, { isLate }]) => isLate || acts(one, ...LEFT_OUT));
+          const isOpen = states.some(({ state }) => isAsk(state) || state.Same) || run.some(([one, { isLate }]) => isLate || acts(one, ...LEFT_OUT));
           const nos = run.map(([one]) => one);
           if (!isOpen && !states.some(({ copies }) => copies)) throw new Error(`${run[0][1].name} passou (${nos}), e não há nenhuma cópia`);
           run = [];
@@ -410,7 +440,12 @@ async function race(t, seed) {
     }
     // As seguidas se perguntam juntas, e a que já entrou também pode ter pergunta.
     const isTold = asks ? shown > 0 && shown <= kept.length : !shown || hasBlocks || unasked(seen, kept).length > 0;
-    if (!isTold) throw new Error(`a tela tem ${shown} perguntas, e o banco ${asks}`);
+    if (!isTold) throw new Error(`a tela tem ${shown} para conferir, e o banco ${asks}`);
+  };
+
+  const strip = async () => {
+    terms = await t.run(`texto('.scan-strip')`) || terms;
+    return terms;
   };
 
   /** Uma carta passa. A decisão pode vir depois da saída, ou de outras. */
@@ -453,7 +488,7 @@ async function race(t, seed) {
       Object.assign(read, { isNamed: false, from: undefined, isLate: true, late: { keys, isVague } });
       late.push({ leu: last, decisao: said });
       log.push(`lê ${no}: ${name}, por decidir`);
-      read.strips = [await t.run(`texto('.scan-strip')`)].filter(Boolean);
+      read.strips = [await strip()];
       await t.read({ leu: last, decisao: { ...said, is_final: false } });
       return;
     }
@@ -462,9 +497,9 @@ async function race(t, seed) {
       read.isNamed = false;
       read.from = undefined;
       log.push(`lê ${no}: ${name}, de passagem`);
-      const shown = await t.run(`texto('.scan-strip')`);
+      const shown = await strip();
       await t.read({ leu: last, decisao: { ...said, is_final: false } }, { saiu: last });
-      read.strips = [shown].filter(Boolean);
+      read.strips = [shown];
       return;
     }
     if (early || (!blank && chance(0.7))) events.push({ leu: last, nome: name });
@@ -485,10 +520,9 @@ async function race(t, seed) {
     }
     if (events.some(({ nome }) => nome)) read.isNamed = true;
     log.push(`lê ${no}: ${name} ${key(card)} ${JSON.stringify(said.outcome).slice(0, 10)} ${read.lang} ${read.maybeFoil ? 'foil? ' : ''}${events.map((event) => Object.keys(event).at(-1)).join('+')}`);
-    const strip = () => t.run(`texto('.scan-strip')`);
     const shown = await strip();
     await t.read(...events);
-    read.strips = [...new Set([shown, await strip()])].filter(Boolean);
+    read.strips = [...new Set([shown, await strip()])];
   };
 
   const tap = async (seen, box = seen.asking && chance(0.6) ? '.scan-question' : '.scan-page') => {
@@ -546,26 +580,95 @@ async function race(t, seed) {
     return seen;
   };
 
-  /** Responde ao que se pergunta, para chegar à carta da câmera ou ao fim da leva. */
-  const settle = async () => {
+  /** Fecha o que estiver por cima da câmera. */
+  const toCamera = async () => {
     let seen = await look();
-    for (let turn = 0; seen.asking && turn < 10; turn += 1) {
-      const labels = ['Deixar de fora', 'É a mesma', 'É a mesma: tirar as 2', 'É outra: somar 1', 'É outra cópia', 'Nenhuma', '2', 'Comum', 'Foil', 'Voltar', 'Deixar como está', ...PERMITS];
-      const shown = JSON.parse(await t.run(`JSON.stringify(${JSON.stringify(labels)}.filter((label) => botao(label, '.scan-question button')))`));
-      if (!shown.length) return seen;
-      seen = await press(one(shown));
+    for (let turn = 0; turn < 6 && !seen.camera && !seen.stuck && !seen.ending && seen.path === '/camera'; turn += 1) {
+      await t.run('history.back()');
+      await sleep(120);
+      seen = await look();
     }
     return seen;
   };
 
-  /** Uma carta certa na câmera, sem pergunta. */
-  const clear = async () => {
-    let seen = await settle();
-    if (seen.list) {
-      await t.run('history.back()');
-      await t.until('a câmera', `document.querySelector('.scan-camera')`);
+  /** Toca num destes, se algum está à vista. Diz se tocou. */
+  const pressOne = async (labels, box = '.scan-question button') => {
+    const shown = JSON.parse(await t.run(`JSON.stringify(${JSON.stringify(labels)}.filter((label) => botao(label, '${box}')))`));
+    if (!shown.length) return false;
+    await sleep(SETTLED);
+    await touch(`botao(${JSON.stringify(one(shown))}, '${box}')`);
+    await sleep(60);
+    check(await look());
+    return true;
+  };
+
+  /** Abre "Para conferir". Diz se há o que responder. */
+  const openCheck = async () => {
+    let seen = await look();
+    if (!seen.checking && !seen.asking) {
+      seen = await toCamera();
+      if (!seen.waits || !seen.camera) return false;
+      await sleep(SETTLED);
+      await touch(`document.querySelector('.scan-tocheck')`);
+      await sleep(80);
       seen = await look();
     }
+    return seen.waits > 0 || seen.asking > 0;
+  };
+
+  /** Dá uma destas respostas a uma das que esperam, e volta a ler. */
+  const reply = async (...labels) => {
+    if (await openCheck()) await pressOne(labels, '.scan-check button');
+    return resume();
+  };
+
+  const resume = async () => {
+    const seen = await toCamera();
+    if (!seen.running && seen.ready) await press('Iniciar');
+    return look();
+  };
+
+  /** Responde a tudo o que espera, para chegar à carta da câmera ou ao fim da leva. */
+  const settle = async () => {
+    for (let turn = 0; turn < 30 && await openCheck(); turn += 1) {
+      const { asking } = await look();
+      if (asking) {
+        const what = `document.querySelector('.scan-question .scan-option')`;
+        if (chance(0.5) && await t.run(`!!${what}`)) {
+          await sleep(SETTLED);
+          await touch(what);
+          await sleep(60);
+        } else if (!(await pressOne([...ANSWERS, ...PERMITS]))) await t.run('history.back()');
+      } else if (!(await pressOne(ANSWERS, '.scan-check button'))) await touch(`document.querySelector('.scan-check .scan-option, .scan-check .scan-pair button:not(.away)')`);
+    }
+    return toCamera();
+  };
+
+  /** Troca a edição de uma que entrou: a da câmera, ou a primeira da lista. */
+  const correct = async ({ isListed = false, at = 0, isOther = false } = {}) => {
+    if (!(await toCamera()).camera) return;
+    await sleep(SETTLED);
+    if (isListed) {
+      await touch(`document.querySelector('.scan-count')`);
+      await sleep(SETTLED);
+      await touch(`[...document.querySelectorAll('.scan-line button')].find((one) => one.textContent.trim() === 'Mais opções')`);
+    } else await touch(`botao('Mais opções')`);
+    await sleep(100);
+    if (isOther) {
+      await press('É outra carta');
+      await search();
+      return;
+    }
+    await press('Outra edição');
+    await sleep(SETTLED);
+    if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelectorAll('.scan-option')[${at}]`);
+    await sleep(100);
+    check(await look());
+  };
+
+  /** Uma carta certa na câmera, sem pergunta. */
+  const clear = async () => {
+    const seen = await settle();
     if (seen.ending || seen.path !== '/camera') return seen;
     if (!seen.running) await press('Iniciar');
     if (!(await look()).running) return seen;
@@ -577,7 +680,6 @@ async function race(t, seed) {
   /** Das edições ou da busca, acha a carta e escolhe a primeira edição. */
   const search = async () => {
     await sleep(SETTLED);
-    if (await t.run(`!!botao('É outra carta', '.scan-question button')`)) await press('É outra carta');
     if (!(await t.run(`!!document.querySelector('.scan-hunt input')`))) return;
     await t.type(FOUND[0]);
     await t.pickFound(FOUND[0]);
@@ -596,11 +698,7 @@ async function race(t, seed) {
       await pass({ repeat: 1, clear: true });
       await sleep(100);
       if (!(await look()).running) return;
-      await sleep(SETTLED);
-      await touch(`document.querySelector('.scan-count')`);
-      await sleep(SETTLED);
-      await touch(`[...document.querySelectorAll('.scan-line button')].find((one) => one.textContent === 'Corrigir')`);
-      await search();
+      await correct({ isListed: true, isOther: true });
       check(await look());
       await calm();
       check(await look());
@@ -611,10 +709,12 @@ async function race(t, seed) {
       if (!(await clear()).running) return;
       await pass({ repeat: 0, doubt: true });
       await pass({ repeat: 1, clear: true });
-      await sleep(SETTLED);
-      await touch(`document.querySelectorAll('.scan-option')[1]`);
-      await sleep(100);
-      if ((await look()).running) await pass({ repeat: 1, clear: true, lang: one(['en', 'pt']) });
+      if (await openCheck()) {
+        await sleep(SETTLED);
+        await touch(`document.querySelectorAll('.scan-option')[1]`);
+        await sleep(100);
+      }
+      if ((await resume()).running) await pass({ repeat: 1, clear: true, lang: one(['en', 'pt']) });
       await calm();
       check(await look());
     },
@@ -624,13 +724,11 @@ async function race(t, seed) {
       if (!(await clear()).running) return;
       for (let turn = 0; turn < 2 && (await look()).running; turn += 1) {
         await pass({ repeat: 1, blank: true });
-        await press('Buscar nome');
-        await search();
-        await sleep(SETTLED);
-        const finish = one(['Comum', 'Foil']);
-        if (await t.run(`!!botao('${finish}', '.scan-question button')`)) await press(finish);
+        if (await openCheck() && await pressOne(['Buscar nome'], '.scan-check button')) await search();
+        await pressOne(['Comum', 'Foil'], '.scan-check button');
         await calm();
         check(await look());
+        await resume();
       }
       await settle();
     },
@@ -642,11 +740,9 @@ async function race(t, seed) {
         await pass({ clear: true, set });
         await calm();
         await settle();
+        await resume();
       }
-      if ((await look()).asking) return;
-      await press('Corrigir');
-      await sleep(SETTLED);
-      if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
+      await correct();
       await calm();
       check(await look());
       if (chance(0.5)) await reload();
@@ -663,24 +759,25 @@ async function race(t, seed) {
         const set = one(CARDS.filter(([name]) => name !== first.name));
         await pass({ clear: true, set });
         await settle();
+        await resume();
         // A do meio também pode se ler duas vezes.
         if (chance(0.5) && (await look()).running) {
           await pass({ clear: true, set });
           await sleep(100);
-          await press('É a mesma');
+          await reply('A mesma');
         }
         if (!(await look()).running) return;
         last += 1;
         const no = base + last;
         const desde = start;
-        cards.set(no, { ...first, keys: [first.key], from: base + desde, strips: [await t.run(`texto('.scan-strip')`)].filter(Boolean) });
+        cards.set(no, { ...first, keys: [first.key], from: base + desde, strips: [await strip()] });
         log.push(`lê ${no}: a volta da ${base + desde}`);
         const lang = first.lang && { lang: first.lang, is_known: true };
         await t.read({ leu: last, desde }, { leu: last, decisao: decision({ Enter: PRINTS.find((one) => key(one) === first.key) }, { lang }) });
         await sleep(100);
         await calm();
         check(await look());
-        await press('É a mesma');
+        await reply('A mesma');
         check(await look());
       }
     },
@@ -698,14 +795,16 @@ async function race(t, seed) {
     /** Marca como proxy e se arrepende, com o banco devagar. */
     async () => {
       await slow(one(['0', '300', '1500']));
-      for (const label of ['Proxy', one(['Proxy', '+1 cópia', 'Desfazer']), 'Proxy']) await press(label);
+      await toCamera();
+      await press('Mais opções');
+      for (const label of ['Proxy', one(['Original', '+', 'Desfazer', 'Cancelar leitura']), one(['Original', 'Proxy', 'Desfazer', '−'])]) await press(label);
     },
     /** Desfaz e se arrepende, com o banco devagar. */
     async () => {
       await slow('0');
       await clear();
       await slow(one(['300', '1500']));
-      for (const label of ['Desfazer', 'Pôr de volta', one(['Desfazer', '+1 cópia'])]) await press(label);
+      for (const label of ['Cancelar leitura', 'Desfazer', one(['Cancelar leitura', 'Ler de novo'])]) await press(label);
     },
     /** A primeira se decide depois da segunda, que veio noutro idioma. */
     async () => {
@@ -714,7 +813,7 @@ async function race(t, seed) {
       await pass({ repeat: 1, clear: true, lang: 'pt' });
       await answerLate(late.length - 1);
       await sleep(100);
-      for (let turn = 0; turn < 3 && (await press('É a mesma')).asking; turn += 1);
+      for (let turn = 0; turn < 3 && (await look()).waits; turn += 1) await reply('A mesma', 'Outra cópia');
     },
     /** A que se deu como a mesma, e a edição da primeira chega depois, ou se corrige. */
     async () => {
@@ -725,20 +824,9 @@ async function race(t, seed) {
       await pass(isEarly ? { early: true, clear: true, set: first } : { clear: true, set: first });
       await pass({ clear: true, set: isEarly && chance(0.7) ? other : first });
       await sleep(100);
-      // A pergunta da edição da primeira vem antes.
-      if (isEarly) await press('Depois');
-      await press('É a mesma');
+      await reply('A mesma');
       if (isEarly && late.length) await answerLate(late.length - 1);
-      if (!isEarly) {
-        await sleep(SETTLED);
-        await touch(`document.querySelector('.scan-count')`);
-        await sleep(SETTLED);
-        // A da outra não tem "Corrigir": o primeiro que há é o desta.
-        await touch(`[...document.querySelectorAll('.scan-line button')].find((one) => one.textContent === 'Corrigir')`);
-        await sleep(SETTLED);
-        if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelectorAll('.scan-option')[${chance(0.5) ? 0 : 1}]`);
-        await sleep(100);
-      }
+      if (!isEarly) await correct({ isListed: true, at: chance(0.5) ? 0 : 1 });
       await calm();
       check(await look());
       await settle();
@@ -756,7 +844,7 @@ async function race(t, seed) {
       await sleep(100);
       await answerLate(late.length - 1);
       await sleep(100);
-      await press('É outra: somar 1');
+      await reply('Outra cópia');
       await reload();
       await press('Iniciar');
       if (!(await look()).running) return;
@@ -769,9 +857,11 @@ async function race(t, seed) {
       const seen = await clear();
       if (!seen.running) return;
       await pass({ repeat: 1, early: true });
-      await press('Ver as edições');
-      await answerLate(late.length - 1);
-      if (chance(0.7)) await pass({ repeat: 1, clear: true });
+      if (await openCheck()) await pressOne(['Ver as edições'], '.scan-check button');
+      await sleep(SETTLED);
+      if (await t.run(`!!botao('Ver as edições', '.scan-question button')`)) await press('Ver as edições');
+      if (late.length) await answerLate(late.length - 1);
+      if ((await look()).running && chance(0.7)) await pass({ repeat: 1, clear: true });
       await sleep(SETTLED);
       if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
       await sleep(100);
@@ -783,8 +873,9 @@ async function race(t, seed) {
       await setLine('');
       await clear();
       await setLine(one(['mexida', 'sumiu']));
-      const seen = await press('Desfazer');
-      if (seen.permit && chance(0.8)) await fail('keep');
+      await press('Cancelar leitura');
+      if (await openCheck()) await pressOne(['Responder'], '.scan-check button');
+      if ((await look()).permit && chance(0.8)) await fail('keep');
       await settle();
       await press('Tentar');
       await settle();
@@ -796,10 +887,12 @@ async function race(t, seed) {
       await setLine('');
       const seen = await clear();
       if (!seen.foot.length) return;
+      await settle();
+      await sleep(SETTLED);
       await touch(`document.querySelector('.scan-count')`);
       for (let turn = 0; turn < 4 && !(await look()).finish; turn += 1) {
         // O que falta gravar ou ler se resolve ali.
-        const what = `[...document.querySelectorAll('.scan-list section button')].find((one) => ['Tentar', 'Deixar de fora'].includes(one.textContent.trim()))`;
+        const what = `[...document.querySelectorAll('.scan-list section button')].find((one) => ['Tentar', 'Cancelar leitura'].includes(one.textContent.trim()))`;
         await sleep(SETTLED);
         if (await t.run(`!!${what}`)) await touch(what);
       }
@@ -858,8 +951,10 @@ async function race(t, seed) {
     },
     /** Muda para onde as próximas vão, e corrige uma de antes. */
     async () => {
-      await clear();
-      const seen = await settle();
+      await settle();
+      // A faixa só aparece antes da primeira carta, com a leitura parada.
+      await reload();
+      const seen = await look();
       // Com uma pergunta na tela, a faixa não aparece.
       if (!seen.strip || seen.asking || seen.list || seen.stuck) return;
       await slow('0');
@@ -880,10 +975,8 @@ async function race(t, seed) {
       if (await t.run(`!!document.querySelector('.scan-terms')`)) await t.run('history.back()');
       await sleep(100);
       if (chance(0.3)) await reload();
-      await settle();
-      await press('Corrigir');
-      await sleep(SETTLED);
-      if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
+      await clear();
+      await correct();
       await sleep(100);
       check(await look());
     },
@@ -905,7 +998,9 @@ async function race(t, seed) {
       if (!seen.running) return;
       await pass({ repeat: 0, star: true });
       await sleep(100);
-      await press('Outra edição');
+      if (await openCheck()) await touch(`document.querySelector('.scan-open-one')`);
+      await sleep(100);
+      if (await t.run(`!!botao('Outra edição', '.scan-question button')`)) await press('Outra edição');
       await sleep(SETTLED);
       if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
       await sleep(50);
@@ -916,7 +1011,10 @@ async function race(t, seed) {
   const answerLate = async (at = Math.floor(roll() * late.length)) => {
     const [answer] = late.splice(at, 1);
     const read = cards.get(base + answer.leu);
-    Object.assign(read, { isLate: false, ...read.late });
+    // Com a pergunta dela aberta, vale o que a pessoa escolhe: o que chega não conta.
+    const { asking, acts } = await look();
+    const isOpen = asking > 0 && acts.findLast(([no]) => no)?.[0] === base + answer.leu;
+    Object.assign(read, { isLate: false, ...(isOpen ? {} : read.late) });
     log.push(`a decisão atrasada da ${base + answer.leu}`);
     await t.read(answer);
   };
@@ -934,12 +1032,12 @@ async function race(t, seed) {
       const seen = await look();
       check(seen);
       if (seen.finish || !seen.batch?.cards.length) return;
-      if (seen.asking) await settle();
+      if (seen.asking || seen.checking || (seen.camera && seen.waits)) await settle();
       else if (!seen.list) {
         await sleep(SETTLED);
         await touch(`document.querySelector('.scan-count')`);
       } else {
-        const what = `[...document.querySelectorAll('.scan-list section button')].find((one) => ['Tentar', 'Deixar de fora', 'Responder'].includes(one.textContent.trim()))`;
+        const what = `[...document.querySelectorAll('.scan-list section button')].find((one) => ['Tentar', 'Conferir', 'Cancelar leitura'].includes(one.textContent.trim()))`;
         await sleep(SETTLED);
         await touch(what);
       }
@@ -1050,7 +1148,7 @@ async function race(t, seed) {
     if ((await look()).path !== '/camera') await comeBack();
     await reload();
     // Com tudo respondido, nenhuma dúvida ficou calada.
-    for (let turn = 0; turn < 8 && (await settle()).asking; turn += 1);
+    for (let turn = 0; turn < 8 && (await settle()).waits; turn += 1);
     await calm();
     check(await look());
     await resolve();

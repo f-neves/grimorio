@@ -111,13 +111,19 @@ fn by_number(
     let near = all.iter().filter(|other| {
         has_near_total(print, other) && other.printed_number != print.printed_number
     });
-    let near: Vec<_> = near.cloned().collect();
+    let mut near: Vec<_> = near.cloned().collect();
     if !near.is_empty() {
-        let answer = ask(reading, limits, Why::NearPrinting, print, &near, all);
-        return Some(Answer {
-            is_first_likely: answer.is_first_likely && is_alone,
-            ..answer
-        });
+        // As do número lido, da mais nova à mais velha, vão na frente das vizinhas: um terreno tem uma
+        // dúzia de vizinhas, e a foil "188★", que traz o mesmo 188 impresso, sumiria da lista.
+        let is_same = |other: &&Print| {
+            other.printed_number == *number
+                && other.key() != print.key()
+                && other.printed_total.is_none_or(|other| other == total)
+        };
+        let mut same: Vec<_> = all.iter().filter(is_same).cloned().collect();
+        same.sort_by(|one, other| other.released_at.cmp(&one.released_at));
+        near.splice(0..0, same);
+        return Some(ask(reading, limits, Why::NearPrinting, print, &near, all));
     }
     // Também a pergunta do acabamento, que já dá a edição como certa.
     if proofs < FRAMES {
@@ -291,7 +297,10 @@ pub(super) fn ask(
     let is_event = |other: &&Print| reading.rank(other) == 0;
     let events: Vec<_> = doubts.iter().filter(is_event).cloned().collect();
     let is_first_likely = match events.len() {
-        0 => !reading.has_event && matches!(why, Why::NearPrinting | Why::NeedsAnotherFrame),
+        0 => {
+            let is_sure = why == Why::NeedsAnotherFrame && !reading.points_elsewhere(print, all);
+            is_sure && !reading.has_event
+        }
         promos => promos == 1 && why == Why::TwinPrintings,
     };
     list.add(events);

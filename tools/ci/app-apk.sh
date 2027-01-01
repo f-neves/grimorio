@@ -64,8 +64,23 @@ case $(get '"\(.status) \(.conclusion)"') in
 esac
 folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
-gh run download "$run" --repo "$GITHUB_REPOSITORY" --name apk-x86_64 --dir "$folder" >&2 ||
-  fail "O APK x86_64 da montagem $number não está mais lá: os artefatos valem 7 dias. Repita aquela execução do Aplicativo ou escolha outra"
+download() { gh run download "$1" --repo "$GITHUB_REPOSITORY" --name apk-x86_64 --dir "$folder" >&2; }
+if ! download "$run"; then
+  # A rodada mais nova de um PR pode não ter montado nada, por já haver o APK do mesmo commit.
+  others='[]'
+  if [ -n "$tip" ]; then
+    others=$(gh api "$runs?head_sha=$commit&status=success&per_page=100" | jq -c --argjson run "$run" '
+      [.workflow_runs[] | select(.id != $run and .head_repository.full_name == env.GITHUB_REPOSITORY)]')
+  fi
+  found=null
+  while read -r other; do
+    download "$(jq -r .id <<< "$other")" || continue
+    found=$other
+    break
+  done < <(jq -c '.[]' <<< "$others")
+  [ "$found" != null ] || fail "O APK x86_64 da montagem $number não está mais lá: os artefatos valem 7 dias. Repita aquela execução do Aplicativo ou escolha outra"
+  number=$(get .run_number)
+fi
 
 [ -x "$tools/apksigner" ] || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'build-tools;36.0.0' >&2
 package=$("$tools/aapt2" dump badging "$folder"/*.apk | grep '^package: ')

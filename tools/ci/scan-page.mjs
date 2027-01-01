@@ -15,9 +15,19 @@ export const print = (name, number, { langs = [], set = 'abc', finishes = ['Nonf
   modern_footer: 'Yes',
   langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang), finishes })), ...more,
 });
-export const decision = (outcome, more = {}) => ({
+/** O que o leitor diz do idioma quando nem o nome nem o rodapé dizem: o único que a impressão tem
+ * ou, se são dois, nenhum, com os dois. */
+const unsaid = ({ Enter, AskProxy, AskPrint }) => {
+  // A certa pode estar fora da lista.
+  if (AskPrint) return { maybe_langs: ['en', 'pt'] };
+  const own = (Enter ?? AskProxy)?.langs.map(({ lang }) => lang);
+  const langs = own ? ['en', 'pt'].filter((lang) => own.includes(lang)) : [];
+  return langs.length === 1 ? { lang: { lang: langs[0], is_known: true } } : { maybe_langs: langs };
+};
+export const decision = (outcome, { lang, maybe_langs, ...more } = {}) => ({
   outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, is_first_likely: false, lang: null, maybe_langs: [], title: null,
   maybe_foil: false, maybe_token: false, name_distance: 0, proxies: [], ...more,
+  ...(lang ? { lang } : maybe_langs ? { maybe_langs } : unsaid(outcome)),
 });
 export const enter = (name, number) => decision({ Enter: print(name, number) });
 
@@ -71,6 +81,7 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
       globalThis.leitor = (...events) => events.forEach((event) => dispatchEvent(new CustomEvent('leitor', { detail: JSON.stringify(event) })));
       globalThis.botao = (label, most = 'button') => [...document.querySelectorAll(most)].find((one) => one.textContent.trim() === label && !one.classList.contains('away'));
       globalThis.linha = (name) => [...document.querySelectorAll('.scan-line')].find((one) => one.querySelector('h3').textContent === name);
+      globalThis.conferir = (name) => [...document.querySelectorAll('.scan-check')].find((one) => one.querySelector('h3').textContent === name);
       globalThis.texto = (where) => document.querySelector(where)?.textContent.trim() ?? '';`,
   });
   await tab.send('Page.navigate', { url: `${origin}/camera` });
@@ -79,9 +90,12 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
     read: (...events) => tab.run(`leitor(${events.map((event) => JSON.stringify(event)).join(', ')})`),
     says: (what, where = '.scan-told') => tab.until(`"${what}" em ${where}`, `texto(${JSON.stringify(where)}).includes(${JSON.stringify(what)})`),
     title: (what) => t.says(what, '.scan-title'),
-    /** O que a câmera lê, com uma pergunta embaixo. */
+    /** O que se diz da carta em "Mais opções". */
+    told: (what) => t.says(what, '.scan-more [role=status]'),
     hint: (what) => t.says(what, '.scan-hint'),
     foot: (what) => t.until(`o pé "${what}"`, `texto('.scan-count') === ${JSON.stringify(what)}`),
+    /** Quantas esperam a pessoa. */
+    waits: (count) => t.until(`${count} para conferir`, `texto('.scan-tocheck .scan-open') === '${count}'`),
     gone: (what) => tab.until(`sem ${what}`, `!document.querySelector(${JSON.stringify(what)})`),
     set: (key, value) => tab.run(`sessionStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`),
     async batch() {
@@ -110,11 +124,11 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
         const [count, left] = JSON.parse(foot);
         const { cards } = await t.batch();
         const copies = cards.reduce((sum, { card }) => sum + card.copies, 0);
-        const asks = (await t.asks()).length;
+        const asks = (await t.asks()).length + cards.filter(({ card }) => card.state === 'Unread').length;
         // As repetidas seguidas se perguntam juntas, e a que já entrou também pode ter pergunta.
-        const shown = Number(/^(\d+) pergunta/.exec(left)?.[1] ?? 0);
+        const shown = Number(await tab.run(`texto('.scan-tocheck .scan-open')`));
         const agrees = asks ? shown >= 1 && shown <= cards.length : shown <= copies;
-        return count === `Leva · ${copies}` && agrees ? 'iguais' : `pé "${count} ${left}", banco ${copies} e ${asks}`;
+        return count === `Leva · ${copies}` && agrees ? 'iguais' : `pé "${count} ${left}", ${shown} para conferir, banco ${copies} e ${asks}`;
       }, 'iguais');
     },
     /** Fecha e abre a página. */
@@ -179,6 +193,62 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
       await tab.until(`${name} achada`, what);
       await sleep(SETTLED);
       await t.quick(what);
+    },
+    /** Abre "Para conferir". */
+    async check() {
+      if (await tab.run(`texto('h1').startsWith('Para conferir')`)) return;
+      await tab.until('o pé', `document.querySelector('.scan-tocheck')`);
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-tocheck')`);
+      await t.says('Para conferir', 'h1');
+    },
+    /** Abre a pergunta inteira desta carta. */
+    async ask(name) {
+      await t.check();
+      const line = `conferir(${JSON.stringify(name)})`;
+      const what = `(${line}?.querySelector('.scan-open-one') ?? [...${line}?.querySelectorAll('button') ?? []].find((one) => ['Ver todas', 'Ver as edições', 'Responder', 'Outro número'].includes(one.textContent)))`;
+      await tab.until(`${name} para conferir`, what);
+      await sleep(SETTLED);
+      await t.quick(what);
+      await tab.until('a pergunta', `document.querySelector('.scan-question')`);
+    },
+    /** Toca num botão da linha desta carta, em "Para conferir". */
+    async answer(name, label) {
+      await t.check();
+      // Duas leituras da mesma carta podem esperar coisas diferentes: vale a que tem o botão.
+      const what = `[...document.querySelectorAll('.scan-check')].filter((one) => one.querySelector('h3').textContent === ${JSON.stringify(name)}).flatMap((one) => [...one.querySelectorAll('button')]).find((one) => one.textContent.trim() === ${JSON.stringify(label)})`;
+      await tab.until(`${label} em ${name}`, what);
+      await sleep(SETTLED);
+      await t.quick(what);
+    },
+    /** Escolhe esta edição, contada do zero, na pergunta aberta. */
+    async option(at) {
+      await tab.until(`a edição ${at}`, `document.querySelectorAll('.scan-question .scan-option')[${at}]`);
+      await sleep(SETTLED);
+      await t.quick(`document.querySelectorAll('.scan-question .scan-option')[${at}]`);
+    },
+    /** Abre a lista da leva. */
+    async list() {
+      await tab.until('o pé', `document.querySelector('.scan-count')`);
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-count')`);
+      await t.says('Leva', 'h1');
+    },
+    /** Toca num botão da linha desta carta, na lista. */
+    async inLine(name, label) {
+      const what = `[...linha(${JSON.stringify(name)})?.querySelectorAll('button') ?? []].find((one) => one.textContent.trim() === ${JSON.stringify(label)})`;
+      await tab.until(`${label} em ${name}`, what);
+      await sleep(SETTLED);
+      await t.quick(what);
+    },
+    async more() {
+      await t.tap('Mais opções');
+      await t.says('Mais opções', 'h1');
+    },
+    /** Volta a ler, de onde estiver. */
+    async resume() {
+      await t.tap('Voltar a ler');
+      await tab.until('a leitura', `botao('Pausar')`);
     },
     async start() {
       await t.tap('Iniciar');

@@ -16,7 +16,8 @@ use crate::{
     add_card::{Cards, ask, finish_label, focus_on, thumb},
     deck_view::zone_label,
     dialogs::Dialog,
-    list_check::{Exchange, Line, Need, Totals, corrected, edition, exchange, plural},
+    langs::lang_mark,
+    list_check::{Exchange, Line, Need, Totals, code, corrected, edition, exchange, plural},
     modal::Modal,
     open_deck::{Imported, OpenDeck},
     parts::{Button, ButtonKind},
@@ -682,7 +683,14 @@ fn CheckRow(import: Import, at: usize) -> impl IntoView {
         let finish = finish_label(line.entry.finish);
         Some(view! {
             <span>{zone_label(line.entry.zone)}</span>
-            {printing.map(|new| view! { <span>{edition(NewPrinting::printing(new))}</span> })}
+            {printing
+                .map(NewPrinting::printing)
+                .map(|printing| {
+                    view! {
+                        <span>{code(printing)}</span>
+                        {lang_mark(&printing.lang)}
+                    }
+                })}
             {(line.entry.finish != grimorio_core::csv::CardFinish::Nonfoil)
                 .then(|| view! { <span class="card-finish">{finish}</span> })}
             {line.written().map(|raw| view! { <span>{format!("na lista: {raw}")}</span> })}

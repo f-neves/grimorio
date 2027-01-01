@@ -31,7 +31,7 @@ pub(super) fn clock_note(desk: Desk) -> Option<&'static str> {
     )
 }
 
-fn megabytes(bytes: u32) -> String {
+pub(super) fn megabytes(bytes: u32) -> String {
     let tenths = bytes.saturating_add(50_000) / 100_000;
     format!("{},{}", tenths / 10, tenths % 10)
 }

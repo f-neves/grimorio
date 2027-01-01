@@ -4,9 +4,10 @@ use crate::image::{Homography, Image, Point, Quad, Smooth};
 use crate::lines::Line;
 use crate::lines::Zone;
 use crate::read::{
-    LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted, read_foot, slashed,
+    EdgeSearch, LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted,
+    read_at_edge, read_foot, slashed,
 };
-use crate::session::{Maker, Proxy, asked, maker_in};
+use crate::session::{Maker, Proxy, asked, hints_proxy, maker_in};
 use crate::shape::{area, bounds, contours, hull, perimeter, simplify, smallest_rect};
 use crate::watch::piece_in;
 use crate::{
@@ -62,6 +63,103 @@ fn finds_a_drawn_card_at_any_small_angle() {
             assert!(far < slack, "{tone} {degrees}: {found:?} e não {drawn:?}");
         }
     }
+}
+
+/// Dois quadros lisos antes: o seguinte sem contorno já se procura com margem.
+fn due() -> EdgeSearch {
+    let mut edge = EdgeSearch::default();
+    let mut blank = Image::new(1080, 1440, 1);
+    blank.data.fill(90);
+    for _ in 0..2 {
+        let read = read_at_edge(&blank, &mut edge, |_| {
+            Ok((Part::default(), Part::default()))
+        });
+        assert!(!read.unwrap_or_else(|error| panic!("{error}")).spot.found);
+    }
+    edge
+}
+
+#[test]
+fn the_edge_is_searched_after_two_misses_and_then_one_in_three() {
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(40);
+    let mut whole = img.clone();
+    paint(&mut img, &card(Point::new(560.0, 712.0), 1430.0, 0.0), 210);
+    paint(&mut whole, &card(Point::new(560.0, 700.0), 900.0, 0.0), 210);
+    // Em que quadros se procurou com margem.
+    let searched = |edge: &mut EdgeSearch, frames: &[(&Image, bool)]| {
+        let mut at_edge = Vec::new();
+        for (at, (img, has_name)) in frames.iter().enumerate() {
+            let read = read_at_edge(img, edge, |spot| {
+                if spot.at_edge {
+                    at_edge.push(at);
+                }
+                let mut name = Part::default();
+                if *has_name {
+                    name.lines.push(line_of("Quiet Harbor"));
+                }
+                Ok((name, Part::default()))
+            });
+            read.unwrap_or_else(|error| panic!("{error}"));
+        }
+        at_edge
+    };
+    let mut edge = EdgeSearch::default();
+    assert_eq!(searched(&mut edge, &[(&img, false); 10]), [2, 5, 8]);
+    // Com nome, todos. O primeiro sem ele volta a uma em cada três.
+    let mut edge = EdgeSearch::default();
+    assert_eq!(searched(&mut edge, &[(&img, true); 5]), [2, 3, 4]);
+    assert_eq!(searched(&mut edge, &[(&img, false); 5]), [0, 3]);
+    // O contorno comum recomeça a conta.
+    assert_eq!(searched(&mut edge, &[(&whole, true)]), []);
+    assert_eq!(searched(&mut edge, &[(&img, true); 4]), [2, 3]);
+}
+
+/// A carta que encosta na borda do quadro só se acha com margem em volta, e só vale se o nome sai.
+#[test]
+fn a_card_at_the_edge_counts_only_with_its_name() {
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(40);
+    let drawn = card(Point::new(560.0, 712.0), 1430.0, 0.0);
+    paint(&mut img, &drawn, 210);
+    assert_eq!(find_card(&img), None);
+    // O que se tentou ler, e o que ficou.
+    let read_in = |img: &Image, has_name: bool, low: bool| {
+        let mut tried = Vec::new();
+        // Já é a vez dela: dois quadros sem contorno vieram antes.
+        let mut edge = due();
+        let got = read_at_edge(img, &mut edge, |spot| {
+            tried.push((spot.found, spot.at_edge));
+            let mut name = Part {
+                low,
+                ..Part::default()
+            };
+            if has_name {
+                name.lines.push(line_of("Quiet Harbor"));
+            }
+            Ok((name, Part::default()))
+        });
+        (tried, got.unwrap_or_else(|error| panic!("{error}")).spot)
+    };
+    let read = |img: &Image, has_name| read_in(img, has_name, false);
+    let (tried, spot) = read(&img, true);
+    assert_eq!(tried, [(true, true)]);
+    let far = spot.card.iter().zip(drawn).map(|(a, b)| a.distance(b));
+    let far = far.fold(0.0, f32::max);
+    assert!(far < 12.0, "{:?} e não {drawn:?}", spot.card);
+    let (tried, spot) = read(&img, false);
+    assert_eq!(tried, [(true, true), (false, false)]);
+    assert!(!spot.found && !spot.at_edge);
+    // O nome de baixo pode ser o rodapé.
+    assert_eq!(read_in(&img, true, true).0, [(true, true), (false, false)]);
+
+    // A que não encosta na borda se lê uma vez, com nome ou sem ele. O quadro liso também.
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(40);
+    paint(&mut img, &card(Point::new(560.0, 700.0), 900.0, 0.0), 210);
+    assert_eq!(read(&img, false).0, [(true, false)]);
+    img.data.fill(90);
+    assert_eq!(read(&img, true).0, [(false, false)]);
 }
 
 #[test]
@@ -1352,7 +1450,7 @@ fn another_footer_in_sight_proves_nothing() {
 fn a_small_card_never_enters_alone() {
     let big = |foot: &str| shot("Quiet Harbor", foot);
     let small = |foot: &str| Shot {
-        height: 640.0,
+        height: 590.0,
         ..big(foot)
     };
     let lost = |foot: &str| Shot {
@@ -1393,6 +1491,37 @@ fn a_small_card_never_enters_alone() {
     assert_eq!(notes, [true, false, false]);
 }
 
+/// Entre 600 e 650 pontos: três quadros que digam o mesmo, cada um sozinho.
+#[test]
+fn a_card_a_bit_small_needs_three_frames_that_agree() {
+    let big = |foot: &str| shot("Quiet Harbor", foot);
+    let near = |foot: &str| Shot {
+        height: 620.0,
+        ..big(foot)
+    };
+    let last = |shots: &[Shot]| entries(shots).pop().flatten();
+    let soa = Some("soa 72");
+    assert_eq!(entries(&[near(SOA), near(SOA)]), [const { None }; 2]);
+    assert_eq!(last(&[near(SOA), near(SOA), near(SOA)]).as_deref(), soa);
+    // O bom conta entre os três, e dois bons bastam como sempre.
+    assert_eq!(last(&[near(SOA), big(SOA)]), None);
+    assert_eq!(last(&[near(SOA), big(SOA), near(SOA)]).as_deref(), soa);
+    assert_eq!(last(&[near(SOA), big(SOA), big(SOA)]).as_deref(), soa);
+    // O pequeno demais não conta, e o que diz outra coisa desmente.
+    let small = Shot {
+        height: 590.0,
+        ..big(SOA)
+    };
+    assert_eq!(last(&[near(SOA), near(SOA), small]), None);
+    assert_eq!(last(&[near(NEO), near(SOA), near(SOA), near(SOA)]), None);
+    assert_eq!(last(&[near(NEO), big(SOA), big(SOA)]), None);
+    // Metade do rodapé num quadro e metade no outro não são três quadros iguais.
+    let halves = [near("0072 C"), near("SOA EN"), near("0072 C"), near(SOA)];
+    assert_eq!(last(&halves), None);
+    let steps = steps_of(&mut Session::default(), &[near(SOA)]);
+    assert!(!steps[0].small);
+}
+
 /// A "Quiet Harbor" antiga, em que o rodapé moderno denuncia a proxy.
 fn with_old() -> Fake {
     let mut index = fake();
@@ -1417,7 +1546,7 @@ fn weak_frames_never_mark_a_proxy() {
     let modern = "195/215 C\nOLD EN";
     let strong = |foot: &str| shot("Quiet Harbor", foot);
     let weak = |foot: &str| Shot {
-        height: 640.0,
+        height: 590.0,
         ..strong(foot)
     };
     let last = |shots: &[Shot]| {
@@ -2199,6 +2328,120 @@ fn a_written_proxy_waits_for_the_last_word() {
     assert!(options > 1);
     assert_eq!(marked.len(), options);
     assert!(marked.iter().all(|one| one.ends_with("Certain Printed")));
+}
+
+/// O sinal escrito no rodapé sugere a marca, e nunca a dá como certa.
+#[test]
+fn a_written_sign_only_hints_at_a_proxy() {
+    for text in [
+        "proxiesdouiu",
+        "NOT FOR SALE",
+        "NOTFORSALE",
+        "Not. for sale",
+        "C17-AI-E",
+        "MH2-AI",
+    ] {
+        assert!(hints_proxy(text), "{text}");
+    }
+    for text in [
+        "ORSALE",
+        "FOR SALE",
+        "sale not for",
+        "NOT",
+        "ZNR-BLC-",
+        "MH2-EN",
+        "SHAI-AIR",
+        "Kai-AI",
+        "C17 AI",
+        "PRONIES",
+        "",
+    ] {
+        assert!(!hints_proxy(text), "{text}");
+    }
+    let proxy = |shots: &[Shot]| {
+        let step = steps_of(&mut Session::default(), shots).pop();
+        step.map(|step| step.proxy)
+    };
+    let harbor = |foot: &str| shot("Quiet Harbor", foot);
+    let sale = || harbor("0072 C\nSOA EN\nNOT FOR SALE");
+    assert_eq!(proxy(&[sale()]), Some(Proxy::Once));
+    assert_eq!(proxy(&[sale(), sale(), sale()]), Some(Proxy::Once));
+    // Nem pelo nome, nem pelo rodapé de outra carta, nem com duas cartas à vista, nem na carta seguinte.
+    assert_eq!(proxy(&[shot("Arcane Proxy", SOA)]), Some(Proxy::No));
+    let two = Shot {
+        has_two: true,
+        ..sale()
+    };
+    assert_eq!(proxy(&[harbor(SOA), two]), Some(Proxy::No));
+    let next = || shot("Lantern Keeper", "U 0071\nSOA EN");
+    assert_eq!(proxy(&[sale(), next(), next()]), Some(Proxy::No));
+    // A linha legal tira a sugestão. Dois "Proxy" inteiros dão a certeza, como sempre.
+    let mut session = Session::default();
+    steps_of(&mut session, &[sale(), sale()]);
+    let own = |session: &mut Session, text: &str| {
+        let asked = session.wants_maker();
+        asked.map(|reading| session.push_maker(reading, &line_of(text)))
+    };
+    assert_eq!(own(&mut session, "Wizards of the Coast"), Some(Proxy::No));
+    let mut session = Session::default();
+    steps_of(&mut session, &[harbor(SOA), harbor(SOA)]);
+    assert_eq!(own(&mut session, "proxiesdouiu"), Some(Proxy::Once));
+}
+
+/// Entre 600 e 650 pontos, a marca certa de proxy pede três quadros, como a entrada.
+#[test]
+fn a_card_a_bit_small_needs_three_frames_to_be_a_proxy() {
+    let index = with_old();
+    let (old, modern) = ("195/215 C", "195/215 C\nOLD EN");
+    let last = |height: f32, foots: &[&str]| {
+        let own = |foot: &&str| Shot {
+            height,
+            ..shot("Quiet Harbor", foot)
+        };
+        let shots: Vec<Shot> = foots.iter().map(own).collect();
+        let step = steps_in(&index, &mut Session::default(), &shots).pop();
+        let decision = step.and_then(|step| step.decision);
+        let decision = decision.unwrap_or_else(|| panic!("sem decisão"));
+        let is_entry = matches!(decision.outcome, Outcome::Enter(_));
+        let signs: Vec<_> = decision.proxies.iter().map(|mark| mark.sign).collect();
+        (is_entry, signs)
+    };
+    let (sure, doubt) = (vec![ProxySign::Certain], vec![ProxySign::Doubt]);
+    assert_eq!(last(700.0, &[old, modern, modern]), (true, sure.clone()));
+    assert_eq!(last(620.0, &[old, modern, modern]), (false, doubt.clone()));
+    assert_eq!(last(620.0, &[old, old, modern]), (false, doubt));
+    assert_eq!(last(620.0, &[old, old, old]), (true, Vec::new()));
+    assert_eq!(last(620.0, &[modern; 3]), (true, sure.clone()));
+    assert_eq!(last(620.0, &[old, modern, modern, modern]), (true, sure));
+
+    // Com a carta parada, a pergunta sai no prazo, sem quadro novo. Uma vez só, e o terceiro quadro
+    // ainda traz a certeza.
+    let mut session = Session::default();
+    let own = |foot: &str| Shot {
+        height: 620.0,
+        ..shot("Quiet Harbor", foot)
+    };
+    steps_in(&index, &mut session, &[own(old), own(modern), own(modern)]);
+    let mut late = |ms| {
+        let now = Moment {
+            ms,
+            today: "2026-01-02",
+        };
+        let got = session.answer_late(now, &index, &printing());
+        got.unwrap_or_else(|error| panic!("{error}"))
+    };
+    assert!(late(1_900).is_none());
+    let asked = late(2_000).unwrap_or_else(|| panic!("sem pergunta no prazo"));
+    assert!(asked.is_final && matches!(asked.outcome, Outcome::AskProxy(_)));
+    assert!(late(2_100).is_none());
+    let more = Shot {
+        at_ms: 2_200,
+        ..own(modern)
+    };
+    let step = session.push(more, &index, &printing(), "2026-01-02");
+    let step = step.unwrap_or_else(|error| panic!("{error}"));
+    let decision = step.decision.unwrap_or_else(|| panic!("sem decisão"));
+    assert!(decision.is_final && matches!(decision.outcome, Outcome::Enter(_)));
 }
 
 /// O rodapé moderno numa carta antiga, que só se leu depois de ela entrar.

@@ -1,5 +1,5 @@
 //! O que vale para as próximas cartas da leva: para onde vão, em que estado e o que a pessoa
-//! garante sobre a pilha.
+//! diz da pilha.
 
 use grimorio_core::{
     csv::{CardCondition, CardFinish},
@@ -9,14 +9,14 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     Defaults,
-    batch::{Batch, ENGLISH},
-    view::{Desk, LANGS, finish_name, lang_name},
+    batch::Batch,
+    images::images,
+    view::{Desk, LANGS, finish_name, header, lang_name},
 };
 use crate::{
     add_card::{CONDITIONS, picker},
     failure::is_unsure,
     parts::{Button, ButtonKind},
-    shell::ScreenHeader,
 };
 
 const FINISHES: [(Option<CardFinish>, &str); 3] = [
@@ -25,7 +25,7 @@ const FINISHES: [(Option<CardFinish>, &str); 3] = [
     (None, "Misturadas: pergunto em cada uma"),
 ];
 
-/// "Sem promos · Caixa A · comum · NM". O que muda a leitura vem primeiro.
+/// "Só MH2 · Caixa A · comum · NM". O que muda a leitura vem primeiro.
 pub(super) fn summary(desk: Desk) -> String {
     let batch = desk.batch.read();
     let defaults = batch.defaults();
@@ -44,7 +44,6 @@ pub(super) fn summary(desk: Desk) -> String {
     };
     let set = defaults.set.as_ref();
     let parts = [
-        defaults.no_promos.then(|| "sem promos".to_owned()),
         set.map(|set| format!("só {}", set.to_uppercase())),
         Some(place),
         Some(
@@ -57,7 +56,6 @@ pub(super) fn summary(desk: Desk) -> String {
         defaults
             .lang
             .as_deref()
-            .filter(|lang| *lang != ENGLISH)
             .map(|lang| lang_name(lang).to_owned()),
         defaults.proxy.then(|| "proxies".to_owned()),
     ];
@@ -229,6 +227,8 @@ pub(super) fn terms(desk: Desk) -> AnyView {
         if let Ok(set) = set.with_untracked(|set| read_set(set)) {
             let defaults = Defaults {
                 set,
+                // Uma leva antiga pode tê-la ligada.
+                no_promos: false,
                 ..draft.get_untracked()
             };
             save(desk, defaults, trouble);
@@ -237,8 +237,12 @@ pub(super) fn terms(desk: Desk) -> AnyView {
     let conditions = CONDITIONS.map(|(one, label): (CardCondition, _)| (one, label.to_owned()));
     let finishes = FINISHES.map(|(one, label)| (one, label.to_owned()));
     let langs = LANGS.map(|(code, name)| (Some(code.to_owned()), name.to_owned()));
+    let langs = [(None, "Misturadas: pergunto em cada uma".to_owned())]
+        .into_iter()
+        .chain(langs)
+        .collect();
     view! {
-        <ScreenHeader title="Esta leva" parent="/menus"/>
+        {header("Esta leva")}
         <div class="scan-list scan-terms">
             <p class="unseen scan-title" tabindex="-1">
                 "Esta leva"
@@ -248,21 +252,12 @@ pub(super) fn terms(desk: Desk) -> AnyView {
             {choose("Acabamento", finishes.into(), |now| now.finish, |now, to| now.finish = to, draft)}
             {choose(
                 "Idioma, quando não dá para ler na carta",
-                langs.into(),
+                langs,
                 |now| now.lang.clone(),
                 |now, to| now.lang = to,
                 draft,
             )}
             {tick("São proxies", |now| now.proxy, |now, to| now.proxy = to, draft)}
-            {tick(
-                "Nenhuma é promocional nem reimpressão marcada",
-                |now| now.no_promos,
-                |now, to| now.no_promos = to,
-                draft,
-            )}
-            <p class="scan-place">
-                "Ligue só se nenhuma tem carimbo na figura, data ou nome de evento, nem um pequeno sinal branco no canto de baixo, à esquerda. Eu pergunto menos. Se uma passar, entra com a edição errada."
-            </p>
             <label class="field-label">
                 <span>"Ler só uma edição, pelo código. Vazio lê todas"</span>
                 <input
@@ -277,6 +272,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
                     on:input:target=move |event| set.set(event.target().value())
                 />
             </label>
+            {images(desk)}
         </div>
         <div class="scan-foot">
             <p role="status">{said}</p>

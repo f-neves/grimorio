@@ -915,8 +915,33 @@ impl CardReading {
         let with_name = self.named_frames(print, all, names);
         let is_event = self.has_event && print.kind == PrintKind::Promo;
         !self.denies_total(print)
+            && !self.points_elsewhere(print, all)
             && !with_name.is_empty()
             && (is_event || !frames.is_disjoint(&with_name))
+    }
+
+    /// Algum quadro leu, sem trocar sinal, um número, um código ou um total que é de outra impressão da
+    /// carta e não desta? Aí podem ser duas, e nenhuma é o palpite. Também se o número é o total de
+    /// outra, ou um algarismo só e sem mais nada: os dois são o que sobra de um rodapé cortado.
+    fn points_elsewhere(&self, print: &Print, all: &[Print]) -> bool {
+        let is_other = |is_its: &dyn Fn(&Print) -> bool| !is_its(print) && all.iter().any(is_its);
+        let has_total = |print: &Print, read: &str| {
+            let total = print.printed_total.map(|total| total.to_string());
+            total.as_deref() == Some(read)
+        };
+        let is_apart = |footer: &FooterReading| {
+            let set = footer.set.literal.as_ref();
+            let is_bare = footer.set.is_empty() && footer.total.is_none();
+            footer.number.literal.as_ref().is_some_and(|read| {
+                (is_bare && read.len() == 1)
+                    || (is_bare && all.iter().any(|print| has_total(print, read)))
+                    || is_other(&|print| print.printed_number == *read)
+            }) || set.is_some_and(|read| is_other(&|print| print.printed_set == *read))
+        };
+        let mut read = self.footers.iter().chain(&self.loose);
+        let mut totals = self.totals.keys();
+        read.any(|(footer, _)| is_apart(footer))
+            || totals.any(|read| is_other(&|print| print.printed_total == Some(*read)))
     }
 
     /// As de um código e número, na ordem de [`Self::rank`].
@@ -1727,7 +1752,8 @@ fn one_footer(
         list.add([print.clone()]);
         let is_settled = !read.is_empty() || is_doubtful;
         let is_other_kind = reading.has_event && print.kind != PrintKind::Promo;
-        let is_first_likely = !(is_settled || is_denied || is_other_kind);
+        let is_sure = why == Why::NeedsAnotherFrame && !reading.points_elsewhere(print, &all);
+        let is_first_likely = is_sure && !(is_settled || is_denied || is_other_kind);
         list.add(read);
         list.add(rivals);
         // As que trazem o nome que esta não traz.
@@ -1807,20 +1833,6 @@ fn add_likely(
         list.add(found.into_iter().filter(is_named));
     }
     count(&mut clued, list);
-    // O total lido, ainda que sem o número.
-    let has_total = |print: &&Print| {
-        let total = print.printed_total;
-        total.is_some_and(|total| reading.totals.contains_key(&total))
-    };
-    // A que traz também o número vai na frente: um terreno tem dezenas com o mesmo total.
-    let has_number = |print: &&Print| {
-        let mut footers = reading.footers.iter();
-        footers.any(|(footer, _)| footer.number.literal.as_ref() == Some(&print.printed_number))
-    };
-    let mut same: Vec<_> = own.iter().filter(has_total).collect();
-    same.sort_by_key(|print| !has_number(print));
-    list.add(same.into_iter().cloned());
-    count(&mut clued, list);
     // Só o número, ou só a edição.
     let is_read = |print: &&Print, footer: &FooterReading| {
         let mut sets = footer.set.literal.iter().chain(&footer.set.guesses);
@@ -1830,6 +1842,20 @@ fn add_likely(
     for (footer, _) in &reading.footers {
         list.add(own.iter().filter(|print| is_read(print, footer)).cloned());
     }
+    count(&mut clued, list);
+    // O total lido, ainda que sem o número. Vem depois do número e da edição: um terreno tem dezenas
+    // de impressões com o mesmo total, e elas não deixariam lugar para a do número lido. E só vale o
+    // do quadro que trouxe o nome: o outro pode ser de outra carta.
+    let is_near = |seq: &u64, card: CardNo| {
+        let cards = reading.names.get(seq);
+        cards.is_some_and(|cards| cards.contains_key(&card))
+    };
+    let has_total = |print: &&Print| {
+        let total = print.printed_total;
+        let frames = total.and_then(|total| reading.totals.get(&total));
+        frames.is_some_and(|frames| frames.iter().any(|seq| is_near(seq, print.card)))
+    };
+    list.add(own.iter().filter(has_total).cloned());
     count(&mut clued, list);
     list.add(art.iter().cloned());
     list.add(own);

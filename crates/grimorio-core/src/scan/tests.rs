@@ -659,6 +659,32 @@ fn the_number_goes_before_the_others_of_the_same_total() {
     assert_eq!(prints(&decision)[0], "neo 261");
 }
 
+/// O número lido de uma edição antiga, sem total no índice, não some atrás das que têm o total.
+#[test]
+fn the_others_of_the_total_do_not_push_the_number_out() {
+    let mut index = index();
+    let many = (250..262).map(|number| print(8, "neo", &number.to_string(), 2022));
+    index.prints.extend(many);
+    index.prints.push(print(8, "old", "149", 1993));
+    let reading = reading_of(&index, &[("Endless Reprint", "149/302 L")]);
+    let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+    assert!(!has_entered(&decision));
+    assert_eq!(prints(&decision)[0], "old 149");
+}
+
+/// O total de um quadro sem o nome pode ser de outra carta: não mexe na lista.
+#[test]
+fn the_total_of_a_nameless_frame_orders_nothing() {
+    let mut index = index();
+    index.prints.push(print(8, "neo", "250", 1999));
+    let answer = |footer: &str| {
+        let frames = [("Endless Reprint", ""), ("", footer)];
+        let reading = reading_of(&index, &frames);
+        prints(&reading.decide(at(1_500), &index, &limits(), &[]).unwrap())
+    };
+    assert_eq!(answer("/302"), answer(""));
+}
+
 #[test]
 fn only_the_name() {
     let limits = Limits {
@@ -1349,6 +1375,28 @@ mod codeless {
         }
     }
 
+    /// A foil "149★" é da mesma edição, e a lista não pode deixá-la de fora.
+    #[test]
+    fn the_foil_of_the_same_place_comes_before_the_neighbours() {
+        let mut prints_of = vec![
+            old(13, "ona", "149", "2001-10-01", Some(350)),
+            Print {
+                number: "149★".to_owned(),
+                ..old(13, "ona", "149", "2001-10-01", Some(350))
+            },
+        ];
+        let sets = ["onb", "onc", "ond", "one", "onf", "ong", "onh", "oni"];
+        prints_of.extend(sets.map(|set| old(13, set, "119", "1999-10-04", Some(350))));
+        // Um número igual noutra edição também; se o total dela é outro, não.
+        prints_of.push(old(13, "onj", "149", "1999-10-04", Some(350)));
+        prints_of.push(old(13, "onk", "149", "1999-10-04", Some(249)));
+        let index = with(prints_of, "2026-01-01");
+        let decision = read(&index, &[("War Hammer", LINE)], &limits());
+        assert_eq!(decision.why, Why::NearPrinting);
+        let first = ["ona 149", "ona 149★", "onj 149", "onb 119"];
+        assert_eq!(prints(&decision)[..4], first);
+    }
+
     #[test]
     fn a_promo_of_unknown_total_is_a_neighbour() {
         let promo = Print {
@@ -1361,7 +1409,7 @@ mod codeless {
         let decision = read(&index, &frames, &limits());
         assert_eq!(decision.why, Why::NearPrinting);
         assert_eq!(prints(&decision), ["ona 149", "f15 119"]);
-        assert!(decision.is_first_likely, "a outra só com um sinal trocado");
+        assert!(!decision.is_first_likely, "a vizinha a um sinal é dúvida");
     }
 
     #[test]
@@ -3303,6 +3351,12 @@ mod order {
         let total = [(name, "/302")];
         let (list, is_likely, _) = read(&index(), &total, &limits());
         assert_eq!((&*list[0], is_likely), ("neo 135", true));
+        // Outro quadro leu o número, ou o código, de outra impressão da carta: podem ser duas.
+        for other in ["0919", "E1X • EN"] {
+            let frames = [(name, "/302"), (name, other)];
+            let (_, is_likely, _) = read(&index(), &frames, &limits());
+            assert!(!is_likely, "{other}");
+        }
         // O total veio num quadro sem o nome: pode ser de outra carta.
         let apart = [(name, ""), ("", "/302")];
         let (list, is_likely, _) = read(&index(), &apart, &limits());

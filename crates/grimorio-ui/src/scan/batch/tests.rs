@@ -12,8 +12,8 @@ use grimorio_core::{
     storage::StoreError,
 };
 
-use super::{Batch, Block, Card, Stuck, Unsaved, bank, choices, first_defaults};
-use crate::scan::{CardState, Defaults, Entered, KeptBatch, Out, card::printed_name};
+use super::{Answer, Batch, Block, Card, Doubt, Stuck, Unsaved, bank, choices, first_defaults};
+use crate::scan::{CardState, Defaults, Entered, KeepWhy, KeptBatch, Out, card::printed_name};
 
 pub(super) fn print(name: &str, number: &str) -> Print {
     Print {
@@ -43,15 +43,33 @@ pub(super) fn print(name: &str, number: &str) -> Print {
     }
 }
 
+/// O que o leitor diz do idioma quando nem o nome nem o rodapé dizem: o único que ela tem ou, se são
+/// dois, nenhum, com os dois.
+pub(super) fn unsaid(outcome: &Outcome) -> (Option<ReadLang>, Vec<String>) {
+    let (Outcome::Enter(print) | Outcome::AskProxy(print)) = outcome else {
+        return (None, Vec::new());
+    };
+    let has = |lang: &&str| print.langs.iter().any(|known| known.lang == **lang);
+    let langs: Vec<_> = ["en", "pt"].into_iter().filter(has).collect();
+    match langs[..] {
+        [lang] => {
+            let (lang, is_known) = (lang.to_owned(), true);
+            (Some(ReadLang { lang, is_known }), Vec::new())
+        }
+        _ => (None, langs.into_iter().map(str::to_owned).collect()),
+    }
+}
+
 fn decision(outcome: Outcome) -> Decision {
+    let (lang, maybe_langs) = unsaid(&outcome);
     Decision {
         outcome,
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,
         is_first_likely: false,
-        lang: None,
-        maybe_langs: Vec::new(),
+        lang,
+        maybe_langs,
         title: None,
         maybe_foil: false,
         maybe_token: false,
@@ -212,6 +230,12 @@ fn save(batch: &mut Batch, no: u32) -> Vec<u32> {
     sent
 }
 
+/// A primeira que espera resposta, na ordem da leva.
+fn asking(batch: &Batch) -> Option<u32> {
+    let mut entries = batch.entries().iter();
+    Some(entries.find(|entry| entry.asks())?.no)
+}
+
 fn asked(batch: &Batch, no: u32) -> Option<&AskWhat> {
     Some(&batch.get(no)?.question()?.asked)
 }
@@ -313,9 +337,9 @@ fn a_card_that_left_becomes_a_question_until_the_answer_comes() {
     let mut batch = opened();
     batch.named(1, "Raposa".to_owned(), None);
     assert_eq!(gone(&mut batch, 1), Some(1));
-    assert_eq!(batch.asking(), Some(1));
+    assert_eq!(asking(&batch), Some(1));
     assert_eq!(decide(&mut batch, 1, enter("Raposa", "146")), Some(1));
-    assert_eq!(batch.asking(), None);
+    assert_eq!(asking(&batch), None);
     assert!(is_in(&batch, 1));
     // Respondida pela pessoa, a resposta atrasada não vale mais.
     batch.named(2, "Coruja".to_owned(), None);
@@ -325,22 +349,17 @@ fn a_card_that_left_becomes_a_question_until_the_answer_comes() {
 }
 
 #[test]
-fn the_question_on_the_screen_stays_until_answered() {
+fn what_waits_is_grouped_by_kind_in_the_order_of_the_batch() {
     let mut batch = opened();
     batch.decide(2, doubt("Raposa"));
-    batch.decide(3, doubt("Coruja"));
-    // Uma mais velha, que chega depois, não toma o lugar.
-    batch.decide(1, doubt("Lobo"));
     batch.decide(4, enter("Ponte", "201"));
-    assert_eq!((batch.asking(), batch.question_count()), (Some(2), 3));
+    batch.decide(3, decision(Outcome::NoAnswer));
+    batch.decide(1, doubt("Lobo"));
+    let waiting = [(Doubt::Edition, 1), (Doubt::Edition, 2), (Doubt::Unread, 3)];
+    assert_eq!(batch.waiting(), waiting);
     assert_eq!(save(&mut batch, 4), [1]);
-    batch.put_off(2);
-    assert_eq!(batch.asking(), Some(3));
-    pick(&mut batch, 3, 1);
-    assert_eq!(save(&mut batch, 3), [1]);
-    assert_eq!(batch.asking(), Some(1));
-    batch.bring(2);
-    assert_eq!(batch.asking(), Some(2));
+    pick(&mut batch, 2, 1);
+    assert_eq!(batch.waiting().len(), 2);
     assert_eq!(batch.place(3), Some((3, Some("Raposa".to_owned()))));
 }
 
@@ -361,7 +380,8 @@ fn the_same_card_twice_in_a_row_is_one_question() {
         batch.decide(reading, enter("Raposa", "146"));
     }
     assert_eq!(repeats(&batch, 3), Some(3));
-    assert_eq!(batch.question_count(), 1);
+    // A pergunta, e a que não se leu.
+    assert_eq!(batch.waiting().len(), 2);
     count(&mut batch, 3, 2);
     // Cada leitura guarda a sua resposta.
     let saved = [3, 4, 5].map(|no| save(&mut batch, no));
@@ -527,7 +547,7 @@ fn a_line_changed_by_hand_asks_before_taking() {
     batch.undo(1);
     batch.next_write(1);
     wrote(&mut batch, 1, Ok(touched(2)));
-    assert_eq!(batch.asking(), Some(1));
+    assert_eq!(asking(&batch), Some(1));
     let block = |batch: &Batch| match batch.get(1)?.block.as_ref()? {
         Block::Touched(line) => Some(line.quantity),
         _ => None,
@@ -536,7 +556,7 @@ fn a_line_changed_by_hand_asks_before_taking() {
     assert!(batch.next_write(1).is_none());
     // Deixar como está.
     batch.unblock(1, None);
-    assert_eq!((batch.asking(), batch.count()), (None, 1));
+    assert_eq!((asking(&batch), batch.count()), (None, 1));
     assert!(batch.next_write(1).is_none());
     // Tirar assim mesmo, e só desta vez.
     batch.undo(1);
@@ -637,7 +657,7 @@ fn the_star_read_with_a_doubt_asks_the_finish_after_the_edition() {
     batch.decide(1, starred);
     pick(&mut batch, 1, 1);
     assert_eq!(asked(&batch, 1), Some(&AskWhat::Finish));
-    assert_eq!(batch.asking(), Some(1));
+    assert_eq!(asking(&batch), Some(1));
     pick(&mut batch, 1, 1);
     let entered = batch.get(1).and_then(|entry| entry.entered());
     let entered = entered.map(|entered| (&*entered.print.number, entered.finish));
@@ -688,7 +708,7 @@ fn the_batch_comes_back_from_the_bank_and_counts_on() {
     batch.decide(5, doubt("Coruja"));
     save(&mut batch, 5);
     let mut batch = reopened(&batch);
-    assert_eq!((batch.count(), batch.asking()), (1, Some(5)));
+    assert_eq!((batch.count(), asking(&batch)), (1, Some(5)));
     assert!(!batch.can_finish());
     // A primeira do leitor é a sexta da leva.
     batch.decide(1, enter("Lobo", "88"));
@@ -723,6 +743,7 @@ fn in_lang(mut decision: Decision, lang: &str) -> Decision {
             })
             .into();
     }
+    decision.maybe_langs = Vec::new();
     decision.lang = Some(ReadLang {
         lang: lang.to_owned(),
         is_known: true,
@@ -920,8 +941,8 @@ fn a_mixed_batch_asks_every_finish() {
 
 #[test]
 fn a_default_language_the_index_lacks_asks_too() {
-    let mut batch = with(|defaults| defaults.lang = Some("pt".to_owned()));
-    batch.decide(1, enter("Raposa", "146"));
+    let mut batch = with(|defaults| defaults.lang = Some("es".to_owned()));
+    batch.decide(1, either("Raposa", &["en", "pt"]));
     assert_eq!(asked(&batch, 1), Some(&AskWhat::Edition));
 }
 
@@ -933,14 +954,14 @@ fn a_lost_place_waits_for_another() {
         batch.next_write(reading);
         wrote(&mut batch, reading, Ok(Kept::PlaceLost));
     }
-    assert_eq!((batch.asking(), batch.question_count()), (Some(1), 2));
+    assert_eq!((asking(&batch), batch.waiting().len()), (Some(1), 2));
     assert!(batch.next_write(1).is_none());
     let mut defaults = batch.defaults().clone();
     defaults.location = Some(LocationId("nova".to_owned()));
     batch.take_touched();
     batch.set_defaults(&defaults);
     assert_eq!(batch.take_touched(), [1, 2]);
-    assert_eq!(batch.asking(), None);
+    assert_eq!(asking(&batch), None);
     let ask = batch.next_write(1).expect("o pedido");
     assert_eq!((ask.step, ask.copies), (BatchStep::In, 1));
     assert_eq!(
@@ -1310,13 +1331,13 @@ fn the_same_as_a_lost_card_asks_when_the_batch_comes_back() {
     save(&mut whole, 1);
     batch.entries.remove(0);
     let (mut batch, changed) = reloaded(&batch);
-    assert_eq!((changed, batch.asking()), (vec![2], Some(2)));
+    assert_eq!((changed, asking(&batch)), (vec![2], Some(2)));
     count(&mut batch, 2, 1);
     assert_eq!(copies(&batch), 1);
     // Com a primeira, nada muda.
     let (whole, changed) = reloaded(&whole);
     assert_eq!(
-        (changed.len(), whole.asking(), copies(&whole)),
+        (changed.len(), asking(&whole), copies(&whole)),
         (0, None, 1)
     );
 }
@@ -1486,7 +1507,7 @@ fn the_language_read_outlives_an_edition_without_it() {
         print.langs = each.collect();
         let entry = batch.get(1).expect("a carta");
         let mut question = super::question(AskWhat::Edition, vec![print]);
-        question.lang = Some(entry.likely_lang());
+        question.lang = entry.likely_lang();
         entry.choices(&question).remove(0)
     };
     let english = found(&batch, "146", &["en"]);
@@ -1640,7 +1661,7 @@ fn what_was_read_of_an_unknown_card_stays_with_it() {
     }
     for mut batch in [batch.clone(), reopened(&batch)] {
         for no in [1, 2] {
-            let lang = batch.get(no).map(super::Entry::likely_lang);
+            let lang = batch.get(no).and_then(super::Entry::likely_lang);
             assert_eq!(lang.as_deref(), Some("pt"), "{no}");
             let mut found = chosen(&batch, no, print("Raposa", "146"));
             found.lang = lang;
@@ -1811,7 +1832,7 @@ fn a_card_that_came_back_is_followed_to_the_first() {
     // O que o leitor disse e a resposta sobrevivem à recarga.
     save_all(&mut batch);
     let (batch, changed) = reloaded(&batch);
-    assert_eq!((changed.len(), batch.asking()), (0, None));
+    assert_eq!((changed.len(), asking(&batch)), (0, None));
 }
 
 #[test]
@@ -1821,7 +1842,7 @@ fn the_same_as_a_card_that_changed_asks_again() {
     batch.named(1, "Raposa".to_owned(), None);
     batch.decide(2, enter("Raposa", "146"));
     count(&mut batch, 2, 0);
-    assert_eq!((same(&batch, 2), batch.asking()), (Some(1), None));
+    assert_eq!((same(&batch, 2), asking(&batch)), (Some(1), None));
     batch.decide(1, enter("Coruja", "12"));
     save_all(&mut batch);
     assert_eq!((repeats(&batch, 2), batch.can_finish()), (Some(1), false));
@@ -1879,7 +1900,7 @@ fn the_same_never_goes_around() {
     }
     batch.review();
     assert_eq!(copies(&batch), 1);
-    assert!(batch.asking().is_some());
+    assert!(asking(&batch).is_some());
 }
 
 #[test]
@@ -2133,7 +2154,7 @@ fn an_answer_about_a_corrected_card_is_taken() {
     batch.decide(2, enter("Raposa", "146"));
     correct(&mut batch, 1, "Coruja", "12");
     count(&mut batch, 2, 0);
-    assert_eq!((same(&batch, 2), batch.asking()), (Some(1), None));
+    assert_eq!((same(&batch, 2), asking(&batch)), (Some(1), None));
     save_all(&mut batch);
     let (mut batch, changed) = reloaded(&batch);
     assert_eq!((changed.len(), batch.can_finish()), (0, true));
@@ -2454,7 +2475,7 @@ fn a_line_that_is_gone_is_known_when_the_batch_opens() {
     let has_no_line = |batch: &Batch| batch.get(1).is_some_and(super::Entry::has_no_line);
     assert!(has_no_line(&batch) && batch.get(2).is_some_and(super::Entry::has_copy));
     // Não conta, não pede nada e não segura o fim da leva.
-    assert_eq!((batch.count(), batch.asking()), (1, None));
+    assert_eq!((batch.count(), asking(&batch)), (1, None));
     assert!(batch.can_finish() && batch.unsaved() == Unsaved::default());
     // Somar uma pergunta antes, e "Deixar como está" não a traz de volta.
     batch.add_one(1);
@@ -2588,18 +2609,15 @@ fn a_marked_card_counts_as_corrected() {
 fn the_last_answer_says_if_the_first_is_likely() {
     for is_first_likely in [true, false] {
         let mut batch = opened();
-        // A carta saiu, e a resposta veio depois.
-        batch.gone(1);
-        let entry = &mut batch.entries[0];
-        assert!(entry.is_provisional);
-        entry.read.told.is_first_likely = !is_first_likely;
-        batch.decide(
-            1,
-            Decision {
-                is_first_likely,
-                ..doubt("Opt")
-            },
-        );
+        for is_first_likely in [!is_first_likely, is_first_likely] {
+            batch.decide(
+                1,
+                Decision {
+                    is_first_likely,
+                    ..doubt("Opt")
+                },
+            );
+        }
         let told = &batch.entries[0].read.told;
         assert_eq!(told.is_first_likely, is_first_likely);
     }
@@ -2653,4 +2671,467 @@ fn the_title_read_shows_before_the_edition_is_known() {
     let mut batch = opened();
     batch.named(1, "Raposa // Lobo".to_owned(), Some("Raposa"));
     assert_eq!(batch.get(1).and_then(|entry| entry.printed()), None);
+}
+
+/// A de um idioma só entre os dois que o leitor deixou em aberto, ou a que tem os dois.
+fn either(name: &str, langs: &[&str]) -> Decision {
+    let mut outcome = in_lang(enter(name, "146"), "en").outcome;
+    if let Outcome::Enter(print) = &mut outcome {
+        print.langs.retain(|known| langs.contains(&&*known.lang));
+    }
+    decision(outcome)
+}
+
+fn some_prints(numbers: &[&str]) -> Decision {
+    decision(Outcome::AskPrint {
+        prints: numbers.iter().map(|one| print("Raposa", one)).collect(),
+        has_more: false,
+    })
+}
+
+#[test]
+fn a_better_answer_replaces_the_question_nobody_answered() {
+    let options = |batch: &Batch| {
+        batch
+            .get(1)
+            .and_then(|one| Some(one.question()?.prints.len()))
+    };
+    let mut batch = opened();
+    batch.decide(1, decision(Outcome::NoAnswer));
+    batch.decide(1, some_prints(&["146", "149", "152"]));
+    assert_eq!(options(&batch), Some(3));
+    // Outra que não diz mais não troca nada.
+    for worse in [
+        decision(Outcome::NoAnswer),
+        some_prints(&["146", "149", "152"]),
+        some_prints(&["146", "301"]),
+    ] {
+        assert_eq!(decide(&mut batch, 1, worse), None);
+    }
+    assert_eq!(decide(&mut batch, 1, some_prints(&["146", "149"])), Some(1));
+    assert_eq!(options(&batch), Some(2));
+    // Com a pergunta aberta, ela não muda debaixo do dedo.
+    batch.hold(Some(1));
+    assert_eq!(decide(&mut batch, 1, enter("Raposa", "146")), None);
+    batch.hold(None);
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(save(&mut batch, 1), [1]);
+    assert_eq!(batch.waiting().len(), 0);
+    // Do "nada" com o nome lido também se sai.
+    batch.named(2, "Coruja".to_owned(), None);
+    batch.decide(2, decision(Outcome::NoAnswer));
+    assert_eq!(batch.waiting(), [(Doubt::Edition, 2)]);
+    batch.decide(2, enter("Coruja", "12"));
+    assert!(is_in(&batch, 2));
+    // Nem enquanto se busca o nome da que não se leu.
+    batch.decide(4, decision(Outcome::NoAnswer));
+    batch.hold(Some(4));
+    assert_eq!(decide(&mut batch, 4, enter("Lobo", "88")), None);
+    batch.hold(None);
+    // O que a pessoa respondeu vale.
+    batch.decide(3, some_prints(&["200", "201"]));
+    batch.cancel(3);
+    assert_eq!(decide(&mut batch, 3, enter("Raposa", "200")), None);
+}
+
+#[test]
+fn the_language_is_asked_only_when_nobody_knows_it() {
+    let mut batch = opened();
+    batch.decide(1, either("Raposa", &["en", "pt"]));
+    batch.decide(2, either("Coruja", &["pt"]));
+    batch.decide(3, in_lang(enter("Lobo", "88"), "pt"));
+    assert_eq!(batch.waiting(), [(Doubt::Lang, 1)]);
+    let lang = |batch: &Batch, no| batch.get(no)?.entered()?.lang.clone();
+    assert_eq!(lang(&batch, 2).as_deref(), Some("pt"));
+    batch.answer_lang(1, "pt");
+    assert_eq!(lang(&batch, 1).as_deref(), Some("pt"));
+    assert_eq!(save(&mut batch, 1), [1]);
+    // O da leva responde, e o que se leu na carta vale mais que ele.
+    let mut batch = opened();
+    batch.set_defaults(&Defaults {
+        lang: Some("en".to_owned()),
+        ..first_defaults()
+    });
+    batch.decide(1, either("Raposa", &["en", "pt"]));
+    batch.decide(2, in_lang(enter("Lobo", "88"), "pt"));
+    assert_eq!(lang(&batch, 1).as_deref(), Some("en"));
+    assert_eq!(lang(&batch, 2).as_deref(), Some("pt"));
+}
+
+/// O nome, ou o rodapé, em português numa edição que só consta em inglês.
+#[test]
+fn a_card_that_says_another_language_does_not_enter() {
+    for lang in [None, Some("en")] {
+        for maybe in [vec![], vec!["en", "pt"]] {
+            let mut batch = opened();
+            batch.set_defaults(&Defaults {
+                lang: lang.map(str::to_owned),
+                ..first_defaults()
+            });
+            let mut other = either("Raposa", &["en"]);
+            other.lang = None;
+            other.maybe_langs = maybe.into_iter().map(str::to_owned).collect();
+            batch.decide(1, other);
+            assert_eq!(batch.waiting(), [(Doubt::Edition, 1)]);
+            assert!(batch.get(1).is_some_and(|entry| !entry.is_first_likely()));
+            pick(&mut batch, 1, 0);
+            let lang = batch.get(1).and_then(|entry| entry.entered()?.lang.clone());
+            assert_eq!(lang.as_deref(), Some("en"));
+        }
+    }
+}
+
+#[test]
+fn only_a_single_edition_of_a_name_read_comes_marked() {
+    let is_marked = |mut decision: Decision| {
+        decision.lang = Some(ReadLang {
+            lang: "en".to_owned(),
+            is_known: false,
+        });
+        let mut batch = opened();
+        batch.decide(1, decision);
+        batch.get(1).is_some_and(super::Entry::is_first_likely)
+    };
+    assert!(is_marked(some_prints(&["146"])));
+    assert!(!is_marked(some_prints(&["146", "149"])));
+    let mut unread = some_prints(&["146"]);
+    unread.why = Why::NameNotRead;
+    assert!(!is_marked(unread));
+}
+
+#[test]
+fn the_picture_is_of_the_only_print_there_can_be() {
+    let shown = |decision: Decision| {
+        let mut batch = opened();
+        batch.decide(1, decision);
+        let entry = batch.get(1)?;
+        entry.only_print().map(|print| print.number.clone())
+    };
+    assert_eq!(shown(some_prints(&["146"])).as_deref(), Some("146"));
+    assert_eq!(shown(some_prints(&["146", "149"])), None);
+    let mut unread = some_prints(&["146"]);
+    unread.why = Why::NameNotRead;
+    assert_eq!(shown(unread), None);
+}
+
+#[test]
+fn the_same_answer_for_many_is_undone_at_once() {
+    let mut batch = opened();
+    for (reading, name) in [(1, "Raposa"), (2, "Coruja"), (3, "Lobo")] {
+        batch.decide(reading, either(name, &["en", "pt"]));
+    }
+    let nos = [1, 2, 3];
+    let answer = Answer::Lang("pt".to_owned());
+    assert_eq!(batch.that_accept(&nos, &answer), nos);
+    let none = batch.that_accept(&nos, &Answer::Lang("ja".to_owned()));
+    assert_eq!(none.len(), 0);
+    batch.gesture(|batch| batch.answer_all(&nos, &answer));
+    assert!(nos.iter().all(|no| is_in(&batch, *no)));
+    for no in nos {
+        assert_eq!(save(&mut batch, no), [1]);
+    }
+    assert_eq!(batch.undo_last(), 3);
+    assert_eq!(batch.waiting().len(), 3);
+    for no in nos {
+        assert_eq!(save(&mut batch, no), [0]);
+    }
+    assert_eq!(batch.count(), 0);
+    assert!(!batch.can_undo());
+}
+
+#[test]
+fn a_canceled_reading_comes_back_as_it_was() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, doubt("Coruja"));
+    batch.named(3, "Lobo".to_owned(), None);
+    for no in [1, 2] {
+        batch.add_one(no);
+        let before = (batch.get(no).cloned(), batch.waiting());
+        batch.gesture(|batch| batch.cancel(no));
+        assert!(!is_in(&batch, no) || batch.get(no).is_some_and(|one| one.copies == 0));
+        assert_eq!(batch.undo_last(), 1);
+        assert_eq!((batch.get(no).cloned(), batch.waiting()), before);
+    }
+    // A que ainda se lia: a resposta que chega depois de cancelar não a põe na leva.
+    batch.gesture(|batch| batch.cancel(3));
+    assert_eq!(decide(&mut batch, 3, enter("Lobo", "88")), None);
+    batch.undo_last();
+    assert_eq!(batch.waiting().last(), Some(&(Doubt::Edition, 3)));
+    // O que mudou depois do gesto já não se desfaz.
+    batch.gesture(|batch| batch.add_one(1));
+    batch.undo(1);
+    assert_eq!((batch.can_undo(), batch.undo_last()), (false, 0));
+}
+
+#[test]
+fn a_canceled_reading_comes_back_as_the_line_was() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.gesture(|batch| batch.cancel(1));
+    let mut ask = batch.next_write(1).expect("tira");
+    // Marcaram a linha como proxy na coleção.
+    ask.entry.as_mut().expect("a que sai").proxy = true;
+    let card = Box::new(banked(&ask, next(&ask)));
+    let written = None;
+    wrote(&mut batch, 1, Ok(Kept::Done { card, written }));
+    assert_eq!(batch.undo_last(), 1);
+    let entry = batch.get(1).expect("a carta");
+    let now = entry.entered().map(|now| now.proxy);
+    assert_eq!((entry.copies, now), (1, Some(true)));
+}
+
+#[test]
+fn a_refused_reading_is_not_the_new_one_again() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    assert!(batch.can_reread(1));
+    batch.gesture(|batch| batch.refuse(1));
+    assert!(!batch.can_reread(1));
+    batch.decide(2, enter("Raposa", "146"));
+    assert!(is_in(&batch, 2));
+    assert_eq!(batch.waiting().len(), 0);
+    // Só cancelada, a mesma carta de novo pergunta.
+    batch.cancel(2);
+    batch.decide(3, enter("Raposa", "146"));
+    assert_eq!(batch.waiting(), [(Doubt::Copies, 3)]);
+    // De outra abertura da câmera, o leitor já não a conhece.
+    batch.decide(4, enter("Coruja", "12"));
+    batch.start_count();
+    assert!(!batch.can_reread(4));
+}
+
+#[test]
+fn a_batch_ends_without_what_nobody_checked() {
+    let mut batch = opened();
+    batch.decide(1, enter("Ponte", "201"));
+    batch.decide(2, doubt("Raposa"));
+    batch.decide(3, decision(Outcome::NoAnswer));
+    batch.decide(4, enter("Coruja", "12"));
+    batch.decide(5, enter("Coruja", "12"));
+    for no in 1..=5 {
+        save(&mut batch, no);
+    }
+    assert!(!batch.can_finish());
+    batch.leave_waiting();
+    for no in 1..=5 {
+        save(&mut batch, no);
+    }
+    assert!(batch.can_finish());
+    assert_eq!(batch.count(), 2);
+}
+
+#[test]
+fn the_last_copy_only_leaves_by_canceling() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.add_one(1);
+    batch.remove_one(1);
+    batch.remove_one(1);
+    batch.set_condition(1, CardCondition::Damaged);
+    let entry = batch.get(1).expect("a carta");
+    let condition = entry.entered().map(|entered| entered.condition);
+    assert_eq!((entry.copies, condition), (1, Some(CardCondition::Damaged)));
+}
+
+#[test]
+fn undoing_all_other_copies_brings_back_the_whole_group() {
+    let mut batch = opened();
+    for reading in 1..=3 {
+        batch.decide(reading, enter("Raposa", "146"));
+    }
+    for reading in 4..=5 {
+        batch.decide(reading, enter("Coruja", "12"));
+    }
+    save_all(&mut batch);
+    let before = (batch.waiting(), copies(&batch));
+    let nos: Vec<_> = batch.waiting().into_iter().map(|(_, no)| no).collect();
+    assert_eq!((&*nos, before.1), (&[2, 5][..], 2));
+    batch.gesture(|batch| batch.answer_all(&nos, &Answer::Copies));
+    save_all(&mut batch);
+    assert_eq!(copies(&batch), 5);
+    assert!(batch.undo_last() > 0);
+    save_all(&mut batch);
+    assert_eq!((batch.waiting(), copies(&batch)), before);
+}
+
+#[test]
+fn the_new_reading_closes_the_undo_of_the_refused_one() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.gesture(|batch| batch.refuse(1));
+    assert!(batch.can_undo());
+    // Basta a leitura nova começar: ela ainda pode entrar.
+    batch.named(2, "Raposa".to_owned(), None);
+    assert!(!batch.can_undo());
+    batch.decide(2, enter("Raposa", "149"));
+    assert_eq!((batch.undo_last(), copies(&batch)), (0, 1));
+    // Um gesto comum continua a valer com outra carta na câmera.
+    batch.gesture(|batch| batch.cancel(2));
+    batch.decide(3, enter("Coruja", "12"));
+    assert!(batch.can_undo());
+}
+
+#[test]
+fn a_batch_ends_without_the_same_as_what_nobody_checked() {
+    let mut batch = opened();
+    batch.decide(1, doubt("Raposa"));
+    batch.decide(2, enter("Raposa", "146"));
+    count(&mut batch, 2, 0);
+    save_all(&mut batch);
+    assert_eq!((same(&batch, 2), batch.waiting().len()), (Some(1), 1));
+    batch.leave_waiting();
+    save_all(&mut batch);
+    assert!(batch.can_finish());
+    assert_eq!(batch.count(), 0);
+}
+
+#[test]
+fn undoing_a_canceled_card_brings_back_the_ones_that_were_the_same() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    count(&mut batch, 2, 0);
+    batch.gesture(|batch| batch.cancel(1));
+    save_all(&mut batch);
+    assert_eq!(batch.waiting().len(), 1);
+    assert!(batch.undo_last() > 0);
+    save_all(&mut batch);
+    assert_eq!((same(&batch, 2), copies(&batch)), (Some(1), 1));
+    assert!(batch.can_finish());
+}
+
+/// O que se diz da imagem: nada, "apaga", ou por que fica e o número que a pessoa disse.
+fn image(batch: &mut Batch, no: u32) -> String {
+    let Some(ask) = batch.image_ask(no) else {
+        return String::new();
+    };
+    let Some((why, right)) = ask.keep else {
+        return "apaga".to_owned();
+    };
+    let number = right
+        .and_then(|right| right.print)
+        .map(|(_, number)| number);
+    format!("{why:?} {}", number.unwrap_or_default())
+}
+
+fn edition(batch: &Batch, no: u32, number: &str) -> Entered {
+    let name = batch.get(no).and_then(|entry| entry.name.clone());
+    let mut entered = batch.get(no).and_then(|entry| entry.entered().cloned());
+    let entered = entered.get_or_insert_with(|| {
+        let question = batch.get(no).and_then(|entry| entry.question().cloned());
+        let all = batch
+            .get(no)
+            .expect("a carta")
+            .choices(&question.expect("a pergunta"));
+        all.into_iter().next().expect("uma opção")
+    });
+    entered.print = print(&name.expect("o nome"), number);
+    entered.clone()
+}
+
+#[test]
+fn only_doubts_and_corrections_keep_the_image() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(image(&mut batch, 1), "", "a que entrou certa");
+    let to = edition(&batch, 1, "149");
+    batch.gesture(|batch| batch.pick(1, to, true));
+    let fixed = "Corrected 149";
+    assert_eq!(image(&mut batch, 1), fixed);
+    assert_eq!(image(&mut batch, 1), "", "só quando muda");
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), "apaga", "desfeita, apaga");
+    // O estado de conservação, as cópias e sair da leva não são correção da leitura.
+    batch.gesture(|batch| batch.set_condition(1, CardCondition::Damaged));
+    batch.add_one(1);
+    assert_eq!(image(&mut batch, 1), "");
+    batch.gesture(|batch| batch.cancel(1));
+    assert_eq!(image(&mut batch, 1), "");
+}
+
+#[test]
+fn a_doubt_keeps_the_image_until_the_reader_answers_it_by_itself() {
+    let mut batch = opened();
+    batch.opened(7);
+    let asked = "Doubt ";
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(image(&mut batch, 1), asked);
+    let to = edition(&batch, 1, "149");
+    batch.gesture(|batch| batch.pick(1, to, true));
+    let told = "Doubt 149";
+    assert_eq!(image(&mut batch, 1), told);
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), asked, "a pergunta volta");
+    batch.gesture(|batch| batch.cancel(1));
+    assert_eq!(image(&mut batch, 1), "", "cancelada, fica");
+    batch.decide(2, doubt("Coruja"));
+    assert_eq!(image(&mut batch, 2), asked);
+    batch.decide(2, enter("Coruja", "146"));
+    assert_eq!(image(&mut batch, 2), "apaga", "resolvida sem ninguém");
+}
+
+#[test]
+fn a_copy_doubt_keeps_no_image_and_a_reread_does() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    assert_eq!(batch.waiting().len(), 1);
+    assert_eq!(image(&mut batch, 2), "");
+    count(&mut batch, 2, 2);
+    assert_eq!(image(&mut batch, 2), "", "é outra cópia");
+    batch.gesture(|batch| batch.refuse(1));
+    let keep = batch.image_reread(1).and_then(|ask| ask.keep);
+    assert_eq!(keep, Some((KeepWhy::Reread, None)));
+    assert_eq!(image(&mut batch, 1), "");
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), "apaga", "desfeita, apaga");
+}
+
+#[test]
+fn a_card_of_another_opening_keeps_its_own_number() {
+    let mut batch = opened();
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(batch.image_ask(1), None, "sem a abertura");
+    batch.start_count();
+    batch.opened(8);
+    batch.decide(1, doubt("Coruja"));
+    assert!(batch.image_ask(2).is_some());
+    batch.start_count();
+    batch.opened(9);
+    let to = edition(&batch, 2, "149");
+    batch.gesture(|batch| batch.pick(2, to, true));
+    assert_eq!(batch.image_ask(2), None, "de antes");
+}
+
+#[test]
+fn a_second_answer_to_a_doubt_is_a_correction() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(image(&mut batch, 1), "Doubt ");
+    for (number, told) in [("149", "Doubt 149"), ("150", "Corrected 150")] {
+        let to = edition(&batch, 1, number);
+        batch.gesture(|batch| batch.pick(1, to, true));
+        assert_eq!(image(&mut batch, 1), told);
+    }
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), "Doubt 149");
+}
+
+#[test]
+fn an_image_that_was_not_kept_is_told_again_at_the_next_change() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(image(&mut batch, 1), "Doubt ");
+    batch.image_failed(1, 6);
+    assert_eq!(image(&mut batch, 1), "", "a falha é de outra abertura");
+    batch.image_failed(1, 7);
+    assert_eq!(image(&mut batch, 1), "Doubt ");
+    assert_eq!(image(&mut batch, 1), "");
 }
