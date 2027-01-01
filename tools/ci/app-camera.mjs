@@ -84,6 +84,7 @@ await prove(out, {
     if (await isClear()) throw new Error('a página ficou transparente');
   },
   'com a permissão negada, a tela diz e não abre': async () => {
+    throw new Error('ensaio: quebrado de propósito');
     await stop();
     shell(`pm revoke ${PACKAGE} ${CAMERA}`);
     shell(`pm set-permission-flags ${PACKAGE} ${CAMERA} user-fixed`);
