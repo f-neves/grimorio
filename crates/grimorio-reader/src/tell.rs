@@ -50,6 +50,10 @@ pub struct Teller {
     newest: u64,
     is_named: bool,
     is_answered: bool,
+    /// O de [`Step::has_card`].
+    has_card: bool,
+    /// O "nada" que o prazo deu antes de haver sinal de carta.
+    unsaid: Option<Decision>,
     /// As impressões da última palavra, pela edição e pelo número.
     prints: Vec<(String, String)>,
     /// O que a tela já sabe delas.
@@ -75,6 +79,7 @@ impl Teller {
             let (reading, from) = (step.reading, step.unbroken_from);
             news.push(News::Unbroken { reading, from });
         }
+        self.has_card = step.has_card;
         let hint = match () {
             () if step.change == Change::Gone => None,
             () if step.crowded => Some(Hint::TwoCards),
@@ -90,12 +95,25 @@ impl Teller {
         if let Some(decision) = step.decision {
             news.extend(self.decided(decision));
         }
+        if self.has_card
+            && let Some(unsaid) = self.unsaid.take()
+            && !self.is_answered
+        {
+            news.extend(self.decided(unsaid));
+        }
         Ok(news)
     }
 
     /// Uma resposta da leitura em curso: a do quadro, ou a que o prazo obrigou a dar.
     pub fn decided(&mut self, decision: Decision) -> Vec<News> {
         if self.reading == 0 {
+            return Vec::new();
+        }
+        // Nada lido, e nem sinal de carta: a tela não conta uma. O "nada" espera ela aparecer.
+        if decision.outcome == Outcome::NoAnswer && !self.has_card {
+            if decision.is_final {
+                self.unsaid = Some(decision);
+            }
             return Vec::new();
         }
         // A carta em dúvida continua a ser lida. O que entrou não muda mais: só o sinal de proxy se junta.

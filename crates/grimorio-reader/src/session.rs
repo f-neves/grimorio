@@ -136,6 +136,9 @@ pub struct Step {
     pub crowded: bool,
     /// A carta está pequena demais neste quadro, e ele não prova nada: a tela pede para aproximar.
     pub small: bool,
+    /// Algum quadro desta leitura trouxe contorno ou nome. Sem isso pode nem haver carta: a estampa da
+    /// mesa e a mão também parecem texto.
+    pub has_card: bool,
     /// Com o rodapé deste quadro. O que a linha da direita dele diz vem de [`Session::push_maker`].
     pub proxy: Proxy,
     /// `None` se o quadro não é da soma e o prazo não passou.
@@ -218,6 +221,8 @@ pub struct Session {
     twos: u32,
     /// Quantos quadros esta leitura já teve.
     frames: u32,
+    /// O de [`Step::has_card`].
+    has_card: bool,
     signs: Signs,
     /// O último quadro é desta leitura, e a linha da direita dele ainda não veio.
     is_open: bool,
@@ -330,8 +335,11 @@ impl Session {
         self.twos = if shot.has_two { before + 1 } else { 0 };
         if !matches!(change, Change::Same | Change::Unsure) {
             (self.frames, self.signs) = (0, Signs::default());
+            self.has_card = false;
         }
         self.frames += 1;
+        // O quadro sem dono pode ser de outra carta.
+        self.has_card |= change != Change::Unsure && (shot.found || !shot.name.is_empty());
         // O quadro que pode ser de outra carta não diz nada desta.
         self.is_open = !matches!(change, Change::Unsure | Change::Gone) && !shot.has_two;
         self.signs.is_hinted |=
@@ -378,6 +386,7 @@ impl Session {
             unbroken_from: self.watcher.unbroken_from(),
             crowded: self.twos > 1,
             small,
+            has_card: self.has_card,
             proxy: self.signs.proxy(),
             decision,
         })
