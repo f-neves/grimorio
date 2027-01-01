@@ -2363,6 +2363,57 @@ const CASES = {
     await t.says('Ficou para conferir: outra cópia ou a mesma?');
   },
 
+  async 'depois de "Ler de novo", a câmera que não vê nada pede a carta'(open) {
+    const t = await open();
+    await t.start();
+    const again = async (leu, name, number) => {
+      await t.read({ leu, decisao: enter(name, number) });
+      await t.says('✓ Entrou.');
+      await t.tap('Ler de novo');
+      await t.says('Lendo de novo…');
+    };
+    const ASKS = 'Mostre a carta de novo.';
+    const isAsking = () => t.run(`texto('.scan-told').includes('${ASKS}')`);
+    // A leitura vem antes do tempo: a tela não pede nada, nem depois.
+    await again(1, 'Coruja do Lago', '12');
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    await sleep(4500);
+    same('nada a pedir', await isAsking(), false);
+    // Nunca vem: nada entra nem sai por causa do tempo.
+    await t.tap('Ler de novo');
+    await t.says('Lendo de novo…');
+    await sleep(3000);
+    same('ainda é cedo', await isAsking(), false);
+    await t.says(ASKS);
+    await shoot(t, 'mostre-de-novo');
+    await t.will('o que ficou', t.kept, { '1 Coruja do Lago': 0, '2 Coruja do Lago': 0 });
+    // Vem depois do tempo: vale como sempre.
+    await t.read({ leu: 3, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    await t.will('a que voltou', t.kept, { '1 Coruja do Lago': 0, '2 Coruja do Lago': 0, '3 Coruja do Lago': 1 });
+    // Parada, o tempo não corre. Ao voltar, conta do começo.
+    await t.tap('Ler de novo');
+    await t.says('Lendo de novo…');
+    await t.tap('Pausar');
+    await sleep(4500);
+    same('parada', await t.run(`texto('.scan-told').includes('a carta de novo')`), false);
+    await t.tap('Iniciar');
+    await sleep(3000);
+    same('conta do começo', await isAsking(), false);
+    await t.says(ASKS);
+    // O "Desfazer" antes do tempo também para o relógio.
+    await again(4, 'Raposa do Vale', '146');
+    await t.tap('Desfazer');
+    await sleep(4500);
+    same('desfeita', await isAsking(), false);
+    // E a tela que fecha não deixa nada: o relógio dela não fala na seguinte.
+    await t.tap('Ler de novo');
+    await t.says('Lendo de novo…');
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await sleep(4500);
+  },
   async '"Ler de novo" tira só ela, e a leitura seguinte não pergunta se é a mesma'(open) {
     const t = await open();
     await t.start();
