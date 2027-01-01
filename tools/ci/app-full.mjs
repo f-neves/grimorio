@@ -12,7 +12,7 @@ import * as device from './app-device.mjs';
 import { same } from './app-owned.mjs';
 import { CARD, CSV, accept, answer, ejectCard, exists, folder, formatExfat, freeOnCard, insertCard, isOnCard, isOpen, onCard, read, replace, request, save, sum, systemOfCard } from './app-saveas.mjs';
 
-const { Unproven, adb, apart, prove, root, start, stop, until } = device;
+const { Unproven, apart, prove, root, start, stop, until } = device;
 const [apk, out, system = 'vfat'] = process.argv.slice(2);
 if (!out) {
   console.log('::error::uso: app-full.mjs <novo.apk> <pasta de saída> [exfat]');
@@ -47,7 +47,7 @@ async function remount() {
   root(`echo 3 > /proc/sys/vm/drop_caches; sm mount ${volume}`);
   await until('o cartão não voltou', () => root(`ls ${folder} 2>/dev/null || true`).includes('enchimento'), 30_000);
 }
-const contents = (name) => (isOnCard(name) ? adb('exec-out', `su 0 cat ${folder}/${name}`) : null);
+const contents = (name) => (isOnCard(name) ? device.pull(`${folder}/${name}`) : null);
 const isSame = (found, text) => found !== null && sum(found) === sum(Buffer.from(text));
 
 /** O que a resposta promete e o cartão não cumpre. `old` é o texto que já estava no arquivo. */

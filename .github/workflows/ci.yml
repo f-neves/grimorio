@@ -53,7 +53,7 @@ jobs:
           # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
           "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
       - name: Página do APK, partes dos roteiros e prévia
-        run: node --test tools/ci/apk-page.test.mjs tools/ci/scan-parts.test.mjs tools/ci/collection-parts.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
+        run: node --test tools/ci/apk-page.test.mjs tools/ci/app-device.test.mjs tools/ci/scan-parts.test.mjs tools/ci/collection-parts.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação

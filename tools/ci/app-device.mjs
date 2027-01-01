@@ -3,7 +3,8 @@
 //
 // Os toques são eventos na página, e não dedos na tela. O Voltar é o do Android.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { errorIn, sleep } from './chrome.mjs';
@@ -228,13 +229,64 @@ export async function thenOnline(work) {
   if (failure) throw failure;
 }
 
+const PULLS = 3;
+/**
+ * Um arquivo do aparelho, conferido com o de lá pelo tamanho e pela soma: o `exec-out` pode entregar
+ * só o começo, e sem erro. Repete só a cópia. Se o arquivo mudar lá enquanto isso, falha: esperar que
+ * ele fique pronto esconderia um defeito. `su` vazio lê como o usuário do adb.
+ */
+export function pull(path, { su = 'su 0 ', call = adb } = {}) {
+  const quoted = `'${path.replaceAll("'", `'\\''`)}'`;
+  const measure = () => {
+    const said = call('shell', `${su}stat -c %s ${quoted} && ${su}sha256sum ${quoted}`).toString();
+    const [, size, sum] = /^(\d+)\s+([0-9a-f]{64})\s/.exec(said) ?? [];
+    if (!sum) throw new Error(`o aparelho não disse o tamanho e a soma de ${path}: ${said.trim()}`);
+    return { size: Number(size), sum };
+  };
+  const there = measure();
+  const came = [];
+  while (came.length < PULLS) {
+    const data = call('exec-out', `${su}cat ${quoted}`);
+    if (data.length === there.size && createHash('sha256').update(data).digest('hex') === there.sum) return data;
+    came.push(data.length);
+    console.log(`  cópia ${came.length} de ${path} veio errada: ${data.length} bytes, de ${there.size}`);
+    const now = measure();
+    if (now.sum !== there.sum) throw new Error(`${path} mudou no aparelho durante a cópia: tinha ${there.size} bytes, e tem ${now.size}`);
+  }
+  throw new Error(`a cópia pelo adb não chegou inteira, e nada se sabe do arquivo (não é defeito do aplicativo): ${path} tem ${there.size} bytes no aparelho, e chegaram ${came.join(', ')}`);
+}
+
 /** Cópia do banco, com o aplicativo parado. O diário vai junto: sem ele, a cópia pode estar pela metade. */
-export function copyDatabase(name) {
+export function copyDatabase(name, call = adb) {
   const file = at(`${name}.db`);
+  const trial = `${file}-conferir`;
   for (const end of ['', '-journal']) {
-    if (shell(`su 0 ls ${DATABASE}${end} 2>/dev/null || true`)) writeFileSync(file + end, adb('exec-out', `su 0 cat ${DATABASE}${end}`));
+    // O diário de outra cópia com este nome estragaria esta.
+    rmSync(file + end, { force: true });
+    if (end && !call('shell', `su 0 ls ${DATABASE}${end} 2>/dev/null || true`).toString().trim()) continue;
+    writeFileSync(file + end, pull(DATABASE + end, { call }));
+  }
+  // Abrir o banco com o diário muda o arquivo, e há roteiro que precisa dele como veio.
+  try {
+    for (const end of ['', '-journal']) if (existsSync(file + end)) copyFileSync(file + end, trial + end);
+    const found = damage(trial);
+    if (found) throw new Error(`o banco do aparelho está estragado, e a cópia chegou inteira: ${found}`);
+  } finally {
+    for (const end of ['', '-journal']) rmSync(trial + end, { force: true });
   }
   return new DatabaseSync(file);
+}
+/** O que o SQLite acha de errado no arquivo, ou nada. */
+function damage(file) {
+  const db = new DatabaseSync(file);
+  try {
+    const { integrity_check: found } = db.prepare('PRAGMA integrity_check').get();
+    return found === 'ok' ? '' : found;
+  } catch (error) {
+    return error.message;
+  } finally {
+    db.close();
+  }
 }
 /** O arquivo está inteiro. */
 export function isWhole(db) {

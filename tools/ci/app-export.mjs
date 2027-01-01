@@ -17,7 +17,7 @@ import {
 } from './app-owned.mjs';
 import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, freeOnCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
 
-const { adb, apart, dialogs, prove, root, run, shell, shot, stop, until } = device;
+const { apart, dialogs, prove, root, run, shell, shot, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 if (!out) {
   console.log('::error::uso: app-export.mjs <novo.apk> <pasta de saída>');
@@ -384,7 +384,7 @@ await prove(out, apart({
     await note('gravado');
     await shot('trocado-gravado');
     console.log(`  ${seen.join('. ')}`);
-    const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
+    const there = device.pull(`/data/data/ensaio.nuvem/files/lenta-${name}`);
     if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo pedido tem ${there.length} bytes, e não é a coleção inteira em CSV. ${root('ls -l /data/data/ensaio.nuvem/files')}`);
     const saving = savingWords(name);
     same('gravando, a janela', first, saving);
@@ -420,7 +420,7 @@ await prove(out, apart({
       return true;
     }, 40_000);
     await shot('fechada-gravou');
-    const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
+    const there = device.pull(`/data/data/ensaio.nuvem/files/lenta-${name}`);
     if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo tem ${there.length} bytes, e não é a coleção inteira em CSV`);
     same('as janelas', await dialogs(), 0);
   },
@@ -435,7 +435,7 @@ await prove(out, apart({
       await press();
       await accept(CARD);
       await tells(about(SAVED, name));
-      cardHolds(`'${name}'`, COMMA[2](rows));
+      cardHolds(name, COMMA[2](rows));
       fillCard(64);
       await select('Formato', FORMATS[1][0]);
       await tells(sizeOf(rows));
@@ -449,11 +449,11 @@ await prove(out, apart({
       await shot('cartao-cheio');
       if (verdict === SAVED) {
         console.log(`  no cartão, e ${freeOnCard()} kB livres: ${onCard()}`);
-        cardHolds(`'${copy}'`, FORMATS[1][2](rows));
+        cardHolds(copy, FORMATS[1][2](rows));
         throw new Error(`gravou inteiro: não faltou espaço (não é defeito do aplicativo). No cartão: ${onCard()}`);
       }
       if (isOnCard(copy)) throw new Error(`ficou um pedaço do arquivo. No cartão: ${onCard()}`);
-      cardHolds(`'${name}'`, COMMA[2](rows));
+      cardHolds(name, COMMA[2](rows));
       same('as janelas', await dialogs(), 1);
       return `o cheio não deixou pedaço, e o de antes está inteiro: ${onCard()}`;
     } catch (error) {
