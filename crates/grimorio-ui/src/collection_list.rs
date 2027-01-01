@@ -195,6 +195,7 @@ pub(crate) fn copies<'a>(cards: impl IntoIterator<Item = &'a CollectionCard>) ->
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Marks {
     pub(crate) set: Option<String>,
+    pub(crate) lang: Option<String>,
     pub(crate) finishes: Vec<CardFinish>,
     pub(crate) only_for_trade: bool,
     pub(crate) only_pending: bool,
@@ -205,6 +206,8 @@ pub(crate) struct Marks {
 pub(crate) struct Kinds {
     pub(crate) types: Vec<TypeGroup>,
     pub(crate) sets: Vec<String>,
+    /// Os códigos.
+    pub(crate) langs: Vec<String>,
     /// As chaves.
     pub(crate) tags: Vec<String>,
     pub(crate) finishes: Vec<CardFinish>,
@@ -224,11 +227,12 @@ pub(crate) fn kinds(cards: &[CollectionCard]) -> Kinds {
     if finishes.len() < 2 {
         finishes.clear();
     }
-    let printings = cards.iter().filter_map(|card| card.printing.as_ref());
+    let printings = || cards.iter().filter_map(|card| card.printing.as_ref());
     let tags = cards.iter().flat_map(|card| &card.tags);
     Kinds {
         types: TypeGroup::ALL.into_iter().filter(has_type).collect(),
-        sets: distinct(printings.map(|printing| &*printing.set_code).collect()),
+        sets: distinct(printings().map(|printing| &*printing.set_code).collect()),
+        langs: distinct(printings().map(|printing| &*printing.lang).collect()),
         tags: distinct(tags.map(|tag| &*tag.0).collect()),
         finishes,
         has_proxies: cards.iter().any(|card| card.proxy),
@@ -282,6 +286,7 @@ pub(crate) fn sections(
     let filter = CollectionFilter {
         card: filter.clone(),
         sets: marks.set.iter().cloned().collect(),
+        langs: marks.lang.iter().cloned().collect(),
         finishes: marks.finishes.clone(),
         only_for_trade: marks.only_for_trade,
         only_pending: marks.only_pending,

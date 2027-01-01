@@ -122,6 +122,8 @@ pub struct CollectionFilter {
     pub place: Place,
     /// Qualquer uma destas siglas de coleção, em minúsculas.
     pub sets: Vec<String>,
+    /// Qualquer um destes idiomas da impressão, pelo código do Scryfall.
+    pub langs: Vec<String>,
     /// Qualquer um destes.
     pub finishes: Vec<CardFinish>,
     pub only_for_trade: bool,
@@ -137,6 +139,7 @@ impl Default for CollectionFilter {
             card: CardFilter::default(),
             place: Place::Everywhere,
             sets: Vec::new(),
+            langs: Vec::new(),
             finishes: Vec::new(),
             only_for_trade: false,
             only_pending: false,
@@ -364,10 +367,12 @@ fn fits_decks(line: &Line, filter: &DeckFilter, decks: Option<&WantedDecks>) -> 
 /// `None` quando falta a ficha e o filtro pergunta por ela.
 fn fits_data(card: &CollectionCard, filter: &CollectionFilter) -> Option<bool> {
     let Some(printing) = &card.printing else {
-        return (!filter.card.asks_data() && filter.sets.is_empty()).then_some(true);
+        let asks = !filter.sets.is_empty() || !filter.langs.is_empty();
+        return (!filter.card.asks_data() && !asks).then_some(true);
     };
     let is_in_set = filter.sets.is_empty() || filter.sets.contains(&printing.set_code);
-    Some(is_in_set && filter.card.fits_data(Some(printing), false))
+    let is_in_lang = filter.langs.is_empty() || filter.langs.contains(&printing.lang);
+    Some(is_in_set && is_in_lang && filter.card.fits_data(Some(printing), false))
 }
 
 #[cfg(test)]
@@ -576,6 +581,40 @@ mod tests {
         assert_eq!(told(DeckFilter::Any), [""; 0]);
         // Antes de os decks chegarem, não se diz que ela é livre.
         assert_eq!(find(None, DeckFilter::Free), " | Shock Bear Pendente Karn");
+    }
+
+    #[test]
+    fn a_language_is_of_the_printing() {
+        // A inglesa e a portuguesa da mesma edição: só o idioma as separa.
+        let mut english = line("Inglesa", "Instant", "R", "dom");
+        if let Some(printing) = &mut english.printing {
+            printing.lang = "en".to_owned();
+        }
+        let mut pending = line("Sem ficha", "Instant", "R", "dom");
+        pending.printing = None;
+        let cards = [
+            english,
+            line("Portuguesa", "Instant", "R", "dom"),
+            line("Outra", "Instant", "R", "lea"),
+            pending,
+        ];
+        let index = CollectionIndex::new(&cards, None);
+        let find = |langs: &[&str], sets: &[&str]| {
+            let texts = |all: &[&str]| all.iter().map(|one| (*one).to_owned()).collect();
+            let filter = CollectionFilter {
+                langs: texts(langs),
+                sets: texts(sets),
+                ..CollectionFilter::default()
+            };
+            let found = index.filter(&cards, &filter);
+            (found.cards, found.unsure)
+        };
+        assert_eq!(find(&[], &[]), (vec![0, 1, 2, 3], vec![]));
+        assert_eq!(find(&["en"], &[]), (vec![0], vec![3]));
+        assert_eq!(find(&["pt"], &[]), (vec![1, 2], vec![3]));
+        assert_eq!(find(&["pt"], &["dom"]), (vec![1], vec![3]));
+        assert_eq!(find(&["en", "pt"], &["dom"]), (vec![0, 1], vec![3]));
+        assert_eq!(find(&["ja"], &[]), (vec![], vec![3]));
     }
 
     /// A que tem edição e só espera a ficha não é pendente.
