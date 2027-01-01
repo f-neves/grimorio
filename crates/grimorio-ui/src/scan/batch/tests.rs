@@ -3115,3 +3115,35 @@ fn an_image_that_was_not_kept_is_told_again_at_the_next_change() {
     assert_eq!(image(&mut batch, 1), "Doubt ");
     assert_eq!(image(&mut batch, 1), "");
 }
+
+#[test]
+fn a_language_read_later_reaches_the_question_of_one_option() {
+    let mut batch = opened();
+    batch.decide(1, some_prints(&["146"]));
+    let asked = |batch: &Batch| {
+        let entry = batch.get(1).expect("a carta");
+        let lang = entry.read.told.lang.clone();
+        (entry.question().and_then(|one| one.lang.clone()), lang)
+    };
+    assert_eq!(asked(&batch), (None, None));
+    // A mesma impressão, num idioma que o índice não tem nela.
+    let mut read = enter("Raposa", "146");
+    read.lang = Some(ReadLang {
+        lang: "ja".to_owned(),
+        is_known: false,
+    });
+    batch.decide(1, read);
+    let japanese = Some("ja".to_owned());
+    assert_eq!(asked(&batch), (japanese.clone(), japanese.clone()));
+    // Quem não leu idioma nenhum não o apaga, e a pergunta aberta não muda.
+    batch.decide(1, some_prints(&["146"]));
+    assert_eq!(asked(&batch).0, japanese);
+    batch.hold(Some(1));
+    let mut other = enter("Raposa", "146");
+    other.lang = Some(ReadLang {
+        lang: "de".to_owned(),
+        is_known: false,
+    });
+    batch.decide(1, other);
+    assert_eq!(asked(&batch).0, japanese);
+}

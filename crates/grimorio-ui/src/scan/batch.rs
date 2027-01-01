@@ -861,6 +861,8 @@ pub(crate) struct Batch {
     saving: Option<Saving>,
     /// O último gesto da pessoa, para o "Desfazer". Vazio se não há.
     last: Vec<Before>,
+    /// Quantos gestos mudaram alguma carta.
+    gestures: u32,
     /// No gesto que mandou ler de novo, a última carta que havia.
     until: Option<u32>,
     /// As que ela mandou ler de novo: a leitura nova não é uma volta delas.
@@ -884,6 +886,7 @@ impl Default for Batch {
             end: None,
             saving: None,
             last: Vec::new(),
+            gestures: 0,
             until: None,
             refused: Vec::new(),
             held: None,
@@ -1524,7 +1527,9 @@ impl Batch {
         let is_worse = entry.stage == Stage::Read
             && match (&entry.state, &state) {
                 (Some(CardState::Ask(old)), CardState::Ask(new)) => {
-                    !is_better(old, new, entry.read.has_more())
+                    let lang = &read.told.lang;
+                    let is_new_lang = lang.is_some() && *lang != entry.read.told.lang;
+                    !is_better(old, new, entry.read.has_more(), is_new_lang)
                 }
                 (Some(CardState::Ask(_)), CardState::Unread) => true,
                 _ => false,
@@ -1651,6 +1656,7 @@ impl Batch {
         let changed: Vec<_> = changed.collect();
         if !changed.is_empty() {
             self.last = changed;
+            self.gestures = self.gestures.wrapping_add(1);
             self.until = (self.refused.len() > refused).then_some(newest);
         }
     }
@@ -1669,6 +1675,11 @@ impl Batch {
             .until
             .is_some_and(|until| self.current().is_some_and(|entry| entry.no > until));
         !self.last.is_empty() && !is_reread && self.last.iter().all(is_still)
+    }
+
+    /// O número do último gesto.
+    pub(super) const fn gestures(&self) -> u32 {
+        self.gestures
     }
 
     /// As cartas do último gesto.
@@ -2203,8 +2214,9 @@ pub(super) fn copy_counts(times: u32) -> Vec<u32> {
     }
 }
 
-/// A pergunta nova diz mais que a de antes? Tem menos opções, ou já não é da edição.
-fn is_better(old: &Question, new: &Question, has_more: bool) -> bool {
+/// A pergunta nova diz mais que a de antes? Tem menos opções, ou as mesmas e um idioma que não se
+/// tinha lido, ou já não é da edição.
+fn is_better(old: &Question, new: &Question, has_more: bool, is_new_lang: bool) -> bool {
     let is_edition = |one: &Question| matches!(one.asked, AskWhat::Edition | AskWhat::Token);
     if !is_edition(old) {
         return false;
@@ -2215,7 +2227,8 @@ fn is_better(old: &Question, new: &Question, has_more: bool) -> bool {
         prints.any(|print| is_same_print(print, one) || has_more && print.name == one.name)
     };
     let is_part = old.prints.is_empty() || new.prints.iter().all(is_known);
-    let is_less = old.prints.is_empty() || new.prints.len() < old.prints.len();
+    let (now, before) = (new.prints.len(), old.prints.len());
+    let is_less = before == 0 || now < before || is_new_lang && now == before;
     is_part && !new.prints.is_empty() && (is_less || !is_edition(new))
 }
 

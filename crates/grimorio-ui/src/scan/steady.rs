@@ -133,6 +133,8 @@ pub(super) struct Aim {
     pub(super) act: Act,
     /// Como a carta estava, no botão que não muda quando ela muda.
     seen: Option<Box<Mark>>,
+    /// O gesto que o "Desfazer" volta: outro que entre com o dedo encostado não é o que se queria.
+    gesture: u32,
 }
 
 impl Aim {
@@ -142,8 +144,19 @@ impl Aim {
 }
 
 pub(super) fn aim(no: u32, act: Act) -> Aim {
-    let seen = None;
-    Aim { no, act, seen }
+    Aim {
+        no,
+        act,
+        seen: None,
+        gesture: 0,
+    }
+}
+
+pub(super) fn aim_undo(gesture: u32) -> Aim {
+    Aim {
+        gesture,
+        ..aim(0, Act::UndoLast)
+    }
 }
 
 pub(super) fn aim_at(entry: &Entry, act: Act) -> Aim {
