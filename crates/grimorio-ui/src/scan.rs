@@ -191,3 +191,4 @@ pub struct ScanStores {
     pub cards: LoadCards,
 }
 // Ensaio do CI.
+// Ensaio, primeiro envio.
