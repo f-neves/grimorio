@@ -43,6 +43,10 @@ pub enum News {
 
 /// Conta o que mudou de um quadro para o outro.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cada um muda por um motivo, e nenhum exclui o outro"
+)]
 pub struct Teller {
     /// A leitura em curso. Zero é nenhuma.
     reading: u64,
@@ -50,6 +54,12 @@ pub struct Teller {
     newest: u64,
     is_named: bool,
     is_answered: bool,
+    /// O de [`Step::has_card`].
+    has_card: bool,
+    /// O "nada" que o prazo deu antes de haver sinal de carta.
+    unsaid: Option<Decision>,
+    /// A pessoa mandou ler de novo, e ainda não ouviu resposta: até lá o "nada" também serve.
+    is_awaited: bool,
     /// As impressões da última palavra, pela edição e pelo número.
     prints: Vec<(String, String)>,
     /// O que a tela já sabe delas.
@@ -75,6 +85,7 @@ impl Teller {
             let (reading, from) = (step.reading, step.unbroken_from);
             news.push(News::Unbroken { reading, from });
         }
+        self.has_card = step.has_card;
         let hint = match () {
             () if step.change == Change::Gone => None,
             () if step.crowded => Some(Hint::TwoCards),
@@ -90,12 +101,25 @@ impl Teller {
         if let Some(decision) = step.decision {
             news.extend(self.decided(decision));
         }
+        if self.has_card
+            && let Some(unsaid) = self.unsaid.take()
+            && !self.is_answered
+        {
+            news.extend(self.decided(unsaid));
+        }
         Ok(news)
     }
 
     /// Uma resposta da leitura em curso: a do quadro, ou a que o prazo obrigou a dar.
     pub fn decided(&mut self, decision: Decision) -> Vec<News> {
         if self.reading == 0 {
+            return Vec::new();
+        }
+        // Nada lido, e nem sinal de carta: a tela não conta uma. O "nada" espera ela aparecer.
+        if decision.outcome == Outcome::NoAnswer && !self.has_card && !self.is_awaited {
+            if decision.is_final {
+                self.unsaid = Some(decision);
+            }
             return Vec::new();
         }
         // A carta em dúvida continua a ser lida. O que entrou não muda mais: só o sinal de proxy se junta.
@@ -192,6 +216,7 @@ impl Teller {
             told: decision.clone(),
             is_second,
         });
+        self.is_awaited = false;
         let reading = self.reading;
         let decision = Box::new(decision);
         let mut news = vec![News::Decision { reading, decision }];
@@ -235,10 +260,12 @@ impl Teller {
         news
     }
 
-    /// Larga a leitura em curso sem dizer nada: nada mais vem dela.
+    /// Larga a leitura em curso sem dizer nada, para ler de novo: nada mais vem dela. A tela espera a
+    /// resposta seguinte, e a ouve no prazo mesmo sem sinal de carta.
     pub fn forget(&mut self) {
         *self = Self {
             newest: self.newest,
+            is_awaited: true,
             ..Self::default()
         };
     }
@@ -261,6 +288,7 @@ impl Teller {
         // leitura seguinte.
         *self = Self {
             newest: self.newest,
+            is_awaited: self.is_awaited,
             ..Self::default()
         };
         Ok(news)
