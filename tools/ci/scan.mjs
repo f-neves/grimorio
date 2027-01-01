@@ -2546,6 +2546,8 @@ const CASES = {
         const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim', 'banco-falha': 'keep', 'banco-erro': 'NoSpace' } });
         await t.title('Pronto para ler');
         await shoot(t, `${name}-inicio`);
+        // Com a letra de reserva, o "Ensaio" dobrado ocupa duas linhas.
+        await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
         const scene = `document.querySelector('.scan-view')`;
         const still = await t.place(scene);
         await t.start();
