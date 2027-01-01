@@ -381,9 +381,11 @@ impl CardReader for MemoryReader {
         let ways = [(signal.has_sound, "som"), (signal.has_vibration, "vibra")];
         let ways = ways.into_iter().filter(|(is_on, _)| *is_on);
         let ways: Vec<_> = ways.map(|(_, way)| way).collect();
-        let mut told = read("leitor-sinais").unwrap_or_default();
-        told.push_str(&format!("{:?}:{} ", signal.what, ways.join("+")));
-        write("leitor-sinais", &told);
+        let told = read("leitor-sinais").unwrap_or_default();
+        write(
+            "leitor-sinais",
+            &format!("{told}{:?}:{} ", signal.what, ways.join("+")),
+        );
     }
 
     /// O zoom vale já, com os do S21 FE.
