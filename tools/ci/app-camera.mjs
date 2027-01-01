@@ -179,17 +179,30 @@ await prove(out, {
     if (!holds()) throw new Error('a câmera fechou');
     if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
   },
-  'a imagem só se guarda a pedido, fora da cópia do Android, e apaga': async () => {
+  'a imagem só se guarda das cartas em dúvida ou a pedido, fora da cópia do Android, e apaga': async () => {
     const ask = (command, args = {}) => run(`__TAURI_INTERNALS__.invoke('camera_${command}', ${JSON.stringify(args)})`);
     const folder = `/data/data/${PACKAGE}/no_backup/leituras`;
     const files = () => device.root(`ls ${folder} 2>/dev/null || true`).split('\n').filter(Boolean);
-    if (files().length || (await ask('kept_images')).bytes !== 0) throw new Error('já havia imagem guardada sem ninguém pedir');
+    // Parada, a tela não pede imagem nova no meio da conta.
+    await tap('Pausar');
+    await until('a leitura não parou', () => run(`!!button('Iniciar')`));
+    await sleep(1_000);
+    // O desenho do emulador pode ter virado leitura sem nome, que fica para conferir: a tela guarda a
+    // imagem dela. De outra carta, nenhuma.
+    const notes = files().filter((name) => name.endsWith('.json')).map((name) => JSON.parse(device.root(`cat ${folder}/${name}`)));
+    const wrong = notes.filter((note) => note.why !== 'Doubt' || note.right);
+    if (wrong.length) throw new Error(`guardou sem dúvida nem pedido: ${JSON.stringify(wrong)}`);
+    const kept = await ask('kept_images');
+    if (kept.corrected !== 0 || kept.doubts !== notes.length) throw new Error(`conta ${kept.corrected} e ${kept.doubts}, com ${notes.length} na pasta`);
+    await ask('delete_images');
+    if (files().length || (await ask('kept_images')).bytes !== 0) throw new Error('as da tela não se apagaram');
     // O desenho do emulador não é carta: as leituras dele servem, se vierem. O número é o do leitor.
     let reading = 0;
     const opening = await run('window.opening ?? 0');
     if (!(opening > 1e12)) throw new Error(`o leitor não disse o número da abertura: ${opening}`);
     for (let at = 1; at < 30 && !reading; at += 1) if ((await ask('keep_image', { opening, reading: at, why: 'Doubt', right: null })) === 'Saved') reading = at;
-    if (!reading) return 'o emulador não deu leitura nenhuma: só se provou que nada se guarda sozinho';
+    const resume = async () => { await tap('Iniciar'); await until('a leitura não voltou', async () => holds() && (await run(`!!button('Pausar')`))); };
+    if (!reading) { await resume(); return 'o emulador não deu leitura nenhuma: só se provou que nada se guarda sozinho'; }
     const names = files();
     if (names.length !== 2) throw new Error(`a pasta tem ${names.join(', ')}`);
     const image = names.find((name) => name.endsWith('.jpg'));
@@ -208,8 +221,8 @@ await prove(out, {
     await ask('keep_image', { opening, reading, why: 'Reread', right: null });
     const left = await ask('delete_images');
     if (left.corrected + left.doubts !== 0 || files().length) throw new Error('apagar deixou imagem');
-    if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');
-    return `${Math.round(size / 1000)} kB, e a câmera segue lendo`;
+    await resume();
+    return `${notes.length} da tela; ${Math.round(size / 1000)} kB, e a câmera volta a ler`;
   },
   'sair da câmera não recarrega a página nem deixa erro': async () => {
     await run('window.isSame = true');
