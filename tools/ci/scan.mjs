@@ -436,7 +436,7 @@ const CASES = {
     const limits = async () => JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`));
     await t.until('a faixa', `texto('.scan-strip') === 'sem local · comum · NM'`);
     await t.start();
-    same('os limites', [(await limits()).no_promos, (await limits()).set, (await limits()).finish], [false, null, 'Nonfoil']);
+    same('os limites', [(await limits()).set, (await limits()).finish], [null, 'Nonfoil']);
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('✓ Entrou.');
     await t.tap('Pausar');
@@ -465,7 +465,7 @@ const CASES = {
     await sleep(300);
     same('ainda parada', (await t.asked()).at(-1), 'pause');
     await t.start();
-    same('os limites novos', [(await limits()).no_promos, (await limits()).set, (await limits()).finish], [false, 'abc', null]);
+    same('os limites novos', [(await limits()).set, (await limits()).finish], ['abc', null]);
     // Misturadas: pergunta. E a de antes fica como estava.
     await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
     await t.answer('Coruja do Lago', 'Foil');
@@ -501,8 +501,7 @@ const CASES = {
     const t = await open({ storage: { 'leva-gravada': JSON.stringify({ batch: { id: 'uma', opened_at: 0, closed_at: null, defaults, is_place_lost: false }, cards: [] }) } });
     await t.until('a faixa', `texto('.scan-strip') === 'sem local · comum · NM · inglês'`);
     await t.start();
-    const promised = async () => JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos;
-    same('o leitor', await promised(), false);
+    same('o leitor', 'no_promos' in JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)), false);
     await t.tap('Pausar');
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-strip')`);

@@ -336,7 +336,6 @@ fn limits() -> Limits {
     Limits {
         mode: ScanMode::Printing,
         set: None,
-        no_promos: false,
         finish: None,
         patience_ms: PATIENCE_MS,
     }
@@ -408,20 +407,13 @@ fn footer_and_name_enter() {
 }
 
 #[test]
-fn twins_ask_unless_the_person_says_there_are_none() {
+fn twins_always_ask_and_the_common_comes_first() {
     let frames = [("Alarma", "0010/302 R\nNEO • EN")];
     let decision = decide(&frames);
     assert_eq!(decision.why, Why::TwinPrintings);
     assert!(decision.is_final);
     assert_eq!(prints(&decision), ["neo 10", "pneo 10p", "plst NEO-10"]);
-
-    let limits = Limits {
-        no_promos: true,
-        ..limits()
-    };
-    let decision = decide_with(&frames, &limits, &[]);
-    assert!(has_entered(&decision) && decision.by_choice);
-    assert_eq!(prints(&decision), ["neo 10"]);
+    assert!(!decision.is_first_likely, "só empata com as gêmeas");
 }
 
 #[test]
@@ -520,6 +512,9 @@ fn what_asks_and_what_comes_first() {
         let decision = decide(&[(name, footer)]);
         assert!(!has_entered(&decision), "{name}, {footer}");
         assert_eq!(decision.why, why, "{name}, {footer}");
+        // Sem o nome, ou com o de outra carta, nada está provado.
+        let is_card_doubtful = matches!(why, Why::NameNotRead | Why::FooterOfAnotherCard);
+        assert!(!(is_card_doubtful && decision.is_first_likely), "{name}");
         assert_eq!(
             prints(&decision).first().map(String::as_str),
             Some(first),
@@ -774,13 +769,6 @@ fn no_answer_still_says_the_language_and_the_star() {
 mod review {
     use super::*;
 
-    fn no_promos() -> Limits {
-        Limits {
-            no_promos: true,
-            ..limits()
-        }
-    }
-
     /// A ficha tem o nome, o código e o número da carta: nada no rodapé prova que não é ela.
     #[test]
     fn the_print_with_a_token_twin_always_asks() {
@@ -794,7 +782,7 @@ mod review {
             "001/302 R\nNEO • EN",
         ] {
             let frames = [("Tidal Envoy", footer); 3];
-            let decision = decide_with(&frames, &no_promos(), &[]);
+            let decision = decide_with(&frames, &limits(), &[]);
             assert_eq!(decision.why, Why::TokenFooter, "{footer}");
             assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
             assert_eq!(prints(&decision), ["neo 1"], "{footer}");
@@ -899,11 +887,9 @@ mod review {
             assert!(!has_entered(&decision) && !decision.is_final);
             assert!(has_entered(&decide(&[wrong, right, right])));
             let frames = [right, wrong, right, wrong, right, right];
-            for limits in [limits(), no_promos()] {
-                let decision = decide_with(&frames, &limits, &[]);
-                assert_eq!((decision.why, decision.is_final), (why, true));
-                assert_eq!(prints(&decision)[0], "soa 71");
-            }
+            let decision = decide_with(&frames, &limits(), &[]);
+            assert_eq!((decision.why, decision.is_final), (why, true));
+            assert_eq!(prints(&decision)[0], "soa 71");
         }
         // O número sem o código não diz de que edição é.
         let wrong = (name, "U 0171");
@@ -924,7 +910,6 @@ mod review {
         let decision = decide_with(&frames, &limits(), &art);
         assert_eq!(decision.why, Why::TwinPrintings);
         assert_eq!(prints(&decision), ["neo 10", "pneo 10p", "plst NEO-10"]);
-        assert!(!has_entered(&decide_with(&frames, &no_promos(), &art)));
     }
 
     #[test]
@@ -939,7 +924,7 @@ mod review {
     #[test]
     fn a_promo_footer_shows_the_promos() {
         let frames = [("Alarma", "P 0001 Promo\nPRM ★ EN")];
-        let decision = decide_with(&frames, &no_promos(), &[]);
+        let decision = decide_with(&frames, &limits(), &[]);
         assert_eq!(decision.why, Why::PromoFooter);
         assert_eq!(
             prints(&decision).first().map(String::as_str),
@@ -1246,22 +1231,20 @@ mod review {
         let name = "Lantern Keeper";
         let own = (name, "U 0071\nSOA • EN");
         let foreign = (name, "U 0071\nSOA • PT");
-        for limits in [limits(), no_promos()] {
-            for (frames, enters) in [
-                (&[foreign, own][..], false),
-                (&[foreign, own, own], true),
-                (&[foreign, foreign], false),
-                (&[own, foreign, foreign, own, own], false),
-                (&[foreign, (name, "U 0071\nSOA • FR"), own, own], true),
-            ] {
-                let decision = decide_with(frames, &limits, &[]);
-                assert_eq!(has_entered(&decision), enters, "{frames:?}: {decision:?}");
-                assert_eq!(prints(&decision)[0], "soa 71");
-            }
-            let decision = decide_with(&[foreign, foreign, own, own], &limits, &[]);
-            assert_eq!(decision.why, Why::FooterNotInIndex);
-            assert!(decision.is_final);
+        for (frames, enters) in [
+            (&[foreign, own][..], false),
+            (&[foreign, own, own], true),
+            (&[foreign, foreign], false),
+            (&[own, foreign, foreign, own, own], false),
+            (&[foreign, (name, "U 0071\nSOA • FR"), own, own], true),
+        ] {
+            let decision = decide_with(frames, &limits(), &[]);
+            assert_eq!(has_entered(&decision), enters, "{frames:?}: {decision:?}");
+            assert_eq!(prints(&decision)[0], "soa 71");
         }
+        let decision = decide_with(&[foreign, foreign, own, own], &limits(), &[]);
+        assert_eq!(decision.why, Why::FooterNotInIndex);
+        assert!(decision.is_final);
     }
 
     /// O nome em português só é das impressões que saíram em português.
@@ -1314,13 +1297,6 @@ mod codeless {
     fn read(index: &Fake, frames: &[(&str, &str)], limits: &Limits) -> Decision {
         let reading = reading_of(index, frames);
         reading.decide(at(1_500), index, limits, &[]).unwrap()
-    }
-
-    fn promised() -> Limits {
-        Limits {
-            no_promos: true,
-            ..limits()
-        }
     }
 
     /// Três edições antigas e uma nova, com o índice velho.
@@ -1422,7 +1398,7 @@ mod codeless {
     }
 
     #[test]
-    fn a_promised_promo_is_no_neighbour() {
+    fn a_promo_of_unknown_total_is_a_neighbour() {
         let promo = Print {
             kind: PrintKind::Promo,
             ..old(13, "f15", "119", "2015-10-04", None)
@@ -1430,8 +1406,10 @@ mod codeless {
         let original = old(13, "ona", "149", "2001-10-01", Some(350));
         let index = with(vec![original, promo], "2026-01-01");
         let frames = [("War Hammer", LINE)];
-        assert_eq!(read(&index, &frames, &limits()).why, Why::NearPrinting);
-        assert!(has_entered(&read(&index, &frames, &promised())));
+        let decision = read(&index, &frames, &limits());
+        assert_eq!(decision.why, Why::NearPrinting);
+        assert_eq!(prints(&decision), ["ona 149", "f15 119"]);
+        assert!(!decision.is_first_likely, "a vizinha a um sinal é dúvida");
     }
 
     #[test]
@@ -1457,11 +1435,11 @@ mod codeless {
             kind: PrintKind::Reprint,
             ..old(13, "ulst", "1", "2020-09-26", None)
         };
-        // O que mais há, se pergunta sem a promessa, e com ela.
-        for (other, asks, asks_promised) in [
-            (list, true, false),
-            (unknown, true, false),
-            (promo("2005-01-01"), true, false),
+        // O que mais há, e se pergunta.
+        for (other, asks) in [
+            (list, true),
+            (unknown, true),
+            (promo("2005-01-01"), true),
             // O índice a liga à edição, mas o número pode ser só dela.
             (
                 Print {
@@ -1469,25 +1447,19 @@ mod codeless {
                     ..promo("2005-01-01")
                 },
                 true,
-                false,
             ),
-            (promo("2019-01-01"), false, false),
-            (championship, true, true),
-            (old(13, "onb", "149", "2003-01-01", Some(145)), true, true),
+            (promo("2019-01-01"), false),
+            (championship, true),
+            (old(13, "onb", "149", "2003-01-01", Some(145)), true),
         ] {
             let label = other.set.clone();
             let index = with(vec![original(), other], "2026-01-01");
-            for (limits, asks) in [(limits(), asks), (promised(), asks_promised)] {
-                let decision = read(&index, &[("War Hammer", LINE)], &limits);
-                assert_eq!(
-                    has_entered(&decision),
-                    !asks,
-                    "{label}, {}",
-                    limits.no_promos
-                );
-                if asks {
-                    assert_eq!(decision.why, Why::TwinPrintings, "{label}");
-                }
+            let decision = read(&index, &[("War Hammer", LINE)], &limits());
+            assert_eq!(has_entered(&decision), !asks, "{label}");
+            if asks {
+                assert_eq!(decision.why, Why::TwinPrintings, "{label}");
+                assert_eq!(prints(&decision)[0], "ona 149", "{label}");
+                assert!(!decision.is_first_likely, "{label}");
             }
         }
     }
@@ -1578,7 +1550,7 @@ mod codeless {
             &[("War Hamer", "")],
             &limits()
         )));
-        // Trinta dias de índice, com ou sem a promessa. Data que não se entende não vale.
+        // Trinta dias de índice. Data que não se entende não vale.
         for (updated_at, enters) in [
             ("2026-12-13", true),
             ("2026-12-12", false),
@@ -1586,10 +1558,8 @@ mod codeless {
             ("2027-02-01", false),
             ("", false),
         ] {
-            for limits in [limits(), promised()] {
-                let decision = read(&index(updated_at), &[("War Hammer", "")], &limits);
-                assert_eq!(has_entered(&decision), enters, "{updated_at}");
-            }
+            let decision = read(&index(updated_at), &[("War Hammer", "")], &limits());
+            assert_eq!(has_entered(&decision), enters, "{updated_at}");
         }
     }
 
@@ -1610,14 +1580,11 @@ mod codeless {
         };
         let index = with(vec![one(), promo], FRESH);
         let frames = [("War Hammer", "")];
-        for limits in [limits(), promised()] {
-            assert!(!has_entered(&read(&index, &frames, &limits)));
-        }
-        // Com o rodapé dela, a promessa tira a promo.
+        assert!(!has_entered(&read(&index, &frames, &limits())));
+        // Com o rodapé dela, a promo ainda pode trazer o mesmo.
         let own = [("War Hammer", "149/350")];
-        let decision = read(&index, &own, &promised());
-        assert_eq!(decision.why, Why::NumberAndName);
-        assert!(has_entered(&decision) && decision.by_choice);
+        let decision = read(&index, &own, &limits());
+        assert_eq!(decision.why, Why::TwinPrintings);
         for token in [
             Print {
                 has_token: true,
@@ -1679,18 +1646,18 @@ mod codeless {
         let other = ("Zzyzx qqq", "Coast, Inc. 27/156");
         let own = ("War Hammer", LINE);
         for frames in [[other, own, own], [own, other, own], [own, own, other]] {
-            let decision = read(&index, &frames, &promised());
+            let decision = read(&index, &frames, &limits());
             assert_eq!(decision.why, Why::FramesDisagree, "{decision:?}");
             assert_eq!(prints(&decision), ["ona 149", "onb 27"]);
             assert!(decision.is_final);
         }
         // O total desfaz a dúvida: 27/350 não é de nenhuma, e a maioria decide.
         let noise = ("War Hammer", "Coast, Inc. 27/350");
-        assert!(has_entered(&read(&index, &[noise, own, own], &promised())));
+        assert!(has_entered(&read(&index, &[noise, own, own], &limits())));
         let same = ("War Hammer", "Coast, Inc. 149/350 27/156");
         let mut reading = CardReading::default();
         reading.push(&frame(0, same.0, same.1), &index);
-        let decision = reading.decide(at(1_500), &index, &promised(), &[]).unwrap();
+        let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
         assert_eq!(decision.why, Why::FootersDisagree);
     }
 
@@ -1702,17 +1669,17 @@ mod codeless {
             old(13, "ona", "149", "2001-10-01", Some(350)),
         );
         let own = ("War Hammer", "271/269 R\nNEO • EN");
-        assert!(has_entered(&read(&index, &[own], &promised())));
+        assert!(has_entered(&read(&index, &[own], &limits())));
         for piece in ["Coast, Inc. 149/350", "149", "149\nCoast, Inc.", "ONA • EN"] {
             for frames in [[("", piece), own, own], [own, own, ("", piece)]] {
-                let decision = read(&index, &frames, &promised());
+                let decision = read(&index, &frames, &limits());
                 assert_eq!(decision.why, Why::FramesDisagree, "{piece}: {decision:?}");
                 assert_eq!(prints(&decision), ["neo 271", "ona 149"], "{piece}");
             }
         }
         // O que não é de nenhuma impressão da carta não desfaz a certa.
         for piece in ["148", "Coast, Inc. 149/249"] {
-            let decision = read(&index, &[("", piece), own, own], &promised());
+            let decision = read(&index, &[("", piece), own, own], &limits());
             assert!(has_entered(&decision), "{piece}: {decision:?}");
         }
     }
@@ -1727,7 +1694,7 @@ mod codeless {
         let own = ("War Hammer", "220/277 U\nNEO • EN");
         for (total, enters) in [(None, true), (Some(27), false)] {
             let index = both(old(13, "neo", "220", "2021-09-24", Some(277)), promo(total));
-            let decision = read(&index, &[("", "220/27"), own, own, own], &promised());
+            let decision = read(&index, &[("", "220/27"), own, own, own], &limits());
             assert_eq!(has_entered(&decision), enters, "{total:?}: {decision:?}");
         }
     }
@@ -1739,12 +1706,12 @@ mod codeless {
             old(13, "neo", "271", "2019-10-04", None),
         );
         let own = ("War Hammer", "271\nNEO • EN");
-        assert!(has_entered(&read(&index, &[own], &promised())));
+        assert!(has_entered(&read(&index, &[own], &limits())));
         for frames in [
             [("War Hammer", "197"), own, own],
             [own, own, ("", "Fulana\n197")],
         ] {
-            let decision = read(&index, &frames, &promised());
+            let decision = read(&index, &frames, &limits());
             assert_eq!(decision.why, Why::FramesDisagree, "{decision:?}");
             assert_eq!(prints(&decision), ["neo 271", "neo 197"]);
         }
@@ -1759,7 +1726,7 @@ mod codeless {
             reading.push(&frame, index);
             all.push(
                 reading
-                    .decide(at(frame.at_ms), index, &promised(), &[])
+                    .decide(at(frame.at_ms), index, &limits(), &[])
                     .unwrap(),
             );
         }
@@ -1793,18 +1760,18 @@ mod codeless {
             old(13, "neo", "271", "2019-10-04", Some(269)),
         );
         let own = ("War Hamme", "271/269 M\nNEO • EN");
-        assert!(has_entered(&read(&index, &[own], &promised())));
+        assert!(has_entered(&read(&index, &[own], &limits())));
         for lost in ["197/", "197 269 M", "197/2x9 M", "Coast, Inc. 197/"] {
             let frames = [("War Hammer", lost), own, own];
             always_asks(&index, &frames, ["neo 271", "neo 197"]);
         }
         // Só desmente: sozinho, não entra.
         for lost in ["197/\nNEO • EN", "197 269 M\nNEO • EN"] {
-            let decision = read(&index, &[("War Hammer", lost)], &promised());
+            let decision = read(&index, &[("War Hammer", lost)], &limits());
             assert!(!has_entered(&decision), "{lost}: {decision:?}");
         }
         // Com o total de outra, não é leitura exata de nenhuma.
-        let decision = read(&index, &[("", "197 350 M"), own, own], &promised());
+        let decision = read(&index, &[("", "197 350 M"), own, own], &limits());
         assert!(has_entered(&decision), "{decision:?}");
     }
 
@@ -1819,9 +1786,9 @@ mod codeless {
             let frames = [("War Hammer", cut), own, own];
             always_asks(&index, &frames, ["ona 153", "onb 166"]);
         }
-        let decision = read(&index, &[("War Hammer", "166/22")], &promised());
+        let decision = read(&index, &[("War Hammer", "166/22")], &limits());
         assert!(!has_entered(&decision), "só desmente: {decision:?}");
-        let noise = read(&index, &[("War Hammer", "166/31"), own, own], &promised());
+        let noise = read(&index, &[("War Hammer", "166/31"), own, own], &limits());
         assert!(has_entered(&noise), "{noise:?}");
     }
 
@@ -1843,13 +1810,11 @@ mod codeless {
             let left = ("War Hammer", left);
             let other = format!("sld {number}");
             always_asks(&index, &[left, own, own], ["ona 153", &other]);
-            for limits in [limits(), promised()] {
-                let decision = read(&index, &[left], &limits);
-                assert!(!has_entered(&decision), "só desmente: {decision:?}");
-            }
+            let decision = read(&index, &[left], &limits());
+            assert!(!has_entered(&decision), "só desmente: {decision:?}");
             // De número que não é da carta, não.
             let noise = [("War Hammer", "2228"), ("War Hammer", "2006/"), own, own];
-            assert!(has_entered(&read(&index, &noise, &promised())));
+            assert!(has_entered(&read(&index, &noise, &limits())));
         }
     }
 
@@ -1868,10 +1833,10 @@ mod codeless {
     fn a_total_with_a_zero_is_no_number() {
         let print = old(13, "neo", "45", "2015-10-02", Some(45));
         let index = with(vec![print], "2026-01-01");
-        let decision = read(&index, &[("War Hammer", "045\nNEO • EN")], &promised());
+        let decision = read(&index, &[("War Hammer", "045\nNEO • EN")], &limits());
         assert!(!has_entered(&decision), "{decision:?}");
         for (footer, enters) in [("045/045 M\nNEO • EN", true), ("045 M\nNEO • EN", false)] {
-            let decision = read(&index, &[("War Hammer", footer)], &promised());
+            let decision = read(&index, &[("War Hammer", footer)], &limits());
             assert_eq!(has_entered(&decision), enters, "{footer}: {decision:?}");
         }
     }
@@ -1880,7 +1845,7 @@ mod codeless {
     fn what_undoes_the_only_printing() {
         let index = |total| with(vec![old(13, "neo", "76", "2016-06-10", total)], FRESH);
         let enters =
-            |total, frames: &[(&str, &str)]| has_entered(&read(&index(total), frames, &promised()));
+            |total, frames: &[(&str, &str)]| has_entered(&read(&index(total), frames, &limits()));
         let own = ("War Hammer", "NEO EN");
         assert!(enters(None, &[own]));
         assert!(enters(Some(350), &[("War Hammer", "76/350")]));
@@ -1963,21 +1928,17 @@ mod parts {
         }
     }
 
-    fn ways() -> [Limits; 4] {
+    fn ways() -> [Limits; 3] {
         let by_name = Limits {
             mode: ScanMode::Name,
-            ..limits()
-        };
-        let promised = Limits {
-            no_promos: true,
             ..limits()
         };
         // Só a carta lida saiu na edição travada.
         let locked = Limits {
             set: Some("8ed".to_owned()),
-            ..promised.clone()
+            ..limits()
         };
-        [by_name, limits(), promised, locked]
+        [by_name, limits(), locked]
     }
 
     fn read(index: &Fake, frames: &[(&str, &str)], limits: &Limits) -> Decision {
@@ -2090,7 +2051,7 @@ mod parts {
             // A uma letra da curta, e é o fim da maior.
             ("Merfall", 49, 41),
         ] {
-            for limits in ways().into_iter().take(3) {
+            for limits in ways().into_iter().take(2) {
                 let decision = read(&index, &[(name, "")], &limits);
                 assert!(!has_entered(&decision), "{name}: {decision:?}");
                 let options = options(&decision);
@@ -2120,7 +2081,7 @@ mod parts {
                 prints: vec![print(1, "149"), print(2, "27")],
                 updated_at: "2026-12-20T10:00:00+00:00",
             };
-            for limits in ways().into_iter().take(3) {
+            for limits in ways().into_iter().take(2) {
                 for footer in ["", "149/350"] {
                     let decision = read(&index, &[(short, footer)], &limits);
                     assert!(!has_entered(&decision), "{whole}: {decision:?}");
@@ -2159,16 +2120,10 @@ mod parts {
                 prints: vec![print(1, "149"), print(2, "27")],
                 updated_at: "2026-12-20T10:00:00+00:00",
             };
-            let promised = Limits {
-                no_promos: true,
-                ..limits()
-            };
-            for limits in [limits(), promised] {
-                let decision = read(&index, &[("Tempest Hart", "")], &limits);
-                assert_eq!(has_entered(&decision), enters, "{whole}: {decision:?}");
-                let decision = read(&index, &[("Tempest Hart", "149/350")], &limits);
-                assert!(has_entered(&decision), "{whole}: {decision:?}");
-            }
+            let decision = read(&index, &[("Tempest Hart", "")], &limits());
+            assert_eq!(has_entered(&decision), enters, "{whole}: {decision:?}");
+            let decision = read(&index, &[("Tempest Hart", "149/350")], &limits());
+            assert!(has_entered(&decision), "{whole}: {decision:?}");
         }
     }
 
@@ -2208,7 +2163,7 @@ mod parts {
             let mut index = cut();
             index.prints.push(print(EMBER, set, number, 2026));
             let footer = format!("U 00{number}\n{} • EN", set.to_uppercase());
-            for limits in ways().into_iter().take(3) {
+            for limits in ways().into_iter().take(2) {
                 let decision = read(&index, &[("Ember", &*footer); 4], &limits);
                 assert_eq!(has_entered(&decision), enters, "{footer}: {decision:?}");
             }
@@ -2222,7 +2177,7 @@ mod parts {
         index.prints.push(print(EMBER, "soa", "22", 2026));
         let right = ("Ember", "U 0022\nSOA • EN");
         let wrong = ("Ember", "U 0022\nXYZ • EN");
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             for (frames, enters) in [
                 (&[wrong, right, right][..], true),
                 (&[wrong, wrong, right, right], false),
@@ -2239,7 +2194,7 @@ mod parts {
         let mut index = cut();
         index.prints.push(print(EMBER, "soa", "22", 2026));
         for (name, enters) in [("Brasa", false), ("Ember", true)] {
-            for limits in ways().into_iter().take(3) {
+            for limits in ways().into_iter().take(2) {
                 let decision = read(&index, &[(name, "U 0022\nSOA • EN")], &limits);
                 assert_eq!(has_entered(&decision), enters, "{name}: {decision:?}");
             }
@@ -2288,7 +2243,7 @@ mod parts {
         lines.name.extend(frame(0, "Embar", "").name);
         let mut reading = CardReading::default();
         reading.push(&lines, &index);
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             let options = options(&reading.decide(at(1_500), &index, &limits, &[]).unwrap());
             for card in [25, WARDEN, EMBERWING] {
                 assert!(options.contains(&card), "{card}: {options:?}");
@@ -2303,7 +2258,7 @@ mod parts {
         index.prints.push(print(EMBER, "soa", "22", 2026));
         let right = ("Ember", "U 0071\nSOA • EN");
         let wrong = ("Ember", "U 0022\nSOA • EN");
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             assert!(has_entered(&read(&index, &[wrong; 3], &limits)));
             for frames in [
                 &[right, wrong, wrong][..],
@@ -2338,7 +2293,7 @@ mod parts {
             printed_total: Some(302),
             ..print(EMBER, "neo", "302", 2022)
         });
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             let decision = read(&index, &[("Ember", "302\nNEO • EN"); 3], &limits);
             assert!(!has_entered(&decision), "{decision:?}");
             // A raridade sobrevive ao mesmo corte.
@@ -2352,7 +2307,7 @@ mod parts {
     #[test]
     fn the_whole_names_of_every_name_read() {
         let index = cut();
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             let two = |one: &str, other: &str| {
                 let mut lines = frame(0, one, "");
                 lines.name.extend(frame(0, other, "").name);
@@ -2383,7 +2338,7 @@ mod parts {
             .collect();
         footers.push("U 0071\nSOA • EN".to_owned());
         let frames: Vec<_> = footers.iter().map(|footer| ("Ember", &**footer)).collect();
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             let options = options(&read(&index, &frames, &limits));
             assert_eq!(options[0], WARDEN, "{options:?}");
             assert!(options.contains(&EMBER), "{options:?}");
@@ -2403,7 +2358,7 @@ mod parts {
         let trash = letters().flat_map(|one| letters().map(move |two| format!("{one}{two}")));
         let trash: Vec<_> = trash.map(|end| format!("Lantern Keeper{end}")).collect();
         let good = ("Lantern Keeper", "U 0007\nSOA • EN");
-        for limits in ways().into_iter().take(3) {
+        for limits in ways().into_iter().take(2) {
             for (count, enters) in [(100, true), (300, false)] {
                 let trash = trash[..count].iter().map(|name| (&**name, ""));
                 let frames: Vec<_> = [good, good].into_iter().chain(trash).collect();
@@ -2420,7 +2375,7 @@ mod parts {
             let mut index = cut();
             index.prints.push(print(EMBER, "soa", "33", 2026));
             index.prints.push(print(other, "soa", "33", 2026));
-            for limits in ways().into_iter().take(3) {
+            for limits in ways().into_iter().take(2) {
                 let decision = read(&index, &[("Ember", "U 0033\nSOA • EN")], &limits);
                 assert_eq!(has_entered(&decision), enters, "{other}: {decision:?}");
             }
@@ -2461,19 +2416,13 @@ mod fifth_review {
         index
     }
 
-    /// Uma decisão por quadro, com e sem a promessa.
+    /// Uma decisão por quadro.
     pub(super) fn steps(index: &Fake, frames: &[FrameText]) -> Vec<Decision> {
         let mut all = Vec::new();
-        for no_promos in [false, true] {
-            let limits = Limits {
-                no_promos,
-                ..limits()
-            };
-            let mut reading = CardReading::default();
-            for frame in frames {
-                reading.push(frame, index);
-                all.push(reading.decide(at(1_500), index, &limits, &[]).unwrap());
-            }
+        let mut reading = CardReading::default();
+        for frame in frames {
+            reading.push(frame, index);
+            all.push(reading.decide(at(1_500), index, &limits(), &[]).unwrap());
         }
         all
     }
@@ -2856,11 +2805,7 @@ mod sixth_review {
                         doubted.push(&text, &index);
                     }
                     for mode in [ScanMode::Printing, ScanMode::Name] {
-                        let limits = Limits {
-                            mode,
-                            no_promos: seq % 2 == 0,
-                            ..limits()
-                        };
+                        let limits = Limits { mode, ..limits() };
                         let decide = |reading: &CardReading| {
                             let now = at(1_100 + seq * 100);
                             reading.decide(now, &index, &limits, &[]).unwrap()
@@ -3276,6 +3221,25 @@ mod spoken {
         assert_eq!(decision.lang, Some(lang("pt", true)));
     }
 
+    /// As duas dúvidas numa resposta só: a impressão é certa, e falta saber se é proxy e o idioma.
+    #[test]
+    fn a_doubtful_proxy_keeps_the_languages_to_ask() {
+        let mut index = old();
+        for print in &mut index.prints {
+            print.modern_footer = ModernFooter::Maybe;
+        }
+        let mixed = ("Porto Calmo", "195/215 C\nOLD • EN");
+        let own = ("Porto Calmo", "195/215 C\nOLD • PT");
+        let reading = reading_of(&index, &[mixed, mixed, mixed, own, own]);
+        let decision = reading.decide(at(9_000), &index, &limits(), &[]).unwrap();
+        assert!(
+            matches!(&decision.outcome, Outcome::AskProxy(print) if print.set == "old"),
+            "{decision:?}"
+        );
+        assert_eq!((decision.lang, decision.maybe_langs), (None, unsure().1));
+        assert_eq!(decision.proxies[0].sign, ProxySign::Doubt);
+    }
+
     #[test]
     fn the_batch_keeps_the_languages_to_ask() {
         let reading = BatchReading::of(&read(&[("Terror", "80/215 C")], ScanMode::Printing));
@@ -3310,4 +3274,126 @@ fn the_decision_says_the_other_name_that_was_read() {
     assert_eq!(early.title, own);
     // O português também é nome de sempre.
     assert_eq!(title(&[("Porto Calmo", "")], ScanMode::Name), None);
+}
+
+/// A ordem da lista, e se a primeira está provada como a mais provável.
+mod order {
+    use super::*;
+
+    const ALARM: &str = "0010/302 R\nNEO • EN";
+
+    fn read(index: &Fake, frames: &[(&str, &str)], limits: &Limits) -> (Vec<String>, bool, Why) {
+        let decision = reading_of(index, frames).decide(at(9_000), index, limits, &[]);
+        let decision = decision.unwrap();
+        assert!(
+            matches!(decision.outcome, Outcome::AskPrint { .. }),
+            "{decision:?}"
+        );
+        (prints(&decision), decision.is_first_likely, decision.why)
+    }
+
+    /// Seja qual for a ordem do índice.
+    #[test]
+    fn the_common_comes_before_its_twins() {
+        let mut index = index();
+        index.prints.reverse();
+        let (list, is_likely, why) = read(&index, &[("Alarma", ALARM)], &limits());
+        assert_eq!(list, ["neo 10", "pneo 10p", "plst NEO-10"]);
+        assert_eq!((is_likely, why), (false, Why::TwinPrintings));
+    }
+
+    /// Um quadro basta, e a lista muda sem que nada entre.
+    #[test]
+    fn the_text_of_an_event_puts_the_promo_first() {
+        for text in ["Prerelease", "GAME DAY", "FNM", "Friday Night Magic"] {
+            let event = format!("{ALARM}\n{text}");
+            let frames = [("Alarma", ALARM), ("Alarma", &*event), ("Alarma", ALARM)];
+            let (list, is_likely, why) = read(&index(), &frames, &limits());
+            assert_eq!(list, ["pneo 10p", "neo 10", "plst NEO-10"], "{text}");
+            assert_eq!((is_likely, why), (true, Why::TwinPrintings), "{text}");
+        }
+        let (list, ..) = read(&index(), &[("Alarma", "Promotora\nFNMX")], &limits());
+        assert_eq!(list[0], "neo 10", "não é o texto de promo");
+        // Duas promos: a ordem ajuda, e nenhuma se destaca.
+        let mut index = index();
+        index.prints.push(Print {
+            kind: PrintKind::Promo,
+            set: "sneo".to_owned(),
+            number: "10s".to_owned(),
+            ..print(3, "neo", "10", 2022)
+        });
+        let event = format!("{ALARM}\nPrerelease");
+        let (list, is_likely, _) = read(&index, &[("Alarma", &event)], &limits());
+        assert_eq!(list, ["pneo 10p", "sneo 10s", "neo 10", "plst NEO-10"]);
+        assert!(!is_likely);
+    }
+
+    /// O rodapé da promo, lido num quadro só.
+    #[test]
+    fn the_common_never_passes_what_the_footer_points_to() {
+        let mut index = index();
+        index.prints.push(Print {
+            kind: PrintKind::Promo,
+            ..print(13, "pxx", "77", 2015)
+        });
+        let frames = [("War Hammer", "U 0077\nPXX • EN"), ("", "")];
+        let (list, is_likely, why) = read(&index, &frames, &limits());
+        assert_eq!(list, ["pxx 77", "neo 135", "e1x 919"]);
+        assert_eq!((is_likely, why), (true, Why::NeedsAnotherFrame));
+    }
+
+    #[test]
+    fn only_what_was_read_makes_the_first_likely() {
+        let name = "War Hammer";
+        let (_, is_likely, why) = read(&index(), &[(name, "")], &limits());
+        assert_eq!((is_likely, why), (false, Why::NoFooter));
+        // O total é de uma só.
+        let total = [(name, "/302")];
+        let (list, is_likely, _) = read(&index(), &total, &limits());
+        assert_eq!((&*list[0], is_likely), ("neo 135", true));
+        // Outro quadro leu o número, ou o código, de outra impressão da carta: podem ser duas. O total
+        // sem a barra e o algarismo só são pedaços de um rodapé cortado.
+        for other in ["0919", "E1X • EN", "302 R", "7 R"] {
+            let frames = [(name, "/302"), (name, other)];
+            let (_, is_likely, _) = read(&index(), &frames, &limits());
+            assert!(!is_likely, "{other}");
+        }
+        // O total veio num quadro sem o nome: pode ser de outra carta.
+        let apart = [(name, ""), ("", "/302")];
+        let (list, is_likely, _) = read(&index(), &apart, &limits());
+        assert_eq!((&*list[0], is_likely), ("neo 135", false));
+        // O nome é o português, e a que o código aponta não saiu em português.
+        let foreign = [("Porto Calmo", "SOA")];
+        let (list, is_likely, _) = read(&index(), &foreign, &limits());
+        assert_eq!((&*list[0], is_likely), ("soa 72", false), "{list:?}");
+        // A edição travada tira a que o total aponta.
+        let locked = Limits {
+            set: Some("e1x".to_owned()),
+            ..limits()
+        };
+        let (list, is_likely, _) = read(&index(), &total, &locked);
+        assert_eq!((list, is_likely), (vec!["e1x 919".to_owned()], false));
+        // Dois rodapés da mesma carta.
+        let two = [(name, "0135/302 R\nNEO • EN"), (name, "0919 R\nE1X • EN")];
+        let (_, is_likely, why) = read(&index(), &two, &limits());
+        assert_eq!((is_likely, why), (false, Why::FramesDisagree));
+    }
+
+    /// A The List repete o rodapé da antiga com o código: pergunta-se a edição, e não se é proxy.
+    #[test]
+    fn a_marked_reprint_asks_the_edition() {
+        let mut index = with_old(ModernFooter::Maybe);
+        index.prints.push(Print {
+            kind: PrintKind::Reprint,
+            set: "plst".to_owned(),
+            number: "OLD-195".to_owned(),
+            released_at: "2020-09-26".to_owned(),
+            modern_footer: ModernFooter::Yes,
+            printed_total: Some(215),
+            ..print(2, "old", "195", 1997)
+        });
+        let (list, is_likely, why) = read(&index, &[("Quiet Harbor", MODERN)], &limits());
+        assert_eq!(list[..2], ["old 195", "plst OLD-195"]);
+        assert_eq!((is_likely, why), (false, Why::TwinPrintings));
+    }
 }

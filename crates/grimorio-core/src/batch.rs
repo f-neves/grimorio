@@ -26,7 +26,7 @@ pub struct BatchDefaults {
     /// O idioma de quando não deu para ler.
     pub lang: Option<String>,
     pub proxy: bool,
-    /// A pessoa garante que não há promo nem carta da The List.
+    /// Da leva gravada quando a pessoa podia garantir que não havia promo. Não muda mais nada.
     pub no_promos: bool,
     /// A edição travada, pelo código impresso, em minúsculas.
     pub set: Option<String>,
@@ -152,6 +152,9 @@ pub struct BatchReading {
     /// Os idiomas entre os quais não se soube decidir. A pergunta deles volta com a leva.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maybe_langs: Vec<String>,
+    /// O de [`Decision::is_first_likely`]. Falso na leva de antes dele.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_first_likely: bool,
     pub maybe_foil: bool,
     pub maybe_token: bool,
     /// As impressões da resposta, na ordem: edição e número no Scryfall. São as da pergunta, a
@@ -208,6 +211,7 @@ impl BatchReading {
             by_choice: decision.by_choice,
             lang: decision.lang.as_ref().map(|read| read.lang.clone()),
             maybe_langs: decision.maybe_langs.clone(),
+            is_first_likely: decision.is_first_likely,
             maybe_foil: decision.maybe_foil,
             maybe_token: decision.maybe_token,
             options: options.collect(),
@@ -551,6 +555,7 @@ mod tests {
             why: Why::NeedsAnotherFrame,
             is_final: true,
             by_choice: true,
+            is_first_likely: false,
             lang: Some(ReadLang {
                 lang: "ja".to_owned(),
                 is_known: true,

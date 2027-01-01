@@ -75,8 +75,6 @@ pub struct Limits {
     pub mode: ScanMode,
     /// A edição travada, pelo código impresso, em minúsculas. As impressões de outra não contam.
     pub set: Option<String>,
-    /// Ela garante que na pilha não há promo nem carta da The List.
-    pub no_promos: bool,
     /// O acabamento de toda a pilha. Só escolhe entre duas impressões iguais em tudo o mais.
     pub finish: Option<CardFinish>,
     /// Quanto esperar por uma leitura melhor antes de perguntar.
@@ -329,7 +327,8 @@ pub enum Outcome {
     Enter(Box<Print>),
     /// Entra sem edição. Só no modo do nome.
     EnterCard(ScanCard),
-    /// A pessoa escolhe a impressão. A mais provável vem primeiro.
+    /// A pessoa escolhe a impressão. A mais provável vem primeiro, e [`Decision::is_first_likely`]
+    /// diz se alguma outra empata com ela.
     AskPrint { prints: Vec<Print>, has_more: bool },
     /// Só falta dizer se é foil: as duas trazem o mesmo rodapé, e o índice as separa pelo
     /// acabamento. A comum vem primeiro.
@@ -372,8 +371,7 @@ pub enum Why {
     /// Um sinal trocado ou perdido levaria a outra impressão da mesma carta. O erro se repete de
     /// um quadro para o outro: mais quadros não o desfazem.
     NearPrinting,
-    /// O rodapé serve, e é de outra edição que não a travada, ou só de promo quando a pessoa
-    /// disse que não há.
+    /// O rodapé serve, e é de outra edição que não a travada.
     AgainstLimits,
     /// Dois quadros leram rodapés diferentes, e os dois servem.
     FramesDisagree,
@@ -424,8 +422,11 @@ pub struct Decision {
     pub why: Why,
     /// Enquanto é falso, outro quadro ainda pode melhorar a resposta, e a tela não pergunta.
     pub is_final: bool,
-    /// Entrou só porque a pessoa disse que na pilha não há promo nem The List.
+    /// Entrou só porque a pessoa travou a edição.
     pub by_choice: bool,
+    /// No [`Outcome::AskPrint`], o que se leu aponta a primeira da lista mais do que qualquer outra.
+    /// Se é falso, ela só vem primeiro por ser a comum ou a mais nova, e a tela não a destaca.
+    pub is_first_likely: bool,
     pub lang: Option<ReadLang>,
     /// Os idiomas que a carta pode ter, quando não se sabe qual: `lang` vem vazio, e a tela pergunta,
     /// só com os que a impressão tem. Quem sabe o idioma não vem aqui, e um só nunca vem.
@@ -518,9 +519,11 @@ pub struct CardReading {
     /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
     /// provam a impressão, mas desmentem outra.
     loose: Vec<(FooterReading, Vec<u64>)>,
-    /// Os totais lidos depois de uma barra. Põem a lista em ordem, e o que não é o da impressão tira a
+    /// Os totais lidos depois de uma barra, e em que quadros. Põem a lista em ordem, e o que não é o da impressão tira a
     /// certeza da proxy.
     totals: BTreeMap<u32, BTreeSet<u64>>,
+    /// Um rodapé trouxe texto que só promo tem ("Game Day"). Põe as promos na frente, e mais nada.
+    has_event: bool,
 }
 
 /// O que serve de um quadro que só desmente.
@@ -635,6 +638,7 @@ impl CardReading {
         for total in footer::totals(&text) {
             self.totals.entry(total).or_default().insert(seq);
         }
+        self.has_event |= lines.iter().any(|line| footer::is_event(line));
         let footers = read_footers(&text, &|set| index.has_set(set));
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
@@ -857,6 +861,100 @@ impl CardReading {
         names.into_values().flatten().collect()
     }
 
+    /// Em que ordem ficam as impressões que o rodapé lido não separa: a comum, a promo e a The List.
+    /// Com texto de promo à vista, a promo passa à frente.
+    fn rank(&self, print: &Print) -> u8 {
+        match print.kind {
+            PrintKind::Promo if self.has_event || self.has_promo() => 0,
+            PrintKind::Regular => 1,
+            PrintKind::Promo => 2,
+            PrintKind::Reprint => 3,
+        }
+    }
+
+    /// As que o rodapé não separa: na ordem de [`Self::rank`], e da mais nova à mais velha.
+    fn by_kind_and_age(&self, mut prints: Vec<Print>) -> Vec<Print> {
+        prints.sort_by(|one, other| other.released_at.cmp(&one.released_at));
+        prints.sort_by_key(|print| self.rank(print));
+        prints
+    }
+
+    /// O de [`Decision::is_first_likely`], com as impressões de cada rodapé lido. Sem nenhuma, vale se
+    /// o resto do que se leu aponta uma só. Com um rodapé, se o texto de promo escolhe uma dele.
+    fn is_first_likely(
+        &self,
+        why: Why,
+        read: &[(Vec<Print>, &BTreeSet<u64>)],
+        is_pointed: bool,
+    ) -> bool {
+        match (why, read) {
+            (Why::PromoFooter | Why::ApproximateFooter | Why::NoFooter, []) => is_pointed,
+            (Why::TwinPrintings | Why::PromoFooter, [(prints, _)]) => {
+                let promos = prints.iter().filter(|print| self.rank(print) == 0);
+                promos.count() == 1
+            }
+            _ => false,
+        }
+    }
+
+    /// Um quadro trouxe, junto do nome que esta impressão tem, um pedaço do rodapé dela, ou texto de
+    /// promo? O rodapé sem o nome pode ser o de outra carta que passou.
+    fn is_backed(&self, print: &Print, all: &[Print], names: &NameBook) -> bool {
+        let is_in = |field: &Field, own: &String| {
+            let mut read = field.literal.iter().chain(&field.guesses);
+            read.any(|read| read == own)
+        };
+        let mut frames = self.frames(|footer| {
+            is_in(&footer.set, &print.printed_set)
+                || is_in(&footer.number, &print.printed_number)
+                || footer.is_promo && print.kind == PrintKind::Promo
+        });
+        let total = print.printed_total;
+        let total = total.and_then(|total| self.totals.get(&total));
+        frames.extend(total.into_iter().flatten());
+        let with_name = self.named_frames(print, all, names);
+        let is_event = self.has_event && print.kind == PrintKind::Promo;
+        !self.denies_total(print)
+            && !self.points_elsewhere(print, all)
+            && !with_name.is_empty()
+            && (is_event || !frames.is_disjoint(&with_name))
+    }
+
+    /// Algum quadro leu, sem trocar sinal, um número, um código ou um total que é de outra impressão da
+    /// carta e não desta? Aí podem ser duas, e nenhuma é o palpite. Também se o número é o total de
+    /// outra, ou um algarismo só e sem mais nada: os dois são o que sobra de um rodapé cortado.
+    fn points_elsewhere(&self, print: &Print, all: &[Print]) -> bool {
+        let is_other = |is_its: &dyn Fn(&Print) -> bool| !is_its(print) && all.iter().any(is_its);
+        let has_total = |print: &Print, read: &str| {
+            let total = print.printed_total.map(|total| total.to_string());
+            total.as_deref() == Some(read)
+        };
+        let is_apart = |footer: &FooterReading| {
+            let set = footer.set.literal.as_ref();
+            let is_bare = footer.set.is_empty() && footer.total.is_none();
+            footer.number.literal.as_ref().is_some_and(|read| {
+                let is_cut = read.len() == 1 || all.iter().any(|print| has_total(print, read));
+                (is_bare && is_cut) || is_other(&|print| print.printed_number == *read)
+            }) || set.is_some_and(|read| is_other(&|print| print.printed_set == *read))
+        };
+        let mut read = self.footers.iter().chain(&self.loose);
+        let mut totals = self.totals.keys();
+        read.any(|(footer, _)| is_apart(footer))
+            || totals.any(|read| is_other(&|print| print.printed_total == Some(*read)))
+    }
+
+    /// As de um código e número, na ordem de [`Self::rank`].
+    fn ranked_at(
+        &self,
+        index: &dyn ScanIndex,
+        set: &str,
+        number: &str,
+    ) -> Result<Vec<Print>, StoreError> {
+        let mut prints = index.at(set, number)?;
+        prints.sort_by_key(|print| self.rank(print));
+        Ok(prints)
+    }
+
     fn has_promo(&self) -> bool {
         self.footers.iter().any(|(footer, _)| footer.is_promo)
     }
@@ -953,17 +1051,13 @@ impl List<'_> {
         }
     }
 
-    /// O que a pessoa fixou tira opções, mas nunca todas: se a lista ficaria vazia, ela vê tudo.
-    /// O rodapé que a desmente vale mais que ela: o de outra edição mostra tudo, e o de promo,
-    /// as promos.
+    /// A edição travada tira opções, mas nunca todas: se a lista ficaria vazia, a pessoa vê tudo.
+    /// O rodapé de outra edição vale mais que ela, e também mostra tudo.
     fn finish(mut self, why: Why) -> Outcome {
-        let limits = Limits {
-            no_promos: self.limits.no_promos && why != Why::PromoFooter,
-            ..self.limits.clone()
-        };
+        let limits = self.limits;
         let read = std::mem::take(&mut self.read);
         let is_read = |print: &Print| read.iter().any(|read| read.key() == print.key());
-        let keep = |print: &Print| fits(print, &limits) || is_read(print);
+        let keep = |print: &Print| fits(print, limits) || is_read(print);
         if why != Why::AgainstLimits && self.prints.iter().any(keep) {
             self.prints.retain(keep);
         }
@@ -989,13 +1083,23 @@ impl List<'_> {
     }
 }
 
+impl List<'_> {
+    /// A pergunta com esta lista. A primeira só é a mais provável se a edição travada não a tirou.
+    fn ask(self, why: Why, is_first_likely: bool, is_final: bool) -> Answer {
+        let first = self.prints.first().cloned();
+        let outcome = self.finish(why);
+        let is_kept = matches!(&outcome, Outcome::AskPrint { prints, .. }
+            if prints.first() == first.as_ref());
+        Answer {
+            is_first_likely: is_first_likely && is_kept,
+            ..Answer::new(outcome, why, is_final)
+        }
+    }
+}
+
 fn fits(print: &Print, limits: &Limits) -> bool {
-    let is_locked_out = limits
-        .set
-        .as_ref()
-        .is_some_and(|set| *set != print.printed_set);
-    let is_promised = limits.no_promos && print.kind != PrintKind::Regular;
-    !is_locked_out && !is_promised
+    let mut locked = limits.set.iter();
+    locked.all(|set| *set == print.printed_set)
 }
 
 /// O total lido é o começo ou o fim do desta impressão? O "00" é o que sobrou de "008".
@@ -1066,7 +1170,7 @@ impl CardReading {
         let whole = whole.as_ref();
         if let Some(whole) = whole.filter(|_| answer.is_settled()) {
             let whole = whole.answer(now.today, index, limits, art)?;
-            answer = answer.against(whole, index, limits)?;
+            answer = answer.against(whole, self, index, limits)?;
         }
         // O quadro que só desmente não encurta a espera de quem entra.
         let since = if answer.is_ask() {
@@ -1117,6 +1221,7 @@ impl CardReading {
         let decision = Decision {
             is_final: answer.is_final || is_late,
             by_choice: answer.by_choice,
+            is_first_likely: answer.is_first_likely,
             why: answer.why,
             lang,
             maybe_langs,
@@ -1246,6 +1351,8 @@ struct Answer {
     /// Outro quadro não mudaria nada.
     is_final: bool,
     by_choice: bool,
+    /// O de [`Decision::is_first_likely`].
+    is_first_likely: bool,
 }
 
 impl Answer {
@@ -1255,6 +1362,7 @@ impl Answer {
             why,
             is_final,
             by_choice: false,
+            is_first_likely: false,
         }
     }
 
@@ -1271,6 +1379,7 @@ impl Answer {
     fn against(
         self,
         whole: Self,
+        reading: &CardReading,
         index: &dyn ScanIndex,
         limits: &Limits,
     ) -> Result<Self, StoreError> {
@@ -1296,7 +1405,7 @@ impl Answer {
             return Ok(Self::new(Outcome::AskCard { cards, has_more }, why, true));
         };
         let all = index.printings(first.card)?;
-        Ok(codeless::ask(limits, why, first, &prints, &all))
+        Ok(codeless::ask(reading, limits, why, first, &prints, &all))
     }
 
     fn nothing(reading: &CardReading) -> Self {
@@ -1472,7 +1581,7 @@ fn by_footer(
     // pode ser uma que o índice não tem.
     let mut is_unknown = reading.has_strange_twice();
     for ((set, number), frames) in &reading.literal {
-        let prints = index.at(set, number)?;
+        let prints = reading.ranked_at(index, set, number)?;
         // A arte diz que carta é, e nunca a edição: as gêmeas dela continuam aqui.
         let agrees = |print: &Print| reading.agrees(print.card, art);
         let (same, other): (Vec<_>, Vec<_>) = prints.into_iter().partition(agrees);
@@ -1490,10 +1599,8 @@ fn by_footer(
     let mut tokens = reading.token_prints(index)?;
     tokens.retain(|print| reading.agrees(print.card, art));
     // Uma de cada rodapé primeiro: as gêmeas de um não escondem o outro.
-    let firsts = its
-        .iter()
-        .filter_map(|(prints, _)| most_likely(prints, limits));
-    let firsts: Vec<_> = firsts.collect();
+    let first = |(prints, _): &(Vec<Print>, _)| most_likely(prints, limits);
+    let firsts: Vec<_> = its.iter().filter_map(first).collect();
     let read = its.iter().flat_map(|(prints, _)| prints).chain(&tokens);
     let read: Vec<_> = read.cloned().collect();
     let has_twin = reading.has_token_twin(&read);
@@ -1565,12 +1672,13 @@ fn by_footer(
     };
     list.add(firsts);
     list.add(read);
-    add_likely(&mut list, reading, index, others, art, has_promo)?;
-    let outcome = list.finish(why);
-    if outcome == Outcome::NoAnswer && reading.footers.is_empty() {
+    let is_pointed = add_likely(&mut list, reading, index, others, art)?;
+    let is_first_likely = reading.is_first_likely(why, &its, is_pointed);
+    let answer = list.ask(why, is_first_likely, is_final);
+    if answer.outcome == Outcome::NoAnswer && reading.footers.is_empty() {
         return Ok(Answer::nothing(reading));
     }
-    Ok(Answer::new(outcome, why, is_final))
+    Ok(answer)
 }
 
 /// A que os limites deixam, ou a primeira.
@@ -1614,7 +1722,7 @@ fn one_footer(
     };
     let is_near = |other: &&Print| {
         is_one_sign_away(print, other)
-            || (is_by_total && codeless::has_near_total(print, other, limits))
+            || (is_by_total && codeless::has_near_total(print, other))
             || (is_by_alone && is_two_signs_away(print, other))
     };
     let near: Vec<_> = all.iter().filter(is_near).cloned().collect();
@@ -1642,6 +1750,9 @@ fn one_footer(
         };
         list.add([print.clone()]);
         let is_settled = !read.is_empty() || is_doubtful;
+        let is_other_kind = reading.has_event && print.kind != PrintKind::Promo;
+        let is_sure = why == Why::NeedsAnotherFrame && !reading.points_elsewhere(print, &all);
+        let is_first_likely = is_sure && !(is_settled || is_denied || is_other_kind);
         list.add(read);
         list.add(rivals);
         // As que trazem o nome que esta não traz.
@@ -1653,30 +1764,24 @@ fn one_footer(
                 .cloned(),
         );
         list.add(near);
-        list.add(all);
-        return Ok(Some(Answer::new(
-            list.finish(why),
-            why,
-            is_settled || (why == Why::NearPrinting && !is_by_total),
-        )));
+        list.add(reading.by_kind_and_age(all));
+        let is_final = is_settled || (why == Why::NearPrinting && !is_by_total);
+        return Ok(Some(list.ask(why, is_first_likely, is_final)));
     }
     let entered = Outcome::Enter(Box::new(print.clone()));
-    Ok(Some(Answer {
-        // Sem a promessa, as gêmeas fariam perguntar.
-        by_choice: prints.len() > 1,
-        ..Answer::new(entered, Why::FooterAndName, true)
-    }))
+    Ok(Some(Answer::new(entered, Why::FooterAndName, true)))
 }
 
-/// O resto da lista, do mais provável ao menos.
+/// O resto da lista, do mais provável ao menos. Se ela estava vazia, diz se o que se leu aponta uma
+/// impressão só acima das outras.
 fn add_likely(
     list: &mut List<'_>,
     reading: &CardReading,
     index: &dyn ScanIndex,
     others: Vec<Print>,
     art: &[Print],
-    has_promo: bool,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
+    let was_empty = list.prints.is_empty();
     let named = reading.named();
     let mut own = Vec::new();
     let mut cards = named.clone();
@@ -1688,13 +1793,20 @@ fn add_likely(
     for card in cards.iter().take(MOST) {
         own.extend(index.printings(*card)?);
     }
-    own.sort_by(|one, other| other.released_at.cmp(&one.released_at));
+    let all = own.clone();
+    let mut own = reading.by_kind_and_age(own);
     let whole = reading.read_whole(&cards);
     own.sort_by_key(|print| !whole.contains(&print.card));
-    if has_promo {
-        let promos = own.iter().filter(|print| print.kind == PrintKind::Promo);
-        list.add(promos.cloned());
-    }
+    // Quantas aponta a primeira pista que serviu a alguma.
+    let mut clued = 0;
+    let count = |clued: &mut usize, list: &List<'_>| {
+        if *clued == 0 {
+            *clued = list.prints.len();
+        }
+    };
+    let promos = own.iter().filter(|print| reading.rank(print) == 0);
+    list.add(promos.cloned());
+    count(&mut clued, list);
     // Da carta, na edição lida: o número é que pode estar errado.
     for (set, number) in reading.literal.keys() {
         let far = |print: &Print| {
@@ -1715,10 +1827,11 @@ fn add_likely(
     }
     // O código e o número juntos, ainda que um deles seja palpite.
     for (set, number) in reading.guesses() {
-        let found = index.at(set, number)?;
+        let found = reading.ranked_at(index, set, number)?;
         let is_named = |print: &Print| named.is_empty() || named.contains(&print.card);
         list.add(found.into_iter().filter(is_named));
     }
+    count(&mut clued, list);
     // Só o número, ou só a edição.
     let is_read = |print: &&Print, footer: &FooterReading| {
         let mut sets = footer.set.literal.iter().chain(&footer.set.guesses);
@@ -1728,6 +1841,7 @@ fn add_likely(
     for (footer, _) in &reading.footers {
         list.add(own.iter().filter(|print| is_read(print, footer)).cloned());
     }
+    count(&mut clued, list);
     // O total lido, ainda que sem o número. Vem depois do número e da edição: um terreno tem dezenas
     // de impressões com o mesmo total, e elas não deixariam lugar para a do número lido. E só vale o
     // do quadro que trouxe o nome: o outro pode ser de outra carta.
@@ -1741,8 +1855,11 @@ fn add_likely(
         frames.is_some_and(|frames| frames.iter().any(|seq| is_near(seq, print.card)))
     };
     list.add(own.iter().filter(has_total).cloned());
+    count(&mut clued, list);
     list.add(art.iter().cloned());
     list.add(own);
     list.add(others);
-    Ok(())
+    let first = list.prints.first().filter(|_| was_empty && clued == 1);
+    let is_backed = |print: &Print| reading.is_backed(print, &all, index.names());
+    Ok(named.len() == 1 && first.is_some_and(is_backed))
 }

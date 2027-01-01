@@ -25,7 +25,7 @@ const unsaid = ({ Enter, AskProxy, AskPrint }) => {
   return langs.length === 1 ? { lang: { lang: langs[0], is_known: true } } : { maybe_langs: langs };
 };
 export const decision = (outcome, { lang, maybe_langs, ...more } = {}) => ({
-  outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_langs: [], title: null,
+  outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, is_first_likely: false, lang: null, maybe_langs: [], title: null,
   maybe_foil: false, maybe_token: false, name_distance: 0, proxies: [], ...more,
   ...(lang ? { lang } : maybe_langs ? { maybe_langs } : unsaid(outcome)),
 });

@@ -322,7 +322,7 @@ impl Prints {
         if is_championship(code)
             && let Some((original, number)) = self.original(number, row)
         {
-            // Não é promo nem The List: a promessa de que não há nenhuma não a tira.
+            // Não é promo nem The List.
             return Footer::Of(0, original, number);
         }
         match origin {

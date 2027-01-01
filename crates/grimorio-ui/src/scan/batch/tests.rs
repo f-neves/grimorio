@@ -67,6 +67,7 @@ fn decision(outcome: Outcome) -> Decision {
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,
+        is_first_likely: false,
         lang,
         maybe_langs,
         title: None,
@@ -2601,6 +2602,25 @@ fn a_marked_card_counts_as_corrected() {
     let sent = batch.next_write(1).expect("o pedido");
     assert!(!sent.is_auto);
     assert!(sent.entry.is_some_and(|entry| entry.proxy));
+}
+
+/// Vale o que a última resposta disse da primeira opção, e não o da que ela trocou.
+#[test]
+fn the_last_answer_says_if_the_first_is_likely() {
+    for is_first_likely in [true, false] {
+        let mut batch = opened();
+        for is_first_likely in [!is_first_likely, is_first_likely] {
+            batch.decide(
+                1,
+                Decision {
+                    is_first_likely,
+                    ..doubt("Opt")
+                },
+            );
+        }
+        let told = &batch.entries[0].read.told;
+        assert_eq!(told.is_first_likely, is_first_likely);
+    }
 }
 
 /// A de duas faces com dois títulos: em ordem alfabética, o do verso vem antes.

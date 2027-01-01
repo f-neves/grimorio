@@ -51,7 +51,7 @@ pub(super) fn answer(
             footers.any(|(footer, _)| footer.number.literal.as_ref() == Some(&print.printed_number))
         };
         let print = all.iter().find(is_read).or(all.first());
-        return Ok(print.map(|print| ask(limits, Why::SeveralCards, print, &rivals, &all)));
+        return Ok(print.map(|print| ask(reading, limits, Why::SeveralCards, print, &rivals, &all)));
     }
     let by_number = by_number(reading, index, limits, &all);
     let is_waiting = |answer: &Answer| answer.why == Why::NeedsAnotherFrame;
@@ -85,11 +85,7 @@ fn by_number(
     let ((number, total), frames) = read.into_iter().max_by_key(|(_, frames)| frames.len())?;
 
     let is_possible = |print: &&Print| {
-        if has_unknown_footer(print) {
-            !(limits.no_promos && print.kind != PrintKind::Regular)
-        } else {
-            print.printed_number == *number && fits(print, limits)
-        }
+        has_unknown_footer(print) || (print.printed_number == *number && fits(print, limits))
     };
     let mut left: Vec<_> = all.iter().filter(is_possible).collect();
     let is_read = |print: &&Print| {
@@ -97,13 +93,15 @@ fn by_number(
             && print.printed_total == Some(total)
             && *print.released_at < *FIRST_CODE
     };
+    // Outra que pode trazer o mesmo rodapé empata com ela, ainda que falte um quadro.
+    let is_alone = left.len() == 1;
     let named = |print: &Print| reading.named_frames(print, all, index.names());
     let mut own = left.iter().filter(|print| is_read(print));
     let print = *own.find(|print| !named(print).is_empty())?;
     let (others, seqs) = reading.read_others(print, all);
     if !others.is_empty() {
         let why = disagreement(&seqs, &frames);
-        return Some(ask(limits, why, print, &others, all));
+        return Some(ask(reading, limits, why, print, &others, all));
     }
     let proofs = reading.proofs(print, all, index.names());
     if proofs == 0 || reading.denies_total(print) {
@@ -111,7 +109,7 @@ fn by_number(
     }
 
     let near = all.iter().filter(|other| {
-        has_near_total(print, other, limits) && other.printed_number != print.printed_number
+        has_near_total(print, other) && other.printed_number != print.printed_number
     });
     let mut near: Vec<_> = near.cloned().collect();
     if !near.is_empty() {
@@ -125,13 +123,15 @@ fn by_number(
         let mut same: Vec<_> = all.iter().filter(is_same).cloned().collect();
         same.sort_by(|one, other| other.released_at.cmp(&one.released_at));
         near.splice(0..0, same);
-        return Some(ask(limits, Why::NearPrinting, print, &near, all));
+        return Some(ask(reading, limits, Why::NearPrinting, print, &near, all));
     }
     // Também a pergunta do acabamento, que já dá a edição como certa.
     if proofs < FRAMES {
+        let answer = ask(reading, limits, Why::NeedsAnotherFrame, print, &[], all);
         return Some(Answer {
             is_final: false,
-            ..ask(limits, Why::NeedsAnotherFrame, print, &[], all)
+            is_first_likely: answer.is_first_likely && is_alone,
+            ..answer
         });
     }
     if let Some([common, foil]) = finishes(&left) {
@@ -155,7 +155,7 @@ fn by_number(
     if left.len() > 1 {
         left.retain(|other| other.key() != print.key());
         let twins: Vec<_> = left.into_iter().cloned().collect();
-        return Some(ask(limits, Why::TwinPrintings, print, &twins, all));
+        return Some(ask(reading, limits, Why::TwinPrintings, print, &twins, all));
     }
     let is_twin = |other: &&Print| has_unknown_footer(other) || other.printed_number == *number;
     let by_choice = all.iter().filter(is_twin).count() > 1;
@@ -163,13 +163,12 @@ fn by_number(
 }
 
 /// Pelo número e pelo total a outra se confunde com esta? O total igual não separa a vizinha: há
-/// nove edições de 350. A promo prometida de fora não está na pilha para ser mal lida.
-pub(super) fn has_near_total(print: &Print, other: &Print, limits: &Limits) -> bool {
+/// nove edições de 350.
+pub(super) fn has_near_total(print: &Print, other: &Print) -> bool {
     let is_same = print.printed_number == other.printed_number;
     let totals = other.printed_total.zip(print.printed_total);
     (is_near_number(print, other) || (is_same && print.printed_set != other.printed_set))
         && totals.is_none_or(|(other, own)| other == own)
-        && !(limits.no_promos && other.kind != PrintKind::Regular)
 }
 
 /// O rodapé dela é de outra, e o índice não sabe de qual: a reimpressão sem número de origem e a
@@ -221,7 +220,6 @@ fn only_printing(
     if reading.distance(card) != Some(0) || has_neighbour {
         return None;
     }
-    // A promessa de que não há promo não serve: aqui nada do que se leu diz a edição.
     let [print] = all else {
         return None;
     };
@@ -278,8 +276,10 @@ fn enter(print: &Print, why: Why, is_final: bool, by_choice: bool) -> Answer {
     }
 }
 
-/// A lida, as que fazem perguntar e o resto da carta, da mais nova à mais velha.
+/// A lida, as que fazem perguntar e o resto da carta, da mais nova à mais velha. Com texto de promo à
+/// vista, as promos que fazem perguntar vêm antes da lida.
 pub(super) fn ask(
+    reading: &CardReading,
     limits: &Limits,
     why: Why,
     print: &Print,
@@ -292,12 +292,22 @@ pub(super) fn ask(
         pinned: Vec::new(),
         prints: Vec::new(),
     };
+    let mut doubts = doubts.to_vec();
+    doubts.sort_by_key(|print| reading.rank(print));
+    let is_event = |other: &&Print| reading.rank(other) == 0;
+    let events: Vec<_> = doubts.iter().filter(is_event).cloned().collect();
+    let is_first_likely = match events.len() {
+        0 => {
+            let is_sure = why == Why::NeedsAnotherFrame && !reading.points_elsewhere(print, all);
+            is_sure && !reading.has_event
+        }
+        promos => promos == 1 && why == Why::TwinPrintings,
+    };
+    list.add(events);
     list.add([print.clone()]);
-    list.add(doubts.iter().cloned());
-    let mut rest = all.to_vec();
-    rest.sort_by(|one, other| other.released_at.cmp(&one.released_at));
-    list.add(rest);
-    Answer::new(list.finish(why), why, true)
+    list.add(doubts);
+    list.add(reading.by_kind_and_age(all.to_vec()));
+    list.ask(why, is_first_likely, true)
 }
 
 /// Quantos dias de uma data à outra. `None` se uma delas não se entende.

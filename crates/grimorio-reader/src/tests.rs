@@ -779,7 +779,6 @@ fn play(frames: &[Option<(&str, &str)>]) -> Vec<(Change, Option<String>, Option<
     let limits = [ScanMode::Name, ScanMode::Printing].map(|mode| Limits {
         mode,
         set: None,
-        no_promos: false,
         finish: None,
         patience_ms: 1_500,
     });
@@ -1105,7 +1104,6 @@ fn printing() -> Limits {
     Limits {
         mode: ScanMode::Printing,
         set: None,
-        no_promos: false,
         finish: None,
         patience_ms: 2_000,
     }
@@ -1584,6 +1582,7 @@ fn weak_frames_never_mark_a_proxy() {
     // A carta que sai antes da resposta vira pergunta, e a marca vira dúvida.
     let left = asked(decision, &index).unwrap_or_else(|error| panic!("{error}"));
     assert!(matches!(left.outcome, Outcome::AskPrint { .. }));
+    assert!(left.is_first_likely);
     assert_eq!(signs(&left), doubt);
 }
 

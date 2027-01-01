@@ -1008,7 +1008,6 @@ mod tests {
         Limits {
             mode: ScanMode::Printing,
             set: None,
-            no_promos: false,
             finish: None,
             patience_ms,
         }

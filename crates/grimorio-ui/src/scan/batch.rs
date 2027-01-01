@@ -1535,6 +1535,17 @@ impl Batch {
                 _ => false,
             };
         if is_unread && is_same_read || is_worse {
+            // A lista fica, e o palpite não: vale o da última resposta, se a primeira é a mesma.
+            if let (Some(CardState::Ask(old)), CardState::Ask(new)) = (&entry.state, &state) {
+                let firsts = old.prints.first().zip(new.prints.first());
+                let is_same = firsts.is_some_and(|(old, new)| is_same_print(old, new));
+                let is_likely = is_same && read.told.is_first_likely;
+                if entry.read.told.is_first_likely != is_likely {
+                    entry.read.told.is_first_likely = is_likely;
+                    let no = entry.no;
+                    self.changed(no);
+                }
+            }
             return;
         }
         let no = entry.no;
