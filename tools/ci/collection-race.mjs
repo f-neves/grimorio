@@ -5076,12 +5076,13 @@ const importing = {
     const list = (label) => `[...document.querySelectorAll('.filters .field-label')].find((one) => ui.text(one.querySelector('span')) === '${label}')?.querySelector('select')`;
     const choose = (label, value) => t.run(`(() => { const one = ${list(label)}; one.value = '${value}'; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     const seen = async (what, langs) => { await t.until(what, `${mine}.map((line) => ui.text(line.querySelector('.line-lang'))).sort().join() === '${langs}'`); };
-    await t.until('os filtros', `(ui.press('Filtros e ordem'), document.querySelector('.filters.open') !== null)`);
+    await t.until('os filtros', `document.querySelector('.filters.open') ? true : (ui.press('Filtros e ordem'), false)`);
     expect('os idiomas', 'Todos, inglês, português', await t.run(`[...${list('Idioma')}.options].map((one) => one.text).join(', ')`));
     await choose('Idioma', 'pt');
     await seen('só a portuguesa', 'PT');
     expect('o botão dos filtros marcado', true, await t.run(`document.querySelector('.filter-button').classList.contains('marked')`));
     expect('a lista fica no escolhido', 'pt', await t.run(`${list('Idioma')}.value`));
+    await t.run(`${list('Idioma')}.scrollIntoView({ block: 'center' })`);
     await capture(t, 'filtro-idioma');
     await choose('Idioma', 'en');
     await seen('só a inglesa', 'EN');
