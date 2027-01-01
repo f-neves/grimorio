@@ -21,8 +21,12 @@ pub struct BatchDefaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationId>,
     pub condition: CardCondition,
-    /// `None` na leva misturada, em que a tela pergunta.
+    /// `None` na leva misturada, em que a tela pergunta, e em [`Self::is_finish_auto`].
     pub finish: Option<CardFinish>,
+    /// Ninguém escolheu o acabamento: foil se a estrela se provou, pergunta se ela só apareceu, e comum
+    /// no resto. Só vale com `finish` vazio. Falso na leva de antes dele.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_finish_auto: bool,
     /// O idioma de quando não deu para ler.
     pub lang: Option<String>,
     pub proxy: bool,
@@ -545,6 +549,24 @@ mod tests {
     use crate::scan::{
         Decision, Outcome, ProxyClue, ProxyMark, ProxySign, ReadLang, Why, marks_from, marks_text,
     };
+
+    /// O automático se grava, e a leva de antes dele abre sem ele.
+    #[test]
+    fn the_automatic_finish_is_written_only_when_true() {
+        let old = r#"{"condition":"NearMint","finish":null,"lang":null,"proxy":false,"no_promos":false,"set":null}"#;
+        let defaults: BatchDefaults = serde_json::from_str(old).unwrap();
+        assert!(!defaults.is_finish_auto);
+        assert_eq!(serde_json::to_string(&defaults).unwrap(), old);
+        let defaults = BatchDefaults {
+            is_finish_auto: true,
+            ..defaults
+        };
+        let text = serde_json::to_string(&defaults).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BatchDefaults>(&text).unwrap(),
+            defaults
+        );
+    }
 
     #[test]
     fn the_codes_come_back() {

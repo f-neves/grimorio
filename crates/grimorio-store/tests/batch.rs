@@ -295,6 +295,7 @@ fn a_batch_survives_the_program(file: &File) {
         finish: Some(CardFinish::Foil),
         lang: Some("pt".to_owned()),
         proxy: true,
+        is_finish_auto: false,
         no_promos: true,
         set: Some("s1".to_owned()),
     };

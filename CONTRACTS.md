@@ -174,7 +174,7 @@ A leva da câmera, gravada carta por carta, só neste aparelho: fechar o aplicat
 |---|---|---|
 | `open` | | a leva aberta, com as cartas dela na ordem, e em `gone` o `no` das que têm cópias e cuja linha não existe mais, ou nada |
 | `start` | o id da leva, um uuid que a tela cria, e os padrões | `BatchStarted`. Com o id de uma que já existe, vem ela como está, ainda que fechada. Se outra está aberta, vem a aberta, com `is_other`, e a pedida não é criada. Se a aberta não se lê, vem `UnreadableBatch`: `start` nunca a fecha nem abre outra ao lado |
-| `set_defaults` | leva, `BatchDefaults` | `Batch`; vale das próximas cartas em diante. `Invalid` na fechada; `NotFound` se o local foi excluído |
+| `set_defaults` | leva, `BatchDefaults` | `Batch`; vale das próximas cartas em diante. `is_finish_auto`, com `finish` vazio, é o "Automático": foil se `is_foil`, pergunta se só `maybe_foil`, comum no resto. Falso não se grava. `Invalid` na fechada; `NotFound` se o local foi excluído |
 | `keep` | leva, `BatchAsk` | `Kept` |
 | `close` | leva, e se a pessoa conferiu as que entraram sozinhas | quando ela fechou; fechar de novo não muda a hora. Não lê as cartas nem os padrões |
 

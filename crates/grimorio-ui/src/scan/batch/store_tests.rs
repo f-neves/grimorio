@@ -466,6 +466,7 @@ impl World {
         let defaults = Defaults {
             location,
             finish: self.dice.has(70).then_some(CardFinish::Nonfoil),
+            is_finish_auto: self.dice.has(50),
             proxy: self.dice.has(20),
             lang: self.dice.has(50).then(|| "en".to_owned()),
             ..first_defaults()
