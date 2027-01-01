@@ -22,6 +22,7 @@ use grimorio_core::collection::{
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::decks::Printing;
 use grimorio_core::scan::{ProxyClue, ProxyMark, ProxySign};
+use grimorio_core::search::LearnedPrinting;
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::{TagEdit, TagKey};
 use grimorio_core::undo::CollectionUndo;
@@ -70,6 +71,7 @@ battery! {
     the_print_asked_for_always_counts
     another_name_of_the_same_card_keeps_the_edition
     a_new_index_keeps_the_edition
+    the_name_shown_is_of_the_card
     capitals_do_not_make_a_new_name
     a_raise_undone_after_the_copies_changed
     an_old_yes_when_the_doubt_is_over
@@ -1603,6 +1605,51 @@ fn a_new_index_keeps_the_edition(file: &File) {
     keep(&mut store, &ask(1, Some(2), 0, entry(1)));
     keep(&mut store, &back(1, 3, renewed));
     assert_eq!(lines(&store), ["1 s5"]);
+}
+
+/// A câmera grava o nome em inglês, e a linha mostra o da carta quando a ficha chega. O gravado não muda.
+fn the_name_shown_is_of_the_card(file: &File) {
+    let mut store = started(file);
+    let sheet = || Printing {
+        lang: "pt".to_owned(),
+        printed_name: Some("Optar".to_owned()),
+        ..known(1)
+    };
+    let names = |card: &CollectionCard| (card.name.clone(), card.shown_name().to_owned());
+    let both = |saved: &str, shown: &str| (saved.to_owned(), shown.to_owned());
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = only(&store).id;
+    let before = names(&only(&store));
+    assert_eq!(before, both("Opt", "Opt"));
+    let more = store.set_collection_quantity(&id, 3).unwrap();
+    let learned = LearnedPrinting {
+        is_digital: false,
+        printing: sheet(),
+    };
+    store.learn(&[learned], &[]).unwrap();
+    assert_eq!(names(&only(&store)), both("Opt", "Optar"));
+    // A ficha no meio não impede o desfazer.
+    store.restore_collection(&more.undo.unwrap()).unwrap();
+    let card = only(&store);
+    assert_eq!((names(&card), card.quantity), (both("Opt", "Optar"), 1));
+    store.clear_collection(&Place::Everywhere).unwrap();
+    // A da busca já tem o nome impresso. Corrigida na leva para a inglesa, a cópia fica com o dela.
+    let card = NewCollectionCard {
+        name: "Optar".to_owned(),
+        location: None,
+        quantity: 1,
+        finish: CardFinish::Nonfoil,
+        condition: CardCondition::NearMint,
+        proxy: false,
+        for_trade: false,
+        printing: Some(sheet()),
+    };
+    store.add_to_collection(&card).unwrap();
+    keep(&mut store, &ask(2, None, 1, entry(1)));
+    assert_eq!(names(&only(&store)), both("Optar", "Optar"));
+    keep(&mut store, &ask(2, Some(1), 1, entry(5)));
+    assert_eq!(names(&line(&store, 1)), both("Optar", "Optar"));
+    assert_eq!(names(&line(&store, 5)), both("Opt", "Opt"));
 }
 
 fn capitals_do_not_make_a_new_name(file: &File) {

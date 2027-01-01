@@ -576,12 +576,14 @@ fn correct(
     let is_other_card = is_new_card && !is_of_card(conn, &old, after)?;
     // A mesma carta com outro nome, como a "Golbez" e a Syr Konrad. O que a pessoa escreveu fica.
     let [was, own, new] = [&before.name, &old.name, &name].map(|name| normalize_name(name));
-    let is_renamed = !is_new_card && was != new && was == own;
+    let is_new_print = !before.is_same_print(after);
+    let has_new_print = is_new_print && (after.print.is_some() || !is_new_card);
+    // O nome da ficha de antes não serve à edição nova.
+    let is_of_sheet = has_new_print && from.is_named_by_sheet();
+    let is_renamed = !is_new_card && (is_of_sheet || was != new && was == own);
     if is_other_card || is_renamed {
         line.name = name;
     }
-    let is_new_print = !before.is_same_print(after);
-    let has_new_print = is_new_print && (after.print.is_some() || !is_new_card);
     if is_other_card || has_new_print {
         let print = after.print.as_ref();
         line.printing_id = print.map(|print| print.id.clone());
