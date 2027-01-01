@@ -32,6 +32,7 @@ pub(super) fn print(name: &str, number: &str) -> Print {
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
+        has_english_pt: false,
         langs: vec![PrintLang {
             lang: "en".to_owned(),
             id: Some(format!("{name}-{number}")),

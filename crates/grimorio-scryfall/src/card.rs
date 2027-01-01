@@ -178,6 +178,8 @@ pub struct BulkCard {
     /// Os nomes que só esta impressão traz, inteiro e de cada face: "The Recycler" é a Loxodon
     /// Warhammer.
     pub titles: BTreeSet<String>,
+    /// Os nomes impressos, inteiro e de cada face, também o que é igual ao inglês.
+    pub printed_names: BTreeSet<String>,
     pub look: PrintLook,
     /// A moldura ou a borda que este programa não conhece, com o nome do Scryfall.
     pub strange_looks: Vec<String>,
@@ -206,6 +208,10 @@ impl BulkCard {
             is_promo_set: card.set_type == "promo",
             finishes: card.finishes().collect(),
             titles: card.titles(),
+            printed_names: std::iter::once(&card.whole)
+                .chain(&card.card_faces)
+                .filter_map(|face| face.printed_name.clone())
+                .collect(),
             look: card.look(),
             strange_looks: card.strange_looks(),
         }))

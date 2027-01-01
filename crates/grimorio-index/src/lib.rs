@@ -214,6 +214,16 @@ impl Index {
                 card.extend(names);
             }
         }
+        for (oracle_id, is_pt, title) in self.prints.iter().flat_map(Prints::titles) {
+            let title = search_name(title);
+            let card = found.entry(oracle_id).or_default();
+            if ![false, true]
+                .map(|is_pt| card.contains(&(is_pt, title.clone())))
+                .contains(&true)
+            {
+                card.insert((is_pt, title));
+            }
+        }
         found
     }
 

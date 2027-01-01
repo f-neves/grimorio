@@ -253,6 +253,10 @@ pub struct Print {
     /// Os nomes que só algumas impressões da carta trazem: "The Recycler" é a Loxodon Warhammer
     /// de uma Secret Lair. Vazio na que só traz o nome comum.
     pub titles: Vec<String>,
+    /// A portuguesa traz o mesmo nome que a inglesa, como a "Valor" da Judgment. Só na antiga, que não
+    /// diz o idioma no rodapé. Falso também se o índice é de antes deste campo.
+    #[serde(default)]
+    pub has_english_pt: bool,
     pub langs: Vec<PrintLang>,
     /// Em que acabamentos ela saiu, em algum idioma. Os de cada um estão em [`PrintLang`].
     pub finishes: Vec<CardFinish>,
@@ -526,6 +530,10 @@ pub struct CardReading {
     /// Os totais lidos depois de uma barra, e em que quadros. Põem a lista em ordem, e o que não é o da impressão tira a
     /// certeza da proxy.
     totals: BTreeMap<u32, BTreeSet<u64>>,
+    /// Os códigos sozinhos numa linha, e em que quadros. Só põem a lista em ordem.
+    lone_codes: BTreeMap<String, BTreeSet<u64>>,
+    /// Os anos da linha legal, e em que quadros. Só põem a lista em ordem.
+    years: BTreeMap<u32, BTreeSet<u64>>,
     /// Um rodapé trouxe texto que só promo tem ("Game Day"). Põe as promos na frente, e mais nada.
     has_event: bool,
 }
@@ -643,6 +651,12 @@ impl CardReading {
             self.totals.entry(total).or_default().insert(seq);
         }
         self.has_event |= lines.iter().any(|line| footer::is_event(line));
+        for code in lines.iter().filter_map(|line| footer::lone_code(line)) {
+            self.lone_codes.entry(code).or_default().insert(seq);
+        }
+        for year in lines.iter().filter_map(|line| footer::year(line)) {
+            self.years.entry(year).or_default().insert(seq);
+        }
         let footers = read_footers(&text, &|set| index.has_set(set));
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
@@ -876,11 +890,56 @@ impl CardReading {
         }
     }
 
-    /// As que o rodapé não separa: na ordem de [`Self::rank`], e da mais nova à mais velha.
-    fn by_kind_and_age(&self, mut prints: Vec<Print>) -> Vec<Print> {
-        prints.sort_by(|one, other| other.released_at.cmp(&one.released_at));
-        prints.sort_by_key(|print| self.rank(print));
-        prints
+    /// As que o rodapé não separa: primeiro as da pista lida, pela [`Self::clue`], e depois na ordem de
+    /// [`Self::rank`], da mais nova à mais velha. O texto de promo vale mais que as pistas.
+    fn by_clue_and_kind(&self, prints: Vec<Print>) -> Vec<Print> {
+        let years: BTreeMap<_, _> = prints
+            .iter()
+            .filter(|print| print.kind == PrintKind::Regular)
+            .map(|print| (printed(print), year_of(print)))
+            .collect();
+        let clue = |print: &Print| {
+            // A The List traz impresso o ano da original.
+            let original = years.get(&printed(print)).copied();
+            let original = original.filter(|_| print.kind == PrintKind::Reprint);
+            self.clue(print, original.unwrap_or_else(|| year_of(print)))
+        };
+        let clues: Vec<_> = prints.iter().map(clue).collect();
+        let mut all: Vec<_> = clues.into_iter().zip(prints).collect();
+        all.sort_by(|(_, one), (_, other)| other.released_at.cmp(&one.released_at));
+        all.sort_by_key(|(clue, print)| {
+            let rank = self.rank(print);
+            (rank > 0, *clue, rank)
+        });
+        all.into_iter().map(|(_, print)| print).collect()
+    }
+
+    /// O que se leu sozinho numa linha e é desta impressão: o código, o número e o ano. O menor vem
+    /// primeiro. `year` é o ano que ela traz impresso.
+    fn clue(&self, print: &Print, year: Option<u32>) -> (bool, bool, Reverse<usize>) {
+        let code = self.lone_codes.get(&print.printed_set);
+        let has_number = self.loose.iter().any(|(footer, frames)| {
+            footer.number.literal.as_ref() == Some(&print.printed_number)
+                && self.times_named(frames, print.card) > 0
+        });
+        let years = year.and_then(|year| self.years.get(&year));
+        (
+            self.times_named(code.into_iter().flatten(), print.card) == 0,
+            !has_number,
+            Reverse(
+                self.times_named(years.into_iter().flatten(), print.card)
+                    .min(FRAMES),
+            ),
+        )
+    }
+
+    /// Em quantos destes quadros se leu também o nome da carta. Os outros podem ser de outra.
+    fn times_named<'a>(&self, frames: impl IntoIterator<Item = &'a u64>, card: CardNo) -> usize {
+        let is_named = |seq: &&'a u64| {
+            let cards = self.names.get(*seq);
+            cards.is_some_and(|cards| cards.contains_key(&card))
+        };
+        frames.into_iter().filter(is_named).count()
     }
 
     /// O de [`Decision::is_first_likely`], com as impressões de cada rodapé lido. Sem nenhuma, vale se
@@ -908,8 +967,9 @@ impl CardReading {
             let mut read = field.literal.iter().chain(&field.guesses);
             read.any(|read| read == own)
         };
+        // O código sem um sinal, ou grudado no idioma, é palpite: sozinho, não apoia nenhuma.
         let mut frames = self.frames(|footer| {
-            is_in(&footer.set, &print.printed_set)
+            footer.set.literal.as_ref() == Some(&print.printed_set)
                 || is_in(&footer.number, &print.printed_number)
                 || footer.is_promo && print.kind == PrintKind::Promo
         });
@@ -1132,6 +1192,11 @@ fn is_near(one: &str, other: &str) -> bool {
     is_changed(one, other) || is_cut(one, other) || is_cut(other, one)
 }
 
+/// O ano em que a impressão saiu, se o índice o diz.
+fn year_of(print: &Print) -> Option<u32> {
+    print.released_at.get(..4)?.parse().ok()
+}
+
 fn is_near_number(one: &Print, other: &Print) -> bool {
     let padded = |print: &Print| format!("{:0>4}", print.printed_number);
     let (one, other) = (padded(one), padded(other));
@@ -1282,7 +1347,16 @@ impl CardReading {
                 *footers.entry(lang).or_insert(0) += crops.len();
             }
         }
-        let (mut lang, maybe) = self.spoken(named, (prints, is_all), &footers, index.names());
+        // Com mais do que cabe na lista, a certa pode ser uma das que ficaram fora.
+        let is_shared = match (outcome, named) {
+            (Outcome::AskPrint { has_more: true, .. }, Some((card, _))) => {
+                let all = index.printings(card)?;
+                all.iter().any(|print| print.has_english_pt)
+            }
+            _ => prints.iter().any(|print| print.has_english_pt),
+        };
+        let prints = (prints, is_all, is_shared);
+        let (mut lang, maybe) = self.spoken(named, prints, &footers, index.names());
         if let (Some(lang), false) = (&mut lang, matches!(outcome, Outcome::Enter(_))) {
             lang.is_known = false;
         }
@@ -1776,7 +1850,7 @@ fn one_footer(
                 .cloned(),
         );
         list.add(near);
-        list.add(reading.by_kind_and_age(all));
+        list.add(reading.by_clue_and_kind(all));
         let is_final = is_settled || (why == Why::NearPrinting && !is_by_total);
         return Ok(Some(list.ask(why, is_first_likely, is_final)));
     }
@@ -1806,7 +1880,7 @@ fn add_likely(
         own.extend(index.printings(*card)?);
     }
     let all = own.clone();
-    let mut own = reading.by_kind_and_age(own);
+    let mut own = reading.by_clue_and_kind(own);
     let whole = reading.read_whole(&cards);
     own.sort_by_key(|print| !whole.contains(&print.card));
     // Quantas aponta a primeira pista que serviu a alguma.
@@ -1857,14 +1931,10 @@ fn add_likely(
     // O total lido, ainda que sem o número. Vem depois do número e da edição: um terreno tem dezenas
     // de impressões com o mesmo total, e elas não deixariam lugar para a do número lido. E só vale o
     // do quadro que trouxe o nome: o outro pode ser de outra carta.
-    let is_near = |seq: &u64, card: CardNo| {
-        let cards = reading.names.get(seq);
-        cards.is_some_and(|cards| cards.contains_key(&card))
-    };
     let has_total = |print: &&Print| {
         let total = print.printed_total;
         let frames = total.and_then(|total| reading.totals.get(&total));
-        frames.is_some_and(|frames| frames.iter().any(|seq| is_near(seq, print.card)))
+        reading.times_named(frames.into_iter().flatten(), print.card) > 0
     };
     list.add(own.iter().filter(has_total).cloned());
     count(&mut clued, list);

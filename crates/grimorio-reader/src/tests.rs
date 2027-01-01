@@ -724,6 +724,7 @@ fn fake() -> Fake {
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
+        has_english_pt: false,
         langs: vec![PrintLang {
             lang: "en".to_owned(),
             id: Some(format!("{set}-{number}")),

@@ -1373,6 +1373,7 @@ mod tests {
                 has_token: false,
                 has_named_token: false,
                 titles: Vec::new(),
+                has_english_pt: false,
                 langs: Vec::new(),
                 finishes: Vec::new(),
                 look: PrintLook::default(),

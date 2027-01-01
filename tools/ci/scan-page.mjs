@@ -10,7 +10,7 @@ const id = (set, number, lang) => `${set}${number}${lang}`;
 export const print = (name, number, { langs = [], set = 'abc', finishes = ['Nonfoil', 'Foil'], ...more } = {}) => ({
   card: 1, oracle_id: name, name, set, number, set_name: 'Edição inventada', released_at: '2009-07-17',
   kind: 'Regular', printed_set: 'abc', printed_number: number, printed_total: null, has_token: false,
-  has_named_token: false, titles: [], finishes,
+  has_named_token: false, titles: [], has_english_pt: false, finishes,
   look: { frame: 'Y2003', border: 'Black', is_full_art: false, is_showcase: false, is_extended: false, promo: null },
   modern_footer: 'Yes',
   langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang), finishes })), ...more,

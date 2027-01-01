@@ -71,6 +71,17 @@ CREATE TABLE titles (
   PRIMARY KEY (set_id, number, name)
 ) STRICT, WITHOUT ROWID;
 
+-- Em que outros idiomas uma impressão antiga, que não diz o idioma no rodapé, traz o mesmo nome que
+-- em inglês (`is_pt` 0) ou em português (1). Entrou sem mudar o `PRINTS_FORMAT`: quem é mais velho
+-- não a lê, e quem lê aceita o arquivo sem ela.
+CREATE TABLE name_langs (
+  set_id INTEGER NOT NULL REFERENCES sets (id),
+  number TEXT NOT NULL,
+  is_pt  INTEGER NOT NULL CHECK (is_pt IN (0, 1)),
+  langs  INTEGER NOT NULL,               -- um bit por idioma, como em `prints.langs`
+  PRIMARY KEY (set_id, number, is_pt)
+) STRICT, WITHOUT ROWID;
+
 CREATE INDEX prints_card ON prints (card);
 CREATE INDEX prints_unknown ON prints (card) WHERE kind = 3;
 CREATE INDEX prints_footer ON prints (footer_set, footer_number) WHERE footer_set IS NOT NULL;

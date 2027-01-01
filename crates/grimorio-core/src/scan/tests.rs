@@ -240,6 +240,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
+        has_english_pt: false,
         langs: vec![
             lang("en", Some(format!("{set}-{number}-en"))),
             lang("ja", None),
@@ -3171,6 +3172,36 @@ mod spoken {
         assert_eq!(entered(&[("The Kind Judge", "99/215 C")]), unsure());
     }
 
+    /// Uma portuguesa saiu com o nome em inglês, e a carta tem outro nome em português.
+    #[test]
+    fn the_english_name_of_a_portuguese_print_says_nothing() {
+        let mut index = old();
+        index.prints[0].has_english_pt = true;
+        let of = |index: &Fake, name: &str, footer: &str| {
+            let reading = reading_of(index, &[(name, footer)]);
+            let decision = reading.decide(at(1_500), index, &limits(), &[]).unwrap();
+            let has_entered = has_entered(&decision);
+            let lang = decision.lang.map(|lang| lang.lang);
+            (has_entered, (lang, decision.maybe_langs))
+        };
+        assert_eq!(of(&index, "Quiet Harbor", "195/215 C"), (true, unsure()));
+        assert_eq!(of(&index, "Porto Calmo", "195/215 C"), (true, sure("pt")));
+        // Outra impressão da carta não é dúvida, se o rodapé a prova.
+        index.prints.push(Print {
+            printed_total: Some(300),
+            modern_footer: ModernFooter::Never,
+            ..in_portuguese(print(HARBOR, "abc", "7", 1998))
+        });
+        assert_eq!(of(&index, "Quiet Harbor", "7/300 C"), (true, sure("en")));
+        // Na pergunta ela pode ser a certa, mesmo fora da lista.
+        assert_eq!(of(&index, "Quiet Harbor", ""), (false, unsure()));
+        index.prints.extend((0..10).map(|at| {
+            let set = format!("q{at}x");
+            in_portuguese(print(HARBOR, &set, "5", 2000 + at))
+        }));
+        assert_eq!(of(&index, "Quiet Harbor", ""), (false, unsure()));
+    }
+
     /// O nome só parecido não dá certeza.
     #[test]
     fn a_near_name_says_nothing() {
@@ -3300,6 +3331,105 @@ mod order {
         let (list, is_likely, why) = read(&index, &[("Alarma", ALARM)], &limits());
         assert_eq!(list, ["neo 10", "pneo 10p", "plst NEO-10"]);
         assert_eq!((is_likely, why), (false, Why::TwinPrintings));
+    }
+
+    /// Dez comuns da "War Hammer", de 2011 a 2020, a The List da `n13 3` e uma promo de 2014.
+    fn many() -> Fake {
+        let mut index = index();
+        index.prints.retain(|print| print.card != CardNo(13));
+        for at in 1..=10 {
+            index.prints.push(print(
+                13,
+                &format!("n{}", at + 10),
+                &at.to_string(),
+                2010 + at,
+            ));
+        }
+        index.prints.push(Print {
+            kind: PrintKind::Reprint,
+            set: "plst".to_owned(),
+            number: "N13-3".to_owned(),
+            ..print(13, "n13", "3", 2024)
+        });
+        index.prints.push(Print {
+            kind: PrintKind::Promo,
+            ..print(13, "pro", "9", 2014)
+        });
+        index
+    }
+
+    fn asked(frames: &[(&str, &str)]) -> Vec<String> {
+        let (list, is_likely, why) = read(&many(), frames, &limits());
+        assert_eq!((is_likely, why), (false, Why::NoFooter), "{frames:?}");
+        assert_eq!(list.len(), MOST);
+        list
+    }
+
+    #[test]
+    fn a_code_alone_comes_first() {
+        let name = "War Hammer";
+        assert_eq!(asked(&[(name, "")])[..2], ["n20 10", "n19 9"]);
+        // A The List traz o código da original.
+        let list = asked(&[(name, "N13"), (name, "")]);
+        assert_eq!(list[..3], ["n13 3", "plst N13-3", "n20 10"]);
+        // Um código que não é da carta, e o do quadro sem o nome dela.
+        assert_eq!(asked(&[(name, "SOA")])[0], "n20 10");
+        assert_eq!(asked(&[(name, ""), ("", "N13")])[0], "n20 10");
+    }
+
+    #[test]
+    fn a_year_comes_before_the_rest() {
+        let name = "War Hammer";
+        let year = "© 1993-2014 Wizards of the Coast";
+        let list = asked(&[(name, year), (name, year)]);
+        assert_eq!(list[..3], ["n14 4", "pro 9", "n20 10"]);
+        // A The List traz o ano da original, e não o de 2024.
+        let old = "© 1993-2013 Wizards of the Coast";
+        let list = asked(&[(name, old), (name, old)]);
+        assert_eq!(list[..3], ["n13 3", "plst N13-3", "n20 10"]);
+        let new = "© 2024 Wizards of the Coast";
+        assert_eq!(asked(&[(name, new), (name, new)])[0], "n20 10");
+        // Um quadro serve, e dois iguais valem mais que ele.
+        assert_eq!(asked(&[(name, year), (name, "")])[0], "n14 4");
+        let list = asked(&[(name, year), (name, old), (name, old)]);
+        assert_eq!(list[..4], ["n13 3", "plst N13-3", "n14 4", "pro 9"]);
+        // O do quadro sem o nome pode ser de outra carta.
+        assert_eq!(asked(&[(name, ""), ("", year)])[0], "n20 10");
+        // Os dois se contradizem: o código vem antes.
+        let both = format!("N12\n{year}");
+        let list = asked(&[(name, &both), (name, &both)]);
+        assert_eq!(list[..4], ["n12 2", "n14 4", "pro 9", "n20 10"]);
+    }
+
+    #[test]
+    fn a_number_alone_comes_after_the_code() {
+        let name = "War Hammer";
+        let mut index = many();
+        index.prints.push(print(13, "n14", "128", 2014));
+        let read = |footer| read(&index, &[(name, footer)], &limits()).0;
+        assert_eq!(read("128")[..2], ["n14 128", "n20 10"]);
+        assert_eq!(read("N14\n128")[..3], ["n14 128", "n14 4", "n20 10"]);
+        assert_eq!(read("N13\n128")[..3], ["n13 3", "plst N13-3", "n14 128"]);
+    }
+
+    /// "NEOEN" pode ser o que sobrou de "MEN • EN".
+    #[test]
+    fn a_guessed_code_does_not_make_the_first_likely() {
+        let name = "War Hammer";
+        for (footer, expected) in [("NEO • EN", true), ("NEOEN", false)] {
+            let (list, is_likely, _) = read(&index(), &[(name, footer)], &limits());
+            assert_eq!((&*list[0], is_likely), ("neo 135", expected), "{footer}");
+        }
+        let (list, is_likely, _) = read(&index(), &[(name, "0135/302 R\nNEOEN")], &limits());
+        assert_eq!((&*list[0], is_likely), ("neo 135", true));
+    }
+
+    /// O que o rodapé lido aponta continua na frente.
+    #[test]
+    fn a_read_number_comes_before_the_clues() {
+        let footer = "0005 R\nN13";
+        let (list, ..) = read(&many(), &[("War Hammer", footer); 2], &limits());
+        assert_eq!(list[..3], ["n15 5", "n13 3", "plst N13-3"]);
     }
 
     /// Um quadro basta, e a lista muda sem que nada entre.
