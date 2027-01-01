@@ -588,6 +588,34 @@ fn art_only_suggests() {
     assert_eq!(prints(&decision), ["soa 71"]);
 }
 
+/// O custo que veio na linha do nome não o torna parecido.
+#[test]
+fn the_cost_glued_to_the_name_is_dropped() {
+    let by_name = Limits {
+        mode: ScanMode::Name,
+        ..limits()
+    };
+    for (name, footer, limits) in [
+        ("Lantern Keeper 3", "U 0071\nSOA • EN", limits()),
+        ("Guardiã da Lanterna 3", "", by_name.clone()),
+        ("Lantern Keeper 12", "", by_name),
+    ] {
+        let decision = decide_with(&[(name, footer)], &limits, &[]);
+        assert!(has_entered(&decision), "{name}: {decision:?}");
+        assert_eq!(decision.name_distance, Some(0), "{name}");
+    }
+    // No quadro que só desmente, o nome de outra carta também conta com o custo.
+    let index = index();
+    let mut reading = reading_of(&index, &[("Lantern Keeper", "U 0071\nSOA • EN")]);
+    let doubt = FrameText {
+        only_denies: true,
+        ..frame(2, "Quiet Harbor 2", "")
+    };
+    reading.push(&doubt, &index);
+    let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+    assert!(!has_entered(&decision), "{decision:?}");
+}
+
 #[test]
 fn a_long_list_is_cut() {
     let decision = decide(&[("Endless Reprint", "")]);
@@ -602,6 +630,64 @@ fn a_long_list_is_cut() {
         Some("e9x 5"),
         "a mais nova"
     );
+}
+
+/// "/302" sem o número não decide nada, e diz de que edição a carta pode ser.
+#[test]
+fn the_total_alone_only_orders_the_list() {
+    let mut index = index();
+    index.prints.push(print(8, "neo", "250", 1999));
+    let answer = |footer: &str| {
+        let reading = reading_of(&index, &[("Endless Reprint", footer)]);
+        reading.decide(at(1_500), &index, &limits(), &[]).unwrap()
+    };
+    let without = answer("");
+    assert!(!prints(&without).contains(&"neo 250".to_owned()));
+    let with = answer("/302");
+    assert_eq!(prints(&with)[..2], ["neo 250", "e9x 5"]);
+    assert_eq!(prints(&with).len(), prints(&without).len());
+    assert!(!has_entered(&with));
+    assert_eq!((with.why, with.is_final), (without.why, without.is_final));
+    assert_eq!(prints(&answer("/303")), prints(&without));
+}
+
+/// Um terreno tem dezenas de impressões na mesma edição: a do número lido vem na frente.
+#[test]
+fn the_number_goes_before_the_others_of_the_same_total() {
+    let mut index = index();
+    let many = (250..262).map(|number| print(8, "neo", &number.to_string(), 2022));
+    index.prints.extend(many);
+    // Com o código a dizer outra edição, só o número e o total apontam a impressão.
+    let reading = reading_of(&index, &[("Endless Reprint", "261/302 L\nZZZ • EN")]);
+    let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+    assert!(!has_entered(&decision));
+    assert_eq!(prints(&decision)[0], "neo 261");
+}
+
+/// O número lido de uma edição antiga, sem total no índice, não some atrás das que têm o total.
+#[test]
+fn the_others_of_the_total_do_not_push_the_number_out() {
+    let mut index = index();
+    let many = (250..262).map(|number| print(8, "neo", &number.to_string(), 2022));
+    index.prints.extend(many);
+    index.prints.push(print(8, "old", "149", 1993));
+    let reading = reading_of(&index, &[("Endless Reprint", "149/302 L")]);
+    let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+    assert!(!has_entered(&decision));
+    assert_eq!(prints(&decision)[0], "old 149");
+}
+
+/// O total de um quadro sem o nome pode ser de outra carta: não mexe na lista.
+#[test]
+fn the_total_of_a_nameless_frame_orders_nothing() {
+    let mut index = index();
+    index.prints.push(print(8, "neo", "250", 1999));
+    let answer = |footer: &str| {
+        let frames = [("Endless Reprint", ""), ("", footer)];
+        let reading = reading_of(&index, &frames);
+        prints(&reading.decide(at(1_500), &index, &limits(), &[]).unwrap())
+    };
+    assert_eq!(answer("/302"), answer(""));
 }
 
 #[test]
@@ -1313,6 +1399,28 @@ mod codeless {
         }
     }
 
+    /// A foil "149★" é da mesma edição, e a lista não pode deixá-la de fora.
+    #[test]
+    fn the_foil_of_the_same_place_comes_before_the_neighbours() {
+        let mut prints_of = vec![
+            old(13, "ona", "149", "2001-10-01", Some(350)),
+            Print {
+                number: "149★".to_owned(),
+                ..old(13, "ona", "149", "2001-10-01", Some(350))
+            },
+        ];
+        let sets = ["onb", "onc", "ond", "one", "onf", "ong", "onh", "oni"];
+        prints_of.extend(sets.map(|set| old(13, set, "119", "1999-10-04", Some(350))));
+        // Um número igual noutra edição também; se o total dela é outro, não.
+        prints_of.push(old(13, "onj", "149", "1999-10-04", Some(350)));
+        prints_of.push(old(13, "onk", "149", "1999-10-04", Some(249)));
+        let index = with(prints_of, "2026-01-01");
+        let decision = read(&index, &[("War Hammer", LINE)], &limits());
+        assert_eq!(decision.why, Why::NearPrinting);
+        let first = ["ona 149", "ona 149★", "onj 149", "onb 119"];
+        assert_eq!(prints(&decision)[..4], first);
+    }
+
     #[test]
     fn a_promised_promo_is_no_neighbour() {
         let promo = Print {
@@ -1914,6 +2022,19 @@ mod parts {
                 has_entered(&read(&index, &[(name, "")], &by_name)),
                 "{name}"
             );
+        }
+    }
+
+    /// Sem o custo, ele continua a ser pedaço dos outros.
+    #[test]
+    fn a_piece_with_the_cost_still_asks() {
+        let index = cut();
+        for name in ["Ember 1", "Brasa 1"] {
+            for limits in ways() {
+                let decision = read(&index, &[(name, ""); 5], &limits);
+                assert!(!has_entered(&decision), "{name}: {decision:?}");
+                assert!(options(&decision).contains(&WARDEN), "{name}");
+            }
         }
     }
 

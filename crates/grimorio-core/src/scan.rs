@@ -518,8 +518,9 @@ pub struct CardReading {
     /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
     /// provam a impressão, mas desmentem outra.
     loose: Vec<(FooterReading, Vec<u64>)>,
-    /// Os totais lidos depois de uma barra. O que não é o da impressão tira a certeza da proxy.
-    totals: BTreeSet<u32>,
+    /// Os totais lidos depois de uma barra. Põem a lista em ordem, e o que não é o da impressão tira a
+    /// certeza da proxy.
+    totals: BTreeMap<u32, BTreeSet<u64>>,
 }
 
 /// O que serve de um quadro que só desmente.
@@ -568,7 +569,10 @@ impl CardReading {
         }
         if frame.only_denies {
             let exact = frame.name.iter();
-            let exact = exact.map(|line| index.names().find(&line.text).exact);
+            let exact = exact.map(|line| {
+                let names = index.names();
+                names.find(names.without_cost(&line.text)).exact
+            });
             self.doubts.push(Doubt {
                 seq: frame.seq,
                 exact: exact.filter(|cards| !cards.is_empty()).collect(),
@@ -578,12 +582,13 @@ impl CardReading {
         }
         let (mut exact, mut near) = (BTreeSet::<CardNo>::new(), BTreeSet::new());
         for line in &frame.name {
-            let found = index.names().find(&line.text);
+            let read = index.names().without_cost(&line.text);
+            let found = index.names().find(read);
             if found.exact.is_empty() {
                 near.extend(found.near.keys().chain(&found.short).copied());
             }
             exact.extend(&found.exact);
-            let text = name_key(&line.text);
+            let text = name_key(read);
             let is_like_any = !found.exact.is_empty()
                 || !found.near.is_empty()
                 || !found.short.is_empty()
@@ -627,7 +632,9 @@ impl CardReading {
         lines.sort_by(|one, other| one.area[1].total_cmp(&other.area[1]));
         let lines: Vec<_> = lines.iter().map(|line| &*line.text).collect();
         let text = lines.join("\n");
-        self.totals.extend(footer::totals(&text));
+        for total in footer::totals(&text) {
+            self.totals.entry(total).or_default().insert(seq);
+        }
         let footers = read_footers(&text, &|set| index.has_set(set));
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
@@ -1721,6 +1728,19 @@ fn add_likely(
     for (footer, _) in &reading.footers {
         list.add(own.iter().filter(|print| is_read(print, footer)).cloned());
     }
+    // O total lido, ainda que sem o número. Vem depois do número e da edição: um terreno tem dezenas
+    // de impressões com o mesmo total, e elas não deixariam lugar para a do número lido. E só vale o
+    // do quadro que trouxe o nome: o outro pode ser de outra carta.
+    let is_near = |seq: &u64, card: CardNo| {
+        let cards = reading.names.get(seq);
+        cards.is_some_and(|cards| cards.contains_key(&card))
+    };
+    let has_total = |print: &&Print| {
+        let total = print.printed_total;
+        let frames = total.and_then(|total| reading.totals.get(&total));
+        frames.is_some_and(|frames| frames.iter().any(|seq| is_near(seq, print.card)))
+    };
+    list.add(own.iter().filter(has_total).cloned());
     list.add(art.iter().cloned());
     list.add(own);
     list.add(others);
