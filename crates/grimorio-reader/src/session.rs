@@ -192,6 +192,16 @@ fn numbers_in(text: &FrameText) -> BTreeSet<String> {
     all
 }
 
+/// Quantos quadros dão, cada um sozinho, a mesma resposta.
+#[derive(Debug, Default)]
+struct Clean {
+    times: usize,
+    /// Destes, os que trazem também a certeza de proxy.
+    proxies: usize,
+    /// E os que trazem a estrela de foil.
+    foils: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Session {
     watcher: Watcher,
@@ -203,9 +213,7 @@ pub struct Session {
     /// existe depois do primeiro deles.
     near: Option<CardReading>,
     /// O que entraria com um quadro sozinho, e quantos quadros dizem cada coisa.
-    clean: BTreeMap<Vec<(String, String)>, usize>,
-    /// Destes, quantos trazem sozinhos a certeza de proxy.
-    clean_proxies: BTreeMap<Vec<(String, String)>, usize>,
+    clean: BTreeMap<Vec<(String, String)>, Clean>,
     reading: u64,
     seq: u64,
     seen: Seen,
@@ -450,14 +458,13 @@ impl Session {
         if let Some(near) = self.near.as_ref().filter(|_| !is_proved) {
             let mut own = near.decide(now, index, limits, &[])?;
             let prints = proved(&own.outcome);
-            if self.clean.get(&prints).is_some_and(|times| *times >= CLEAN) {
-                // A marca certa pede os mesmos três quadros que a entrada.
-                let proxies = self.clean_proxies.get(&prints);
-                if is_sure_proxy(&own) && proxies.is_none_or(|times| *times < CLEAN) {
+            let clean = self.clean.get(&prints);
+            if let Some(clean) = clean.filter(|clean| clean.times >= CLEAN) {
+                // A marca certa e a estrela pedem os mesmos três quadros que a entrada.
+                own.is_foil &= clean.foils >= CLEAN;
+                if is_sure_proxy(&own) && clean.proxies < CLEAN {
                     own = doubtful(own);
                 }
-                // Com tão poucos pontos, a estrela de dois quadros ainda não basta.
-                own.is_foil = false;
                 (decision, is_proved) = (own, true);
             }
         }
@@ -543,10 +550,10 @@ impl Session {
         let decision = alone.decide(now, index, limits, &[])?;
         let prints = proved(&decision.outcome);
         if !prints.is_empty() {
-            if is_sure_proxy(&decision) {
-                *self.clean_proxies.entry(prints.clone()).or_default() += 1;
-            }
-            *self.clean.entry(prints).or_default() += 1;
+            let clean = self.clean.entry(prints).or_default();
+            clean.times += 1;
+            clean.proxies += usize::from(is_sure_proxy(&decision));
+            clean.foils += usize::from(decision.is_foil);
         }
         Ok(())
     }

@@ -2468,9 +2468,9 @@ fn a_written_sign_only_hints_at_a_proxy() {
     assert_eq!(own(&mut session, "proxiesdouiu"), Some(Proxy::Once));
 }
 
-/// A estrela só diz que é foil na carta grande que entra sozinha.
+/// Entre 600 e 650 pontos a estrela pede três quadros. Abaixo disso a carta não entra, e ela não diz nada.
 #[test]
-fn a_star_is_foil_only_in_a_big_card_that_enters() {
+fn a_star_is_foil_only_in_a_card_that_enters() {
     let mut index = fake();
     for print in index.prints.iter_mut().filter(|print| print.number == "72") {
         let both = vec![CardFinish::Nonfoil, CardFinish::Foil];
@@ -2479,12 +2479,14 @@ fn a_star_is_foil_only_in_a_big_card_that_enters() {
         }
         print.finishes = both;
     }
-    let last = |height: f32, times: usize| {
-        let star = Shot {
+    let (star, dot, none) = ("0072 C\nSOA ★ EN", "0072 C\nSOA • EN", "0072 C\nSOA EN");
+    let last = |height: f32, foots: &[&str]| {
+        let own = |foot: &&str| Shot {
             height,
-            ..shot("Quiet Harbor", "0072 C\nSOA ★ EN")
+            ..shot("Quiet Harbor", foot)
         };
-        let steps = steps_in(&index, &mut Session::default(), &vec![star; times]);
+        let shots: Vec<Shot> = foots.iter().map(own).collect();
+        let steps = steps_in(&index, &mut Session::default(), &shots);
         let decision = steps
             .into_iter()
             .filter_map(|step| step.decision)
@@ -2493,9 +2495,54 @@ fn a_star_is_foil_only_in_a_big_card_that_enters() {
         let is_entry = matches!(decision.outcome, Outcome::Enter(_));
         (is_entry, decision.is_foil, decision.maybe_foil)
     };
-    assert_eq!(last(700.0, 2), (true, true, true));
-    assert_eq!(last(620.0, 3), (true, false, true));
-    assert_eq!(last(590.0, 30), (false, false, true));
+    assert_eq!(last(700.0, &[star; 2]), (true, true, true));
+    assert_eq!(last(620.0, &[star; 3]), (true, true, true));
+    assert_eq!(last(590.0, &[star; 30]), (false, false, true));
+    // Dois quadros com a estrela não bastam, nem três com um ponto no meio.
+    assert_eq!(last(620.0, &[star, none, star]), (true, false, true));
+    assert_eq!(last(620.0, &[star, star, none]), (true, false, true));
+    assert_eq!(last(620.0, &[dot, star, star, star]), (true, false, true));
+    // A conta é de cada leitura: a estrela da carta de antes não vale para a seguinte.
+    let small = |foot: &str| Shot {
+        height: 620.0,
+        ..shot("Quiet Harbor", foot)
+    };
+    let away = Shot::default();
+    let shots = [
+        vec![small(star); 3],
+        vec![away; 4],
+        vec![small(star), small(none), small(star)],
+    ]
+    .concat();
+    let steps = steps_in(&index, &mut Session::default(), &shots);
+    let foils: Vec<(u64, bool)> = steps
+        .iter()
+        .filter_map(|step| Some((step.reading, step.decision.as_ref()?.is_foil)))
+        .collect();
+    assert!(foils.contains(&(1, true)));
+    assert!(!foils.contains(&(2, true)) && foils.contains(&(2, false)));
+}
+
+/// A cópia impressa traz a estrela da original, e não é foil.
+#[test]
+fn a_proxy_with_the_star_is_not_foil() {
+    let mut index = with_old();
+    let both = vec![CardFinish::Nonfoil, CardFinish::Foil];
+    for print in index.prints.iter_mut().filter(|print| print.set == "old") {
+        for lang in &mut print.langs {
+            lang.finishes.clone_from(&both);
+        }
+        print.finishes.clone_from(&both);
+    }
+    let star = Shot {
+        height: 620.0,
+        ..shot("Quiet Harbor", "195/215 C\nOLD ★ EN")
+    };
+    let step = steps_in(&index, &mut Session::default(), &vec![star; 4]).pop();
+    let decision = step.and_then(|step| step.decision);
+    let decision = decision.unwrap_or_else(|| panic!("sem decisão"));
+    assert!(matches!(decision.outcome, Outcome::Enter(_)));
+    assert!(!decision.proxies.is_empty() && !decision.is_foil);
 }
 
 /// Entre 600 e 650 pontos, a marca certa de proxy pede três quadros, como a entrada.
