@@ -65,7 +65,6 @@ fn finds_a_drawn_card_at_any_small_angle() {
     }
 }
 
-/// A carta que encosta na borda do quadro só se acha com margem em volta, e só vale se o nome sai.
 /// Dois quadros lisos antes: o seguinte sem contorno já se procura com margem.
 fn due() -> EdgeSearch {
     let mut edge = EdgeSearch::default();
@@ -116,6 +115,7 @@ fn the_edge_is_searched_after_two_misses_and_then_one_in_three() {
     assert_eq!(searched(&mut edge, &[(&img, true); 4]), [2, 3]);
 }
 
+/// A carta que encosta na borda do quadro só se acha com margem em volta, e só vale se o nome sai.
 #[test]
 fn a_card_at_the_edge_counts_only_with_its_name() {
     let mut img = Image::new(1080, 1440, 1);

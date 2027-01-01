@@ -20,7 +20,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::{Heard, Zoom};
+use crate::heard::{Heard, SignalKind, Zoom};
 use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
@@ -76,6 +76,27 @@ struct Wanted {
     zoom: f64,
 }
 
+#[derive(Deserialize)]
+struct Torch {
+    is_on: bool,
+}
+
+/// O aviso de uma carta, como a página o pede.
+#[derive(Deserialize)]
+struct Signal {
+    what: SignalKind,
+    has_sound: bool,
+    has_vibration: bool,
+}
+
+/// O mesmo, como o Kotlin o espera.
+#[derive(Serialize)]
+struct Alert {
+    entered: bool,
+    sound: bool,
+    vibration: bool,
+}
+
 /// Onde a pessoa tocou, em px da página.
 #[derive(Serialize, Deserialize)]
 struct Touch {
@@ -112,6 +133,7 @@ struct Show {
     follow: Follow,
     stopped: Channel,
     zoomed: Channel,
+    torched: Channel,
 }
 
 /// Onde um modelo está dentro do APK.
@@ -212,6 +234,24 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 return false;
             };
             Box::new(move |hands| answer(resolver, hands.kotlin::<()>("zoom", wanted)))
+        }
+        "camera_torch" => {
+            let Some(Torch { is_on }) = args(message) else {
+                return false;
+            };
+            let wanted = serde_json::json!({ "on": is_on });
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("torch", wanted)))
+        }
+        "camera_signal" => {
+            let Some(signal) = args::<Signal>(message) else {
+                return false;
+            };
+            let alert = Alert {
+                entered: signal.what == SignalKind::Entered,
+                sound: signal.has_sound,
+                vibration: signal.has_vibration,
+            };
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("signal", alert)))
         }
         "camera_start" => {
             let Some(Start { limits }) = args(message) else {
@@ -359,6 +399,19 @@ impl Hands {
                 Ok(())
             })
         };
+        let torched = {
+            #[derive(Deserialize)]
+            struct Lit {
+                is_on: Option<bool>,
+            }
+            let page = page.clone();
+            Channel::new(move |body| {
+                if let Ok(Lit { is_on }) = body.deserialize() {
+                    let _ = page.send(Heard::Torch(is_on));
+                }
+                Ok(())
+            })
+        };
         let status: String = self.kotlin(
             "open",
             Show {
@@ -366,6 +419,7 @@ impl Hands {
                 follow: opening.follow,
                 stopped,
                 zoomed,
+                torched,
             },
         )?;
         if status == READY {
