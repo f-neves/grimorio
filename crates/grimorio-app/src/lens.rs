@@ -496,8 +496,10 @@ impl Hands {
                 is_on: Option<bool>,
             }
             let page = page.clone();
+            let camera = self.camera.clone();
             Channel::new(move |body| {
                 if let Ok(Lit { is_on }) = body.deserialize() {
+                    camera.lit(is_on);
                     let _ = page.send(Heard::Torch(is_on));
                 }
                 Ok(())

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use grimorio_core::scan::TextLine;
 use grimorio_frame::{RawFrame, RawPlane};
 use grimorio_reader::{
-    EdgeSearch, Fault, Frame, Image, Lane, Part, Plane, Reader, Shot, Turn, View, height_of,
+    EdgeSearch, Fault, Frame, Image, Lane, Part, Plane, Reader, Shot, Turn, View, height_of, light,
     sharpness,
 };
 use jpeg_encoder::{ColorType, Encoder};
@@ -117,7 +117,10 @@ impl Sight for Eyes {
         measure.has_outline = spot.found;
         measure.has_foot = !foot.lines.is_empty();
         measure.height = height / f32::from(u16::try_from(image.height).unwrap_or(u16::MAX));
-        measure.sharpness = sharpness(&gray, &spot.card).filter(|_| spot.found);
+        let sharp = sharpness(&gray, &spot.card).filter(|_| spot.found);
+        // A imagem que se guarda segue escolhida como antes, pela nitidez ao longo das linhas.
+        measure.sharpness = sharp.map(|[across, _]| across);
+        let small = gray.shrink(SMALL);
         let read = Shot {
             at_ms: 0,
             found: spot.found,
@@ -128,7 +131,10 @@ impl Sight for Eyes {
             other_foot: foot.other.clone(),
             has_two: foot.has_two,
             has_text: name.has_text || foot.has_text,
-            view: View::new(gray.shrink(SMALL), &spot.card, 0.25),
+            light: light(&small, &spot.card, 0.25),
+            sharpness: sharp.map(|[across, down]| across.min(down)),
+            can_light: false,
+            view: View::new(small, &spot.card, 0.25),
         };
         Ok(Some((read, Kept { image, foot })))
     }

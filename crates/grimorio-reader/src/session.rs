@@ -11,6 +11,7 @@ use grimorio_core::scan::{
 use grimorio_core::storage::StoreError;
 
 use crate::image::Quad;
+use crate::sharp::{Lack, Poor};
 use crate::watch::{Change, Look, View, Watcher, name_in, piece_in};
 
 /// A carta com menos pontos de altura do que isto não entra sozinha. As fotos reduzidas perguntam mais
@@ -104,6 +105,10 @@ enum Weight {
 
 /// Um quadro lido.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cada um é uma pergunta à parte"
+)]
 pub struct Shot {
     pub at_ms: u64,
     pub found: bool,
@@ -118,6 +123,12 @@ pub struct Shot {
     pub has_two: bool,
     /// Há alguma caixa de texto, lida ou não.
     pub has_text: bool,
+    /// A de [`crate::light`].
+    pub light: Option<f32>,
+    /// A pior das duas de [`crate::sharpness`]. Só com a carta achada.
+    pub sharpness: Option<f32>,
+    /// O aparelho tem lanterna, e ela está apagada.
+    pub can_light: bool,
     pub view: Option<View>,
 }
 
@@ -139,6 +150,8 @@ pub struct Step {
     /// Algum quadro desta leitura trouxe contorno ou nome. Sem isso pode nem haver carta: a estampa da
     /// mesa e a mão também parecem texto.
     pub has_card: bool,
+    /// O que falta aos últimos quadros desta leitura. Também é só aviso.
+    pub lack: Option<Lack>,
     /// Com o rodapé deste quadro. O que a linha da direita dele diz vem de [`Session::push_maker`].
     pub proxy: Proxy,
     /// `None` se o quadro não é da soma e o prazo não passou.
@@ -227,6 +240,7 @@ pub struct Session {
     is_answered: bool,
     /// Quantos quadros seguidos desta leitura parecem ter duas cartas.
     twos: u32,
+    poor: Poor,
     /// Quantos quadros esta leitura já teve.
     frames: u32,
     /// O de [`Step::has_card`].
@@ -344,7 +358,9 @@ impl Session {
         if !matches!(change, Change::Same | Change::Unsure) {
             (self.frames, self.signs) = (0, Signs::default());
             self.has_card = false;
+            self.poor = Poor::default();
         }
+        self.poor.add(shot.light, shot.sharpness);
         self.frames += 1;
         // O quadro sem dono pode ser de outra carta.
         self.has_card |= change != Change::Unsure && (shot.found || !shot.name.is_empty());
@@ -395,6 +411,7 @@ impl Session {
             crowded: self.twos > 1,
             small,
             has_card: self.has_card,
+            lack: self.poor.lack(shot.can_light),
             proxy: self.signs.proxy(),
             decision,
         })

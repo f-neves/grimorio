@@ -50,6 +50,7 @@ enum Job {
         tell: Tell,
         is_measuring: bool,
         before: u32,
+        can_light: Arc<AtomicBool>,
     },
     Start(Limits),
     Pause,
@@ -96,6 +97,8 @@ enum Images {
 pub struct Camera {
     jobs: Sender<Job>,
     is_free: Arc<AtomicBool>,
+    /// O aparelho tem lanterna, e ela está apagada.
+    can_light: Arc<AtomicBool>,
 }
 
 /// Quanto se espera por um quadro com o leitor livre. A câmera leva perto de um segundo para abrir.
@@ -116,7 +119,11 @@ impl Camera {
         let _ = thread::Builder::new()
             .name("grimorio-leitor".into())
             .spawn(move || attend(&inbox, &free, &load));
-        Self { jobs, is_free }
+        Self {
+            jobs,
+            is_free,
+            can_light: Arc::default(),
+        }
     }
 
     /// `before` é quantas leituras a tela já ouviu desta câmera, se ela parou sozinha e abre de novo.
@@ -127,7 +134,14 @@ impl Camera {
             tell,
             is_measuring,
             before,
+            can_light: Arc::clone(&self.can_light),
         });
+    }
+
+    /// A lanterna está acesa? `None` se não há. O leitor só a pede apagada.
+    pub fn lit(&self, is_on: Option<bool>) {
+        self.can_light
+            .store(is_on == Some(false), Ordering::Release);
     }
 
     /// Guarda no aparelho a imagem desta abertura e leitura, pelos números que a tela conhece. De outra
@@ -238,6 +252,7 @@ struct Visit {
     is_measuring: bool,
     /// Quanto somar ao número da leitura para dar o que a tela conhece.
     before: u32,
+    can_light: Arc<AtomicBool>,
     session: Session,
     teller: Teller,
     /// Vazio em pausa.
@@ -332,6 +347,8 @@ fn text_of(shot: &Shot) -> String {
     if shot.has_two {
         parts.push("duas cartas".to_owned());
     }
+    parts.extend(shot.light.map(|light| format!("luz {light:.0}")));
+    parts.extend(shot.sharpness.map(|own| format!("nitidez {own:.2}")));
     parts.join(" ")
 }
 
@@ -453,6 +470,7 @@ fn step<S: Sight>(
             tell,
             is_measuring,
             before,
+            can_light,
         }) => {
             // A que parou sozinha e volta segue a contagem, e é a mesma abertura.
             let is_same = before > 0 && album.opening() > 0;
@@ -463,7 +481,7 @@ fn step<S: Sight>(
             };
             tell(Heard::Opened(opening));
             // Antes de abrir as redes: se isso falha, é a quem abriu que se conta.
-            let mut own = Visit::new(tell, is_measuring, before);
+            let mut own = Visit::new(tell, is_measuring, before, can_light);
             for (set, number) in refused.iter().cloned() {
                 own.session.refuse(set, number);
             }
@@ -578,11 +596,12 @@ fn index_of<S>(tools: Option<&Tools<S>>) -> Option<&dyn ScanIndex> {
 }
 
 impl Visit {
-    fn new(tell: Tell, is_measuring: bool, before: u32) -> Self {
+    fn new(tell: Tell, is_measuring: bool, before: u32, can_light: Arc<AtomicBool>) -> Self {
         Self {
             tell,
             is_measuring,
             before,
+            can_light,
             session: Session::default(),
             teller: Teller::default(),
             limits: None,
@@ -686,7 +705,12 @@ impl Visit {
             return self.tick(index);
         };
         let start = Instant::now();
-        let shot = Shot { at_ms, ..shot };
+        let can_light = self.can_light.load(Ordering::Acquire);
+        let shot = Shot {
+            at_ms,
+            can_light,
+            ..shot
+        };
         let text = text_of(&shot);
         let score = (
             !shot.name.is_empty(),
@@ -822,6 +846,8 @@ fn heard(news: News) -> Heard {
         News::Hint(hint) => Heard::Hint(hint.map(|hint| match hint {
             Hint::TooFar => heard::Hint::TooFar,
             Hint::TwoCards => heard::Hint::TwoCards,
+            Hint::TooDark => heard::Hint::TooDark,
+            Hint::Unsteady => heard::Hint::Unsteady,
         })),
         News::Proxy { reading, mark } => Heard::Proxy {
             reading: number(reading),
@@ -897,7 +923,7 @@ mod tests {
     }
 
     /// O que cada quadro traz vai na largura dele: 0 é a câmera vazia, 1 uma carta sem nome
-    /// legível, 2 um quadro que não bate, 3 um erro e 4 um pânico.
+    /// legível, 2 um quadro que não bate, 3 um erro e 4 um pânico. O 8 é uma carta no escuro.
     struct Fake;
 
     /// O número do quadro, no lugar da imagem.
@@ -919,7 +945,7 @@ mod tests {
                 _ => {}
             }
             // O 6 e o 7 têm rodapé, e o 7, duas cartas.
-            let has_card = [1, 5, 6, 7].contains(&frame.width);
+            let has_card = [1, 5, 6, 7, 8].contains(&frame.width);
             let foot = TextLine {
                 text: "Ilus. Fulano".to_owned(),
                 area: [0.1, 0.94, 0.6, 0.96],
@@ -936,6 +962,7 @@ mod tests {
                 name: vec![line; usize::from(has_card)],
                 foot: vec![foot; usize::from(frame.width > 5)],
                 has_two: frame.width == 7,
+                light: (frame.width == 8).then_some(20.0),
                 ..Shot::default()
             };
             Ok(Some((shot, u8::try_from(frame.width).unwrap_or(0))))
@@ -1053,6 +1080,22 @@ mod tests {
         camera.read(limits(150));
         show(&camera, 1);
         assert!(wait(|| said(&log) == ["1 começou", "1 resposta"]));
+    }
+
+    #[test]
+    fn the_light_is_asked_for_only_while_it_is_off() {
+        let (camera, _) = ready();
+        let asked = "Hint(Some(TooDark))".to_owned();
+        for (is_on, is_asked) in [(None, false), (Some(true), false), (Some(false), true)] {
+            camera.lit(is_on);
+            let log = open(&camera, false);
+            camera.read(limits(60_000));
+            for _ in 0..5 {
+                show(&camera, 8);
+            }
+            assert!(wait(|| camera.is_free()));
+            assert_eq!(said(&log).contains(&asked), is_asked, "{is_on:?}");
+        }
     }
 
     #[test]

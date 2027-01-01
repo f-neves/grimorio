@@ -20,6 +20,8 @@ pub(super) const fn advice(hint: ReaderHint) -> &'static str {
     match hint {
         ReaderHint::TooFar => "Aproxime a carta.",
         ReaderHint::TwoCards => "Deixe só uma carta.",
+        ReaderHint::TooDark => "Está escuro. Acenda a lanterna.",
+        ReaderHint::Unsteady => "Segure firme.",
     }
 }
 

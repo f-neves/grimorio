@@ -50,6 +50,8 @@ pub enum Heard {
 pub enum Hint {
     TooFar,
     TwoCards,
+    TooDark,
+    Unsteady,
 }
 
 /// De que carta se avisa com som ou vibração.

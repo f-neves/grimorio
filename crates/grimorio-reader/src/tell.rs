@@ -7,6 +7,7 @@ use grimorio_core::scan::{Decision, Outcome, Print, ProxyClue, ProxyMark, ProxyS
 use grimorio_core::storage::StoreError;
 
 use crate::session::{Proxy, Step, asked};
+use crate::sharp::Lack;
 use crate::watch::Change;
 
 /// O que a pessoa pode fazer para a câmera ler melhor.
@@ -14,6 +15,10 @@ use crate::watch::Change;
 pub enum Hint {
     TooFar,
     TwoCards,
+    /// Falta luz, e a lanterna está apagada.
+    TooDark,
+    /// Os quadros saem tremidos ou fora de foco.
+    Unsteady,
 }
 
 /// Uma notícia para a tela. As leituras contam do 1.
@@ -86,16 +91,6 @@ impl Teller {
             news.push(News::Unbroken { reading, from });
         }
         self.has_card = step.has_card;
-        let hint = match () {
-            () if step.change == Change::Gone => None,
-            () if step.crowded => Some(Hint::TwoCards),
-            () if step.small => Some(Hint::TooFar),
-            () => None,
-        };
-        if hint != self.hint {
-            self.hint = hint;
-            news.push(News::Hint(hint));
-        }
         // Antes da resposta: ela já sai com o que a linha disse até aqui.
         news.extend(self.proxy(step.proxy));
         if let Some(decision) = step.decision {
@@ -107,7 +102,30 @@ impl Teller {
         {
             news.extend(self.decided(unsaid));
         }
+        // Depois da resposta: a que vem neste quadro já cala o que faltava para ela.
+        let lack = step.lack.filter(|_| self.has_card && !self.is_told());
+        let hint = match lack {
+            _ if step.change == Change::Gone => None,
+            _ if step.crowded => Some(Hint::TwoCards),
+            _ if step.small => Some(Hint::TooFar),
+            Some(Lack::Light) => Some(Hint::TooDark),
+            Some(Lack::Steadiness) => Some(Hint::Unsteady),
+            None => None,
+        };
+        news.extend(self.advise(hint));
         Ok(news)
+    }
+
+    /// A tela já tem o que dizer desta carta? O "nada" não conta: é quando o aviso mais ajuda.
+    fn is_told(&self) -> bool {
+        self.is_answered && !self.doubt.as_ref().is_some_and(Doubt::is_nothing)
+    }
+
+    fn advise(&mut self, hint: Option<Hint>) -> Option<News> {
+        (hint != self.hint).then(|| {
+            self.hint = hint;
+            News::Hint(hint)
+        })
     }
 
     /// Uma resposta da leitura em curso: a do quadro, ou a que o prazo obrigou a dar.
@@ -221,6 +239,10 @@ impl Teller {
         let decision = Box::new(decision);
         let mut news = vec![News::Decision { reading, decision }];
         news.extend(self.printed());
+        // A do prazo vem sem quadro novo, e o aviso ficaria na tela até o seguinte.
+        if self.is_told() && matches!(self.hint, Some(Hint::TooDark | Hint::Unsteady)) {
+            news.extend(self.advise(None));
+        }
         news
     }
 

@@ -222,6 +222,8 @@ impl Reader {
             Heard::Hint(hint) => ReaderEvent::Hint(hint.map(|hint| match hint {
                 Hint::TooFar => ReaderHint::TooFar,
                 Hint::TwoCards => ReaderHint::TwoCards,
+                Hint::TooDark => ReaderHint::TooDark,
+                Hint::Unsteady => ReaderHint::Unsteady,
             })),
             Heard::Stopped(why) => return self.stop(why),
             Heard::Zoom(heard::Zoom {
