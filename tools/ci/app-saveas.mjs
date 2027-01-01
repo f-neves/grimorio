@@ -5,11 +5,11 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { isFront } from './app-files.mjs';
 
-const { adb, root, run, shell, shot, until } = device;
+const { root, run, shell, shot, until } = device;
 export const DOWNLOADS = '/sdcard/Download';
 export const sum = (data) => createHash('sha256').update(data).digest('hex');
 export const exists = (name) => shell(`ls ${DOWNLOADS} | grep -Fx '${name}' || true`) === name;
-export const read = (name) => adb('exec-out', 'cat', `${DOWNLOADS}/${name}`);
+export const read = (name) => device.pull(`${DOWNLOADS}/${name}`, { su: '' });
 export function holds(name, text) {
   const found = read(name);
   if (sum(found) !== sum(Buffer.from(text))) throw new Error(`${name} tem ${found.length} bytes, e não é o texto pedido, de ${Buffer.from(text).length}. Em Downloads: ${listing()}`);
@@ -95,7 +95,7 @@ export function fillCard(left = 2_048) {
 /** Lê do disco, e não da memória do Android. */
 export function cardHolds(name, text) {
   root('sync; echo 3 > /proc/sys/vm/drop_caches');
-  const found = adb('exec-out', `su 0 cat ${folder}/${name}`);
+  const found = device.pull(`${folder}/${name}`);
   if (sum(found) !== sum(Buffer.from(text))) throw new Error(`${name} tem ${found.length} bytes no cartão, e não é o texto pedido, de ${Buffer.from(text).length}. No cartão: ${onCard()}`);
 }
 export const isOnCard = (name) => root(`ls ${folder}`).split('\n').includes(name);
