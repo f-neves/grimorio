@@ -249,7 +249,7 @@ pub(super) struct Desk {
     /// Há uma carta na câmera?
     has_card: RwSignal<bool>,
     /// O que ajudaria a ler a que está na câmera.
-    hint: RwSignal<Option<ReaderHint>>,
+    pub(super) hint: RwSignal<Option<ReaderHint>>,
     /// O zoom que vale, e os que se oferecem. `None` com a câmera desligada.
     pub(super) zoom: RwSignal<Option<Zoom>>,
     /// A lanterna está acesa? `None` se não há uma, ou com a câmera desligada.

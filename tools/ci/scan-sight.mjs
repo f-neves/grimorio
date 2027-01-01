@@ -134,9 +134,20 @@ const CASES = {
       await t.read({ leu: 1, nome: 'Raposa do Vale' }, { aviso: 'TwoCards' });
       await t.says('Deixe só uma carta.', '.scan-advice');
       await look(t, `aviso-${name}`);
-      const wrong = await t.run(`(() => { const [one, frame, camera] = ['.scan-advice', '.scan-frame', '.scan-camera'].map((one) => document.querySelector(one).getBoundingClientRect());
+      const place = () => t.run(`(() => { const [one, frame, camera] = ['.scan-advice', '.scan-frame', '.scan-camera'].map((one) => document.querySelector(one).getBoundingClientRect());
         return one.left < 0 || one.right > innerWidth || one.top < camera.top || one.bottom > camera.bottom || (one.bottom > frame.top && one.top < frame.bottom) ? 'aviso de ' + one.top + ' a ' + one.bottom + ', moldura de ' + frame.top + ' a ' + frame.bottom + ', câmera de ' + camera.top + ' a ' + camera.bottom : ''; })()`);
-      if (wrong) throw new Error(`${name}, fora do lugar: ${wrong}`);
+      await t.read({ lanterna: false });
+      const before = await t.place(VIEW);
+      // Os três com a letra de verdade: a de reserva tem outra largura.
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      for (const [hint, text] of [['TwoCards', 'Deixe só uma carta.'], ['Unsteady', 'Segure firme.'], ['TooDark', 'Está escuro. Acenda a lanterna.']]) {
+        await t.read({ aviso: hint });
+        await t.until(text, `texto('.scan-advice') === ${JSON.stringify(text)}`);
+        await look(t, `aviso-${hint}-${name}`);
+        const wrong = await place();
+        if (wrong) throw new Error(`${name}, "${text}" fora do lugar: ${wrong}`);
+      }
+      same(`${name}, a câmera com o aviso`, await t.place(VIEW), before);
       await t.tap('Pausar');
       await t.until('a pausa', `botao('Iniciar')`);
       await opaque(t, `${name}, em pausa`);
@@ -304,6 +315,36 @@ const CASES = {
     await press('Vibração');
     await on('Vibração', false);
     same('guardada', await t.run(`localStorage.getItem('grimorio.camera.avisos')`), '');
+  },
+
+  async 'no escuro, o aviso leva ao botão da lanterna, e se ouve uma vez'(open) {
+    const t = await open();
+    await t.start();
+    await t.run(`globalThis.ouvido = []; new MutationObserver(() => { const said = texto('.scan-page > [role=status]'); if (said) ouvido.push(said); })
+      .observe(document.querySelector('.scan-page > [role=status]'), { childList: true, characterData: true, subtree: true })`);
+    const wanted = () => t.run(`[...document.querySelectorAll('.scan-page .wanted')].map((one) => one.ariaLabel).join()`);
+    await t.read({ lanterna: false }, { leu: 1, desde: 1 });
+    for (let i = 0; i < 3; i += 1) {
+      await t.read({ aviso: 'TooDark' });
+      await t.says('Está escuro. Acenda a lanterna.', '.scan-advice');
+      same('o botão', await wanted(), 'Lanterna');
+      await t.read({ aviso: null });
+      await t.until('sem aviso', `!texto('.scan-advice')`);
+      same('sem aviso, sem destaque', await wanted(), '');
+    }
+    await t.read({ aviso: 'Unsteady' });
+    await t.says('Segure firme.', '.scan-advice');
+    same('a firmeza não é do botão', await wanted(), '');
+    await t.read({ aviso: 'TooDark' });
+    await t.says('Está escuro.', '.scan-advice');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-alerts [aria-label="Lanterna"]')`);
+    await t.read({ lanterna: true });
+    await t.until('acesa, sem destaque', `!document.querySelector('.scan-page .wanted')`);
+    await t.read({ aviso: null });
+    await t.until('sem aviso', `!texto('.scan-advice')`);
+    same('ouvido uma vez cada um', JSON.parse(await t.run('JSON.stringify(ouvido)')).filter((one) => !one.startsWith('Carta ')), ['Está escuro. Acenda a lanterna.', 'Segure firme.']);
+    same('sem som nem vibração', (await t.run(`sessionStorage.getItem('leitor-sinais') ?? ''`)).trim(), '');
   },
 
   async 'a lanterna segue o que o leitor diz'(open) {

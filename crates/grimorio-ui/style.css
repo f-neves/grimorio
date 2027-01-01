@@ -2645,6 +2645,13 @@ body:has(dialog[open]) .shell-notices {
   font-weight: 700;
 }
 
+/* O que o aviso pede: o botão da lanterna, no escuro. */
+.scan-zoom.wanted span {
+  border-color: var(--color-gold-bright);
+  box-shadow: 0 0 0 3px var(--color-gold-bright);
+  color: var(--color-gold-bright);
+}
+
 /* Onde se tocou para focar. */
 .scan-tap {
   position: absolute;
@@ -2784,6 +2791,12 @@ body:has(dialog[open]) .shell-notices {
   background: var(--color-bg);
   box-shadow: 0 0 0 1px var(--color-gold-bright);
   pointer-events: none;
+}
+
+/* O mais comprido cabe numa linha com a letra dobrada, e não chega à moldura. */
+.scan-advice:not(.note) {
+  font-size: min(var(--text-sm), 6vw);
+  white-space: nowrap;
 }
 
 .scan-panel {
@@ -3395,6 +3408,11 @@ body:has(dialog[open]) .shell-notices {
   .scan-advice {
     top: auto;
     bottom: var(--space-xs);
+  }
+
+  /* A câmera só tem 40% da largura. */
+  .scan-advice:not(.note) {
+    font-size: min(var(--text-sm), 2.4vw);
   }
 
   .scan.asking .scan-body {
