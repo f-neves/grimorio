@@ -3,9 +3,14 @@
 # No PR que toca no aplicativo, nas dependências ou nas ferramentas da montagem.
 # Mudança só nos outros crates monta no main, depois do merge: no PR, ela mais
 # que dobraria a espera, e os clippys do ci.yml já conferem esse código. A da câmera
-# monta também no PR, mas só o arm64: ela cresce perto dos tetos da página e do APK.
-# A pedido, os dois: gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os
-# PRs leem o dele.
+# monta também no PR: ela cresce perto dos tetos da página e do APK.
+#
+# Fora do rascunho, o PR que mexe na câmera também a abre no emulador, com os roteiros dele
+# mesmo. O que já foi montado no mesmo commit não se monta de novo: sair do rascunho só faz o
+# que falta. O apk-abis.sh decide.
+#
+# A pedido, os dois APKs: gh workflow run app.yml --ref <ramo>. Com `-f camera=true`, a câmera
+# no emulador, e só a montagem que faltar para ela. Só o main grava cache, e os PRs leem o dele.
 #
 # Escrito para repositório público, com as regras do ci.yml: a montagem não tem
 # escrita, e de segredo só o endereço e a chave pública da conta. A chave que assina
@@ -15,13 +20,21 @@ name: Aplicativo
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - crates/grimorio-app/**
       # A câmera, que cresce perto dos tetos de tamanho.
       - crates/grimorio-core/src/scan**
       - crates/grimorio-core/src/batch.rs
       - crates/grimorio-ui/src/scan**
+      - crates/grimorio-reader/**
+      - crates/grimorio-frame/**
       - xtask/src/wasm.rs
+      # Os roteiros dela no emulador.
+      - tools/ci/app-camera.mjs
+      - tools/ci/app-device.mjs
+      - tools/ci/scan-page.mjs
+      - tools/ci/emulator.sh
       # O index.html do aplicativo aponta para estes.
       - crates/grimorio-ui/requirements.js
       - crates/grimorio-ui/style.css
@@ -61,6 +74,11 @@ on:
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
   workflow_dispatch:
+    inputs:
+      camera:
+        description: Abrir a câmera no emulador, montando só o que faltar para isso
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,8 +100,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # para ver os arquivos do PR
+      actions: read # para ver o que já foi montado
     outputs:
       abis: ${{ steps.abis.outputs.abis }}
+      camera: ${{ steps.abis.outputs.camera }}
+      x86_64_run: ${{ steps.abis.outputs.x86_64_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,15 +112,26 @@ jobs:
       - id: abis
         shell: bash # liga o pipefail
         run: |
+          built=''
+          if [ "$KIND" != tudo ]; then
+            # O APK só vira artefato depois de conferido: o que está aqui passou.
+            built=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/app.yml/runs?head_sha=$COMMIT&per_page=100" --jq '.workflow_runs[].id' |
+              while read -r run; do
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired | not) | "\(.name) \(.workflow_run.id)"'
+              done)
+          fi
           { [ -z "$PR" ] || gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, .previous_filename // empty'; } |
-            tools/ci/apk-abis.sh | tee -a "$GITHUB_OUTPUT"
+            tools/ci/apk-abis.sh "$KIND" "$built" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
         env:
+          KIND: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft && 'rascunho' || 'pronto') || (inputs.camera && github.ref != 'refs/heads/main') && 'câmera' || 'tudo' }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
 
   apk:
     name: APK ${{ matrix.abi }}
     needs: abis
+    if: needs.abis.outputs.abis != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -252,6 +284,55 @@ jobs:
           if-no-files-found: error
           # O do main espera a montagem seguinte, para o emulador instalar uma por cima da outra.
           retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
+
+  # Aqui, e não no emulator.yml: o `workflow_run` de lá usa os roteiros do main, não aparece no
+  # PR e mora ao lado de quem escreve na página. Este roda código de qualquer PR, e por isso não
+  # tem segredo nem escrita. O do main continua lá.
+  camera:
+    name: Câmera no emulador
+    needs: [abis, apk]
+    if: ${{ !cancelled() && needs.abis.outputs.camera == 'true' && contains(fromJSON('["success", "skipped"]'), needs.apk.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read # para baixar o APK de outra rodada
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-x86_64
+          path: in
+          run-id: ${{ needs.abis.outputs.x86_64_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Emulador
+        id: emulator
+        run: tools/ci/emulator.sh 34 "$RUNNER_TEMP/emulador.txt" emulated
+      - name: O Scryfall antes do roteiro
+        id: scryfall
+        run: tools/ci/scryfall-up.sh || echo down=true >> "$GITHUB_OUTPUT"
+      - name: Câmera
+        run: node tools/ci/app-camera.mjs in/*.apk saida/camera
+      # Se ele esteve fora, a falha não diz nada do aplicativo.
+      - name: O Scryfall respondeu
+        if: ${{ failure() && steps.emulator.outcome == 'success' }}
+        run: '[ "$DOWN" != true ] && tools/ci/scryfall-up.sh'
+        env:
+          DOWN: ${{ steps.scryfall.outputs.down }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: telas-camera
+          path: |
+            saida/
+            ${{ runner.temp }}/emulador.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Assina o APK do celular com a chave fixa de teste e o põe na lista da página de
   # pré-lançamento, em prova. O endereço do "Baixar o APK" não muda aqui: quem o troca é o
