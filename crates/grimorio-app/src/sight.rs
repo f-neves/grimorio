@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use grimorio_core::scan::TextLine;
 use grimorio_frame::{RawFrame, RawPlane};
 use grimorio_reader::{
-    Fault, Frame, Image, Lane, Part, Plane, Reader, Shot, Turn, View, height_of, sharpness,
+    EdgeSearch, Fault, Frame, Image, Lane, Part, Plane, Reader, Shot, Turn, View, height_of,
+    sharpness,
 };
 
 use crate::eye::{Fallible, Sight, ms};
@@ -25,6 +26,7 @@ pub fn letters() -> String {
 pub struct Eyes {
     reader: Reader,
     lanes: [Lane; 2],
+    edge: EdgeSearch,
 }
 
 /// O que a linha da direita precisa do quadro.
@@ -38,7 +40,11 @@ impl Eyes {
     pub fn new(finder: Vec<u8>, reader: Vec<u8>, letters: &str) -> Fallible<Self> {
         let reader = Reader::new(finder, reader, letters).map_err(|error| failed(&error))?;
         let lanes = [Lane::new(1), Lane::new(1)];
-        Ok(Self { reader, lanes })
+        Ok(Self {
+            reader,
+            lanes,
+            edge: EdgeSearch::default(),
+        })
     }
 }
 
@@ -81,7 +87,9 @@ impl Sight for Eyes {
         measure.copying = took(frame.copying);
         measure.color = ms(start);
         let lanes = [&self.lanes[0], &self.lanes[1]];
-        let read = self.reader.read_split(&image, lanes, |_, _| {});
+        let read = self
+            .reader
+            .read_split(&image, lanes, &mut self.edge, |_, _| {});
         let read = read.map_err(|fault| failed(&fault))?;
         let (spot, name, foot) = (read.spot, read.name, read.foot);
         let gray = image.gray();
