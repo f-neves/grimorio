@@ -376,9 +376,13 @@ async function race(t, seed) {
       // A marca de proxy é a da faixa, ou uma que a pessoa pôs só nela.
       const isProxy = [...read.strips.map((strip) => strip.includes('proxies')), ...['true', 'false'].filter((to) => acts(no, `Proxy(${to})`, `IsProxy(${to})`, 'Volta')).map((to) => to === 'true')];
       if (!isProxy.includes(entered.proxy)) throw new Error(`a ${no} entrou com a marca de proxy em ${entered.proxy}, sem ninguém dizer`);
-      const isMixed = read.strips.every((strip) => strip.includes('comum ou foil'));
-      const isAsked = entered.finish !== 'Nonfoil' || isMixed || (read.maybeFoil && !read.isEarly);
-      if (isAsked && !acts(no, 'PickFinish', 'Volta')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
+      // Sem pergunta, só o acabamento da faixa. A estrela lida desmente a comum.
+      const isOfStrip = (strip) => {
+        const said = strip.split(' · ').find((part) => /^(comum|foil)/.test(part));
+        if (said === 'foil') return entered.finish === 'Foil';
+        return said !== 'comum ou foil' && entered.finish === 'Nonfoil' && !(read.maybeFoil && !read.isEarly);
+      };
+      if (!read.strips.some(isOfStrip) && !acts(no, 'PickFinish', 'Volta')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
       if (!card.copies && !acts(no, 'Cancel', 'Reread', 'Volta')) throw new Error(`a ${no} saiu sem ninguém cancelar`);
     }
     if (seen.finish) {
@@ -966,7 +970,8 @@ async function race(t, seed) {
         one.selectedIndex = ${option}; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await pick(0, Math.floor(roll() * 3));
       await pick(1, Math.floor(roll() * 2));
-      await pick(2, chance(0.3) ? 2 : 0);
+      // Automático, comuns, foil e misturadas.
+      await pick(2, Math.floor(roll() * 4));
       if (chance(0.5)) await t.run(`document.querySelector('.scan-terms input[type=checkbox]').click()`);
       log.push('muda os padrões');
       if (chance(0.3)) await fail('set_defaults');
