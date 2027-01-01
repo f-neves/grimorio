@@ -1987,6 +1987,48 @@ fn what_is_not_a_card_is_not_counted_as_one() {
     assert_eq!(heard(&vec![foot; 40]), ["1 desde 1", "1 pergunta soa 71"]);
 }
 
+/// "Lendo de novo…" só sai da tela com a resposta seguinte: a carta pode ter saído sem a câmera ver.
+#[test]
+fn reading_again_hears_nothing_in_time_even_without_a_card() {
+    let table = Shot {
+        found: false,
+        has_text: true,
+        ..shot("", "")
+    };
+    let quiet = Vec::<String>::new();
+    let (mut session, mut teller) = (Session::default(), Teller::default());
+    let first = steps_of(&mut session, &vec![shot("Quiet Harbor", SOA); 2]);
+    let heard = tell(&mut teller, first);
+    assert_eq!(heard.last().map(String::as_str), Some("1 entra soa 72"));
+    session.forget();
+    teller.forget();
+    let mut frame = |session: &mut Session, at_ms: u64, shot: &Shot| {
+        let shot = Shot {
+            at_ms,
+            ..shot.clone()
+        };
+        let step = session.push(shot, &fake(), &printing(), "2026-01-02");
+        tell(
+            &mut teller,
+            vec![step.unwrap_or_else(|error| panic!("{error}"))],
+        )
+    };
+    // A mesa some e volta antes do prazo: a tela ainda espera.
+    assert_eq!(frame(&mut session, 1_000, &table), ["2 desde 2"]);
+    for at_ms in [1_100, 1_200, 1_300] {
+        frame(&mut session, at_ms, &Shot::default());
+    }
+    assert_eq!(frame(&mut session, 2_000, &table), ["3 desde 3"]);
+    assert_eq!(frame(&mut session, 3_900, &table), quiet);
+    assert_eq!(frame(&mut session, 4_000, &table), ["3 nada"]);
+    // Ouviu uma vez. Dali em diante a mesa não conta carta.
+    for at_ms in [4_100, 4_200, 4_300] {
+        frame(&mut session, at_ms, &Shot::default());
+    }
+    assert_eq!(frame(&mut session, 5_000, &table), ["4 desde 4"]);
+    assert_eq!(frame(&mut session, 9_000, &table), quiet);
+}
+
 #[test]
 fn a_reading_with_only_a_foot_leaves_a_question() {
     let frames = [

@@ -43,6 +43,10 @@ pub enum News {
 
 /// Conta o que mudou de um quadro para o outro.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cada um muda por um motivo, e nenhum exclui o outro"
+)]
 pub struct Teller {
     /// A leitura em curso. Zero é nenhuma.
     reading: u64,
@@ -54,6 +58,8 @@ pub struct Teller {
     has_card: bool,
     /// O "nada" que o prazo deu antes de haver sinal de carta.
     unsaid: Option<Decision>,
+    /// A pessoa mandou ler de novo, e ainda não ouviu resposta: até lá o "nada" também serve.
+    is_awaited: bool,
     /// As impressões da última palavra, pela edição e pelo número.
     prints: Vec<(String, String)>,
     /// O que a tela já sabe delas.
@@ -110,7 +116,7 @@ impl Teller {
             return Vec::new();
         }
         // Nada lido, e nem sinal de carta: a tela não conta uma. O "nada" espera ela aparecer.
-        if decision.outcome == Outcome::NoAnswer && !self.has_card {
+        if decision.outcome == Outcome::NoAnswer && !self.has_card && !self.is_awaited {
             if decision.is_final {
                 self.unsaid = Some(decision);
             }
@@ -210,6 +216,7 @@ impl Teller {
             told: decision.clone(),
             is_second,
         });
+        self.is_awaited = false;
         let reading = self.reading;
         let decision = Box::new(decision);
         let mut news = vec![News::Decision { reading, decision }];
@@ -253,10 +260,12 @@ impl Teller {
         news
     }
 
-    /// Larga a leitura em curso sem dizer nada: nada mais vem dela.
+    /// Larga a leitura em curso sem dizer nada, para ler de novo: nada mais vem dela. A tela espera a
+    /// resposta seguinte, e a ouve no prazo mesmo sem sinal de carta.
     pub fn forget(&mut self) {
         *self = Self {
             newest: self.newest,
+            is_awaited: true,
             ..Self::default()
         };
     }
@@ -279,6 +288,7 @@ impl Teller {
         // leitura seguinte.
         *self = Self {
             newest: self.newest,
+            is_awaited: self.is_awaited,
             ..Self::default()
         };
         Ok(news)
