@@ -125,21 +125,63 @@ pub struct Spot {
     pub took: Duration,
 }
 
+/// Quantos quadros seguidos ficam sem contorno antes de se procurar com margem.
+const PLAIN_MISSES: u32 = 2;
+/// Quantos se pulam depois de a procura com margem não dar nome.
+const SKIPPED: u32 = 2;
+
+/// Quando vale procurar com margem. Ela custa tempo, e a mesa vazia também não tem contorno: só depois
+/// de dois quadros seguidos sem ele, e, enquanto não der nome, uma vez em cada três.
+#[derive(Debug, Clone, Default)]
+pub struct EdgeSearch {
+    /// Quadros seguidos sem contorno.
+    misses: u32,
+    /// Quantos ainda se pulam.
+    skip: u32,
+}
+
+impl EdgeSearch {
+    /// Conta este quadro, e diz se é a vez de procurar com margem.
+    const fn is_due(&mut self, has_outline: bool) -> bool {
+        if has_outline {
+            self.misses = 0;
+            self.skip = 0;
+            return false;
+        }
+        self.misses = self.misses.saturating_add(1);
+        if self.misses <= PLAIN_MISSES {
+            return false;
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
+        // Se o nome sair, `named` o desfaz.
+        self.skip = SKIPPED;
+        true
+    }
+
+    const fn named(&mut self) {
+        self.skip = 0;
+    }
+}
+
 /// O contorno que só apareceu com a margem vale se o nome se leu no topo dele. O de baixo pode ser o
 /// rodapé, se o contorno é outro.
 const fn is_kept(spot: &Spot, name: &Part) -> bool {
     !spot.at_edge || (!name.low && !name.lines.is_empty())
 }
 
-/// Acha a carta e lê. Sem o contorno, procura outra vez com margem em volta, e fica com o que se leu
-/// ali só se o nome saiu; senão, lê na moldura da tela.
+/// Acha a carta e lê. Sem o contorno, e quando é a vez, procura outra vez com margem em volta, e fica
+/// com o que se leu ali só se o nome saiu; senão, lê na moldura da tela.
 pub(crate) fn read_at_edge(
     gray: &Image,
+    edge: &mut EdgeSearch,
     mut get: impl FnMut(&Spot) -> Result<(Part, Part), Fault>,
 ) -> Result<Reading, Fault> {
     let start = Instant::now();
     let first = find_card(gray);
-    let second = if first.is_none() {
+    let second = if edge.is_due(first.is_some()) {
         find_card_at_edge(gray)
     } else {
         None
@@ -160,6 +202,7 @@ pub(crate) fn read_at_edge(
         let spot = own(card, true);
         let (name, foot) = get(&spot)?;
         if is_kept(&spot, &name) {
+            edge.named();
             return Ok(Reading { spot, name, foot });
         }
     }
@@ -641,10 +684,10 @@ impl Reader {
         })
     }
 
-    /// Tudo em sequência, numa fila só.
-    pub fn read(&self, img: &Image, lane: &Lane) -> Result<Reading, Fault> {
+    /// Tudo em sequência, numa fila só. `edge` é o mesmo de um quadro para o seguinte.
+    pub fn read(&self, img: &Image, lane: &Lane, edge: &mut EdgeSearch) -> Result<Reading, Fault> {
         let get = |spot: &Spot| Ok((self.name(img, spot, lane)?, self.foot(img, spot, lane)?));
-        read_at_edge(&img.gray(), get)
+        read_at_edge(&img.gray(), edge, get)
     }
 
     /// Nome e rodapé ao mesmo tempo, cada um na sua fila. `on_name` recebe o nome assim que ele
@@ -653,10 +696,11 @@ impl Reader {
         &self,
         img: &Image,
         lanes: [&Lane; 2],
+        edge: &mut EdgeSearch,
         on_name: impl FnOnce(&Spot, &Part),
     ) -> Result<Reading, Fault> {
         let mut on_name = Some(on_name);
-        read_at_edge(&img.gray(), |spot| {
+        read_at_edge(&img.gray(), edge, |spot| {
             std::thread::scope(|scope| {
                 let foot = scope.spawn(|| self.foot(img, spot, lanes[1]));
                 let name = self.name(img, spot, lanes[0]);
