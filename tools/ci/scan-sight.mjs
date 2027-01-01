@@ -336,6 +336,17 @@ const CASES = {
     await t.until('lendo', `botao('Pausar')`);
     // A pausa a apagou, e ela não volta acesa.
     await t.until('apagada depois da pausa', `${light}?.ariaPressed === 'false'`);
+    // O Android parou a câmera, com a lanterna acesa: nada diz que ela se apagou.
+    await t.read({ lanterna: true });
+    await t.until('acesa outra vez', `${light}.ariaPressed === 'true'`);
+    await t.read({ parou: 'A câmera parou.' });
+    await t.until('parada', `botao('Iniciar') && !${light}`);
+    await t.tap('Iniciar');
+    await t.until('lendo de novo', `botao('Pausar')`);
+    await sleep(300);
+    same('não volta acesa', await t.run(`${light}?.ariaPressed ?? 'sem'`) === 'true', false);
+    await t.read({ lanterna: false });
+    await t.until('a câmera ligou', `${light}?.ariaPressed === 'false'`);
     await t.read({ lanterna: null });
     await t.until('câmera sem lanterna', `!${light}`);
   },
