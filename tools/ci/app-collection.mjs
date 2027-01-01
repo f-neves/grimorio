@@ -99,21 +99,29 @@ function facts(where) {
 function sections() {
   const type = `CASE WHEN scryfall_id IS NULL THEN -1 ELSE CAST(substr(name, 7, 5) AS INTEGER) % ${TYPES.length} END`;
   const all = TYPES.map(([title], at) => ({ title, ...facts(`${type} = ${at}`) }));
-  return [...all, { title: OTHERS, ...facts(`${type} = -1`) }];
+  const parts = [...all, { title: OTHERS, ...facts(`${type} = -1`) }];
+  // A coleção mostra o nome impresso, que fica no lugar dele: "Zzz" vem depois de toda "Carta".
+  if (net.named) {
+    const { names: mine } = parts[numberOf(net.named.i) % TYPES.length];
+    mine.splice(mine.indexOf(names.get(net.named.i)), 1);
+    mine.push(net.named.name);
+  }
+  return parts;
 }
 
 // --- A rede de mentira ---
 
 /** As cartas de que a ficha já foi mandada, pelo lugar no arquivo. */
 const answered = new Set();
-/** O que a rede de mentira viu, e como ela responde: `pace` é a espera de cada lote, em ms. */
-const net = { pace: 0, batches: 0, printed: null, unknown: [], strays: new Set() };
+/** O que a rede de mentira viu, e como ela responde: `pace` é a espera de cada lote, em ms, e `named`, a carta que vem com nome impresso. */
+const net = { pace: 0, batches: 0, printed: null, named: null, unknown: [], strays: new Set() };
 const HEADERS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
 
 function cardOf(i) {
   const n = numberOf(i);
-  const printed = net.printed ? { lang: 'pt', printed_name: net.printed } : { lang: 'en' };
+  if (net.printed) net.named = { i, name: net.printed };
   net.printed = null;
+  const printed = net.named?.i === i ? { lang: 'pt', printed_name: net.named.name } : { lang: 'en' };
   return {
     object: 'card', id: idOf(i), oracle_id: `${String(n).padStart(8, '0')}-0000-4000-9000-000000000000`, name: names.get(i), ...printed,
     layout: 'normal', set: 'tst', set_name: 'Ensaio', collector_number: String(i), released_at: '2026-01-01',
