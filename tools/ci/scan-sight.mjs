@@ -229,6 +229,8 @@ const CASES = {
       t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
       await t.title('Pronto para ler');
       same(`${name}, antes do Iniciar`, await names(), []);
+      // Com a letra de reserva, "Ensaio" ocupa duas linhas e a câmera fica mais embaixo.
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
       const before = await t.place(VIEW);
       await t.start();
       await t.read({ zoom: { now: 1.5, start: 1.5, choices: [1, 1.5, 2, 3] } }, { lanterna: false });
