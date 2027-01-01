@@ -570,15 +570,18 @@ fn correct(
     let old = Line::of(from);
     let mut line = old.clone();
     let name = card_name(&after.name)?;
-    // Com nome novo é outra carta: a edição que a pessoa escolheu na coleção era da errada. Se ela
-    // também já corrigiu o nome lá, a edição de lá só sai por outra que o pedido traga.
-    let key = normalize_name(&name);
-    let is_new_name = normalize_name(&before.name) != key;
-    let is_other_card = is_new_name && normalize_name(&old.name) != key;
-    if is_other_card {
+    // Outra carta: a edição que a pessoa escolheu na coleção era da errada. Se ela também já corrigiu
+    // a carta lá, a edição de lá só sai por outra que o pedido traga.
+    let is_new_card = !before.is_same_card(after);
+    let is_other_card = is_new_card && !is_of_card(conn, &old, after)?;
+    // A mesma carta com outro nome, como a "Golbez" e a Syr Konrad. O que a pessoa escreveu fica.
+    let [was, own, new] = [&before.name, &old.name, &name].map(|name| normalize_name(name));
+    let is_renamed = !is_new_card && was != new && was == own;
+    if is_other_card || is_renamed {
         line.name = name;
     }
-    let has_new_print = before.print != after.print && (after.print.is_some() || !is_new_name);
+    let is_new_print = !before.is_same_print(after);
+    let has_new_print = is_new_print && (after.print.is_some() || !is_new_card);
     if is_other_card || has_new_print {
         let print = after.print.as_ref();
         line.printing_id = print.map(|print| print.id.clone());
@@ -623,6 +626,17 @@ fn correct(
     touched.set_quantity(conn, &from.id, from.quantity - copies)?;
     let (id, _) = touched.split(conn, &from.id, &line)?;
     Ok(Some(id))
+}
+
+/// A linha já é da carta deste pedido? Sem o id de uma das duas, só o nome diz.
+fn is_of_card(conn: &Connection, line: &Line, entry: &BatchEntry) -> Outcome<bool> {
+    let wanted = entry.print.as_ref().map(|print| card_id(conn, print));
+    let wanted = wanted.transpose()?.filter(|id| !id.is_empty());
+    let own = line.oracle_id.as_ref().filter(|id| !id.is_empty());
+    Ok(match (own, wanted) {
+        (Some(own), Some(wanted)) => *own == wanted,
+        _ => normalize_name(&line.name) == normalize_name(&entry.name),
+    })
 }
 
 /// A carta desta impressão. O que o aparelho sabe dela vale mais que o índice.

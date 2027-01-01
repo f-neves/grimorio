@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 /// o da lista importada e a linha do maybeboard que se divide.
 /// Outros 38.000 são da carta da leva que volta como a linha estava: a linha guardada ao desfazer, com a
 /// troca e as etiquetas, e o pedido repetido que não soma. Parte disso é a marca de proxy do leitor.
+/// E de 2.156.407 a 2.157.124 com a correção da leva que reconhece a carta pelo `oracle_id` e a impressão
+/// pelo id dela.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
@@ -121,7 +123,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-scan", 668_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
-    ("store-worker", 2_157_000),
+    ("store-worker", 2_201_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
