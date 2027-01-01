@@ -2542,23 +2542,24 @@ const CASES = {
         await t.tap('Outra edição');
         await t.until(`${name}, todas`, `${marked('.scan-question')} === '${marks(9, false)}'`);
         if (width !== 360) continue;
-        // Volta do banco com o destaque, e a resposta seguinte o tira.
+        // Volta do banco com o destaque. O leitor recomeça a contar, e a resposta seguinte o tira.
         await t.reload();
         await shown(true);
         await t.resume();
-        await t.start();
-        await t.read({ leu: 2, decisao: { ...doubt('Coruja do Lago', '12', '15'), is_first_likely: true } });
-        await t.will('o palpite', async () => (await t.card(2))?.is_first_likely, true);
-        await t.read({ leu: 2, decisao: doubt('Coruja do Lago', '12', '15') });
-        await t.will('sem palpite', async () => !!(await t.card(2)).is_first_likely, false);
+        await t.read({ leu: 1, decisao: { ...doubt('Coruja do Lago', '12', '15'), is_first_likely: true } });
+        await t.will('o palpite', async () => (await t.card(2))?.is_likely, true);
+        await t.read({ leu: 1, decisao: doubt('Coruja do Lago', '12', '15') });
+        await t.will('sem palpite', async () => (await t.card(2)).is_likely, false);
         await t.ask('Coruja do Lago');
         same(`${name}, sem palpite`, await t.run(marked('.scan-question')), marks(2, false));
         await shoot(t, `provavel-${name}-empate`);
         // De uma só, o texto também diz.
+        await t.tap('Voltar', '.scan-question button');
         await t.resume();
-        await t.read({ leu: 3, decisao: { ...doubt('Lobo da Neblina', '88'), is_first_likely: true } });
+        await t.read({ leu: 2, decisao: { ...doubt('Lobo da Neblina', '88'), is_first_likely: true } });
         await t.check();
         await t.until(`${name}, uma só`, `botao('Mais provável: ABC 88 · 2009')`);
+        await t.run(`botao('Mais provável: ABC 88 · 2009').scrollIntoView({ block: 'center' })`);
         await shoot(t, `provavel-${name}-uma`);
       }
     }
