@@ -7,7 +7,7 @@ export const DRAWS = 'sorteios';
 
 export const PARTS = {
   adicionar: ['adicionar'],
-  arquivos: ['importar', 'exportar', 'casos'],
+  arquivos: ['importar', 'exportar', 'casos', 'nomes'],
   linhas: ['editar', 'locais', 'banco'],
   sorteios: [DRAWS, 'escrita', 'outros'],
 };

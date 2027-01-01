@@ -686,8 +686,9 @@ impl MemoryStore {
 }
 
 impl DeckStore for MemoryStore {
-    /// As cartas de exemplo têm ficha. As do backup, não.
+    /// As cartas de exemplo têm ficha. As do backup, não. Conta a pergunta, em `pergunta-fichas`.
     fn lacks_card_data(&self) -> Reply<bool> {
+        search::add_one("pergunta-fichas");
         self.reply("lacks_card_data", |decks| {
             Ok(decks
                 .iter()

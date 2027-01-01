@@ -1500,7 +1500,7 @@ fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
         let (read, away) = (read.read(), away.read());
         let card = find_card(&read, away.as_ref(), &key)?;
         Some(ViewedCard {
-            name: card.name.clone(),
+            name: card.shown_name().to_owned(),
             printing: card.printing.as_ref().map(|card| card.id.clone()),
             has_back: card.printing.as_ref().is_some_and(|card| card.has_back),
         })
@@ -1765,7 +1765,7 @@ fn card_line(screen: Screen, id: String) -> AnyView {
     let spoken = move || {
         let card = card.get()?;
         let copies = counted(card.quantity.into(), "cópia", "cópias");
-        let mut parts = vec![card.name.clone(), copies, edition(&card)];
+        let mut parts = vec![card.shown_name().to_owned(), copies, edition(&card)];
         parts.extend(card_marks(&card, true).into_iter().map(str::to_owned));
         parts.extend(place());
         parts.extend(tags());
@@ -1823,7 +1823,7 @@ fn card_line(screen: Screen, id: String) -> AnyView {
         >
             {thumb(card)}
             <span class="card-text">
-                <span class="card-name">{move || card.read().as_ref().map(|card| card.name.clone())}</span>
+                <span class="card-name">{move || card.read().as_ref().map(|card| card.shown_name().to_owned())}</span>
                 <span class="line-tags">{below}</span>
                 <span class="card-meta">{marks}</span>
             </span>
