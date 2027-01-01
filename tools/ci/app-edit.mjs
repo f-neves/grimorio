@@ -303,14 +303,14 @@ await prove(out, apart({
   },
   'edição, com a rede de mentira: trocar de parte das cópias e de todas, e desfazer': async () => {
     // A que a carta já tinha ganha o nome quando a resposta fica guardada, e a lista pode ainda não saber.
-    const labels = new Map([OTHER_SET, ONLY_FOIL].map(({ id, set, collector_number }) => [id, `${set.toUpperCase()} ${collector_number}`]));
+    const labels = new Map([OTHER_SET, ONLY_FOIL].map(({ id, set, collector_number }) => [id, `${set.toUpperCase()} ${collector_number} · inglês`]));
     const plain = (rows) => rows.map((row) => (row.name === PRINTED ? { ...row, oracle_id: null } : row));
     await enter(HOME);
     await net.connect();
     const { rows: before } = bank();
     const row = find(before, PRINTED);
     const lists = async (rows) => {
-      const label = (text) => text.replace('TST 30', 'Buscando a edição');
+      const label = (text) => text.replace('TST 30 · inglês', 'Buscando a edição');
       const wanted = rows.filter(({ name }) => name === PRINTED).map((one) => spoken(one, ({ printing_id }) => labels.get(printing_id) ?? 'Buscando a edição')).sort().join(' | ');
       await until(`as linhas de "${PRINTED}"`, async () => {
         const shown = await run(`[...document.querySelectorAll('.line')].filter((line) => line.querySelector('.card-name').textContent === ${JSON.stringify(PRINTED)}).map((line) => line.querySelector('.card-open').ariaLabel)`);
