@@ -1591,6 +1591,69 @@ const CASES = {
     }
   },
 
+  async 'a imagem fica das que se conferiu, corrigiu ou releu, e a pessoa apaga todas'(open) {
+    const editions = [print('Raposa do Vale', '146'), print('Raposa do Vale', '149')];
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+    const images = async () => Object.fromEntries(Object.entries(JSON.parse(await t.run(`sessionStorage.getItem('leitor-imagens') ?? '{}'`))).map(([no, { why, right }]) => [no, right ? `${why} ${right}` : why]));
+    const terms = async () => { await t.tap('Pausar'); await sleep(SETTLED); await t.quick(`document.querySelector('.scan-strip')`); await t.says('Esta leva', 'h1'); };
+    await t.start();
+    // A que entrou certa não se guarda.
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou. ABC 146');
+    same('a certa', await images(), {});
+    // Corrigida, fica com o que a pessoa disse. Desfeita, sai.
+    const fix = async () => { await t.more(); await t.tap('Outra edição'); await t.option(1); };
+    await fix();
+    await t.will('a corrigida', images, { 1: 'Corrected Raposa do Vale abc 149 en' });
+    await t.resume();
+    await t.tap('Desfazer');
+    await t.will('desfeita', images, {});
+    // A dúvida fica, com a resposta ou sem ela.
+    await t.read({ saiu: 1 }, { leu: 2, decisao: doubt('Coruja do Lago', '12', '15') });
+    await t.waits(1);
+    await t.will('a dúvida', images, { 2: 'Doubt' });
+    await t.ask('Coruja do Lago');
+    await t.option(1);
+    await t.will('respondida', images, { 2: 'Doubt Coruja do Lago abc 15 en' });
+    await t.resume();
+    // A que o leitor resolve sozinho sai.
+    await t.read({ saiu: 2 }, { leu: 3, decisao: doubt('Ponte Antiga', '201', '202') });
+    await t.waits(1);
+    await t.will('outra dúvida', async () => Object.keys(await images()), ['2', '3']);
+    await t.read({ leu: 3, decisao: enter('Ponte Antiga', '201') });
+    await t.waits(0);
+    await t.will('resolvida', async () => Object.keys(await images()), ['2']);
+    await t.tap('Ler de novo');
+    await t.will('relida', async () => (await images())[3], 'Reread');
+    // Cheio: diz uma vez, e a leitura segue.
+    await t.set('leitor-imagem', 'Full');
+    await t.read({ leu: 4, decisao: doubt('Guardião da Ponte', '10', '11') });
+    await t.until('o espaço', `document.querySelector('.scan-advice').textContent.startsWith('O espaço das imagens encheu.')`);
+    await t.until('e some', `!document.querySelector('.scan-advice').textContent`);
+    await t.read({ saiu: 4 }, { leu: 5, decisao: doubt('Espada', '80', '81') });
+    await t.waits(2);
+    await sleep(300);
+    same('uma vez só', await t.run(`document.querySelector('.scan-advice').textContent`), '');
+    await t.set('leitor-imagem', '');
+    await terms();
+    await t.says('Corrigidas ou relidas: 1. Em dúvida: 1. Ocupam 0,9 de 100 MB.', '.scan-images [role="status"]');
+    await t.run(`document.querySelector('.scan-images').scrollIntoView({ block: 'end' })`);
+    await shoot(t, 'imagens');
+    // O toque que sobra não apaga.
+    await sleep(SETTLED);
+    await t.quick(`botao('Apagar as imagens')`);
+    await t.quick(`botao('Não apagar') ?? botao('Apagar as imagens')`);
+    await t.until('a pergunta', `botao('Apagar todas') || botao('Apagar as imagens')`);
+    same('ainda há', Object.keys(await images()).length, 2);
+    if (!(await t.run(`!!botao('Apagar todas')`))) await t.tap('Apagar as imagens');
+    await t.until('a pergunta', `botao('Apagar todas')`);
+    await shoot(t, 'imagens-apagar');
+    await t.tap('Apagar todas');
+    await t.says('Nenhuma imagem guardada.', '.scan-images [role="status"]');
+    same('nenhuma', await images(), {});
+    await t.until('sem botão', `!botao('Apagar as imagens') && !botao('Apagar todas')`);
+  },
+
   async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {
     const t = await open();
     await t.start();

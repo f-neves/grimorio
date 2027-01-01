@@ -13,7 +13,7 @@ use grimorio_core::{
 };
 
 use super::{Answer, Batch, Block, Card, Doubt, Stuck, Unsaved, bank, choices, first_defaults};
-use crate::scan::{CardState, Defaults, Entered, KeptBatch, Out, card::printed_name};
+use crate::scan::{CardState, Defaults, Entered, KeepWhy, KeptBatch, Out, card::printed_name};
 
 pub(super) fn print(name: &str, number: &str) -> Print {
     Print {
@@ -2981,4 +2981,137 @@ fn undoing_a_canceled_card_brings_back_the_ones_that_were_the_same() {
     save_all(&mut batch);
     assert_eq!((same(&batch, 2), copies(&batch)), (Some(1), 1));
     assert!(batch.can_finish());
+}
+
+/// O que se diz da imagem: nada, "apaga", ou por que fica e o número que a pessoa disse.
+fn image(batch: &mut Batch, no: u32) -> String {
+    let Some(ask) = batch.image_ask(no) else {
+        return String::new();
+    };
+    let Some((why, right)) = ask.keep else {
+        return "apaga".to_owned();
+    };
+    let number = right
+        .and_then(|right| right.print)
+        .map(|(_, number)| number);
+    format!("{why:?} {}", number.unwrap_or_default())
+}
+
+fn edition(batch: &Batch, no: u32, number: &str) -> Entered {
+    let name = batch.get(no).and_then(|entry| entry.name.clone());
+    let mut entered = batch.get(no).and_then(|entry| entry.entered().cloned());
+    let entered = entered.get_or_insert_with(|| {
+        let question = batch.get(no).and_then(|entry| entry.question().cloned());
+        let all = batch
+            .get(no)
+            .expect("a carta")
+            .choices(&question.expect("a pergunta"));
+        all.into_iter().next().expect("uma opção")
+    });
+    entered.print = print(&name.expect("o nome"), number);
+    entered.clone()
+}
+
+#[test]
+fn only_doubts_and_corrections_keep_the_image() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(image(&mut batch, 1), "", "a que entrou certa");
+    let to = edition(&batch, 1, "149");
+    batch.gesture(|batch| batch.pick(1, to, true));
+    let fixed = "Corrected 149";
+    assert_eq!(image(&mut batch, 1), fixed);
+    assert_eq!(image(&mut batch, 1), "", "só quando muda");
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), "apaga", "desfeita, apaga");
+    // O estado de conservação, as cópias e sair da leva não são correção da leitura.
+    batch.gesture(|batch| batch.set_condition(1, CardCondition::Damaged));
+    batch.add_one(1);
+    assert_eq!(image(&mut batch, 1), "");
+    batch.gesture(|batch| batch.cancel(1));
+    assert_eq!(image(&mut batch, 1), "");
+}
+
+#[test]
+fn a_doubt_keeps_the_image_until_the_reader_answers_it_by_itself() {
+    let mut batch = opened();
+    batch.opened(7);
+    let asked = "Doubt ";
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(image(&mut batch, 1), asked);
+    let to = edition(&batch, 1, "149");
+    batch.gesture(|batch| batch.pick(1, to, true));
+    let told = "Doubt 149";
+    assert_eq!(image(&mut batch, 1), told);
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), asked, "a pergunta volta");
+    batch.gesture(|batch| batch.cancel(1));
+    assert_eq!(image(&mut batch, 1), "", "cancelada, fica");
+    batch.decide(2, doubt("Coruja"));
+    assert_eq!(image(&mut batch, 2), asked);
+    batch.decide(2, enter("Coruja", "146"));
+    assert_eq!(image(&mut batch, 2), "apaga", "resolvida sem ninguém");
+}
+
+#[test]
+fn a_copy_doubt_keeps_no_image_and_a_reread_does() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    assert_eq!(batch.waiting().len(), 1);
+    assert_eq!(image(&mut batch, 2), "");
+    count(&mut batch, 2, 2);
+    assert_eq!(image(&mut batch, 2), "", "é outra cópia");
+    batch.gesture(|batch| batch.refuse(1));
+    let keep = batch.image_reread(1).and_then(|ask| ask.keep);
+    assert_eq!(keep, Some((KeepWhy::Reread, None)));
+    assert_eq!(image(&mut batch, 1), "");
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), "apaga", "desfeita, apaga");
+}
+
+#[test]
+fn a_card_of_another_opening_keeps_its_own_number() {
+    let mut batch = opened();
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(batch.image_ask(1), None, "sem a abertura");
+    batch.start_count();
+    batch.opened(8);
+    batch.decide(1, doubt("Coruja"));
+    assert!(batch.image_ask(2).is_some());
+    batch.start_count();
+    batch.opened(9);
+    let to = edition(&batch, 2, "149");
+    batch.gesture(|batch| batch.pick(2, to, true));
+    assert_eq!(batch.image_ask(2), None, "de antes");
+}
+
+#[test]
+fn a_second_answer_to_a_doubt_is_a_correction() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(image(&mut batch, 1), "Doubt ");
+    for (number, told) in [("149", "Doubt 149"), ("150", "Corrected 150")] {
+        let to = edition(&batch, 1, number);
+        batch.gesture(|batch| batch.pick(1, to, true));
+        assert_eq!(image(&mut batch, 1), told);
+    }
+    batch.undo_last();
+    assert_eq!(image(&mut batch, 1), "Doubt 149");
+}
+
+#[test]
+fn an_image_that_was_not_kept_is_told_again_at_the_next_change() {
+    let mut batch = opened();
+    batch.opened(7);
+    batch.decide(1, doubt("Raposa"));
+    assert_eq!(image(&mut batch, 1), "Doubt ");
+    batch.image_failed(1, 6);
+    assert_eq!(image(&mut batch, 1), "", "a falha é de outra abertura");
+    batch.image_failed(1, 7);
+    assert_eq!(image(&mut batch, 1), "Doubt ");
+    assert_eq!(image(&mut batch, 1), "");
 }

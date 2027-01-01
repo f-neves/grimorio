@@ -28,6 +28,7 @@ use super::{
     batch::{Answer, Batch, Doubt, Entry, Mark, Stuck, Unsaved, bank},
     catalog::{catalog, clock_note, follow_catalog, missing as lacks},
     check::{answered, check},
+    images,
     list::list,
     more::more,
     question::{Shown, Wide, picture_at, question, shown},
@@ -257,6 +258,8 @@ pub(super) struct Desk {
     /// O que um botão sobre a câmera acaba de fazer, e quantas vezes já se disse algo assim.
     pub(super) note: RwSignal<Option<&'static str>>,
     pub(super) noted: StoredValue<u32>,
+    /// O que já se disse de uma imagem que não se guardou.
+    pub(super) told_images: StoredValue<Option<&'static str>>,
     /// Onde se tocou na imagem, enquanto se mostra.
     pub(super) tapped: RwSignal<Option<Tap>>,
     /// Por que parou, se não foi a pessoa.
@@ -621,6 +624,10 @@ impl Desk {
             self.torch.set(torch);
             return;
         }
+        if let ReaderEvent::Opened(opening) = event {
+            self.batch.update(|batch| batch.opened(opening));
+            return;
+        }
         self.follow_card(&event);
         let is_open = |batch: &Batch| batch.is_loaded() && !batch.is_ending();
         if !self.batch.with_untracked(is_open) {
@@ -705,6 +712,10 @@ impl Desk {
             .try_update(Batch::take_touched)
             .unwrap_or_default()
         {
+            let image = self.batch.try_update(|batch| batch.image_ask(no));
+            if let Some(image) = image.flatten() {
+                images::send(self, image, stores);
+            }
             self.send_one(no, stores.clone());
         }
     }
@@ -984,6 +995,10 @@ impl Desk {
             copied: None,
         }));
         self.gesture(|batch| batch.refuse(no));
+        let image = self.batch.try_update(|batch| batch.image_reread(no));
+        if let Some(image) = image.flatten() {
+            images::send(self, image, &self.stores());
+        }
         let answer = self.reader().reread(reading);
         let access = self.access;
         spawn_local(async move {
@@ -1891,6 +1906,7 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
         alerts: RwSignal::new(Alerts::load()),
         note: RwSignal::new(None),
         noted: StoredValue::new(0),
+        told_images: StoredValue::new(None),
         tapped: RwSignal::new(None),
         stopped: RwSignal::new(None),
         said: RwSignal::new(String::new()),

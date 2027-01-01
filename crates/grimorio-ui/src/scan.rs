@@ -20,6 +20,8 @@ mod check;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod hunt;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod images;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod list;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod more;
