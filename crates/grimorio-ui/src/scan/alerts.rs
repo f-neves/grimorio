@@ -164,7 +164,7 @@ fn toggle(
 }
 
 /// Os três botões, do outro lado da moldura. A lanterna é a última: sem ela, os outros não andam.
-pub(super) fn alerts(desk: Desk) -> impl IntoView {
+pub(super) fn alerts(desk: Desk) -> AnyView {
     let sound = Callback::new(move |()| {
         let sample = Alerts {
             has_sound: true,
@@ -197,7 +197,8 @@ pub(super) fn alerts(desk: Desk) -> impl IntoView {
     });
     let has_sound = Signal::derive(move || desk.alerts.read().has_sound);
     let has_vibration = Signal::derive(move || desk.alerts.read().has_vibration);
-    move || {
+    // De um tipo só, para não se repetir dentro do da câmera.
+    let all = move || {
         desk.is_running.get().then(|| {
             view! {
                 <div class="scan-alerts" role="group" aria-label="Avisos e lanterna">
@@ -206,8 +207,10 @@ pub(super) fn alerts(desk: Desk) -> impl IntoView {
                     {move || has_torch.get().then(|| toggle("Lanterna", icons::FLASHLIGHT, is_lit, torch))}
                 </div>
             }
+            .into_any()
         })
-    }
+    };
+    all.into_any()
 }
 
 #[cfg(test)]
