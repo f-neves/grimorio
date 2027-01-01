@@ -2388,6 +2388,36 @@ fn a_written_sign_only_hints_at_a_proxy() {
     assert_eq!(own(&mut session, "proxiesdouiu"), Some(Proxy::Once));
 }
 
+/// A estrela só diz que é foil na carta grande que entra sozinha.
+#[test]
+fn a_star_is_foil_only_in_a_big_card_that_enters() {
+    let mut index = fake();
+    for print in index.prints.iter_mut().filter(|print| print.number == "72") {
+        let both = vec![CardFinish::Nonfoil, CardFinish::Foil];
+        for lang in &mut print.langs {
+            lang.finishes.clone_from(&both);
+        }
+        print.finishes = both;
+    }
+    let last = |height: f32, times: usize| {
+        let star = Shot {
+            height,
+            ..shot("Quiet Harbor", "0072 C\nSOA ★ EN")
+        };
+        let steps = steps_in(&index, &mut Session::default(), &vec![star; times]);
+        let decision = steps
+            .into_iter()
+            .filter_map(|step| step.decision)
+            .next_back();
+        let decision = decision.unwrap_or_else(|| panic!("sem decisão"));
+        let is_entry = matches!(decision.outcome, Outcome::Enter(_));
+        (is_entry, decision.is_foil, decision.maybe_foil)
+    };
+    assert_eq!(last(700.0, 2), (true, true, true));
+    assert_eq!(last(620.0, 3), (true, false, true));
+    assert_eq!(last(590.0, 30), (false, false, true));
+}
+
 /// Entre 600 e 650 pontos, a marca certa de proxy pede três quadros, como a entrada.
 #[test]
 fn a_card_a_bit_small_needs_three_frames_to_be_a_proxy() {
