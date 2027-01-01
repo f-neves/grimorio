@@ -14,6 +14,8 @@ use grimorio_core::{
     text::search_name,
 };
 
+use crate::langs::lang_name;
+
 /// Uma linha lida.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Line {
@@ -143,8 +145,13 @@ impl Line {
     }
 }
 
-/// Sigla e número, como a lista os escreve.
+/// Sigla, número e idioma: a inglesa e a portuguesa são versões diferentes.
 pub(crate) fn edition(printing: &Printing) -> String {
+    format!("{} · {}", code(printing), lang_name(&printing.lang))
+}
+
+/// Sigla e número, como a lista os escreve.
+pub(crate) fn code(printing: &Printing) -> String {
     let code = printing.set_code.to_uppercase();
     format!("{code} {}", printing.collector_number)
 }

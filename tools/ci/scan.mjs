@@ -2363,6 +2363,26 @@ const CASES = {
     await t.will('em inglês', async () => (await t.card(1)).state.In?.lang, 'en');
   },
 
+  async 'a imagem da carta fica ao lado do nome, e nada anda quando ela vem'(open) {
+    const t = await open();
+    await t.start();
+    const image = () => t.run(`document.querySelector('.scan-card .scan-thumb img')?.src ?? ''`);
+    const title = () => t.place(`document.querySelector('.scan-card h2')`);
+    const button = () => t.place(`document.querySelector('.scan-main')`);
+    await t.read({ leu: 1, nome: 'Raposa do Vale' });
+    await t.until('o nome', `document.querySelector('.scan-card h2').textContent === 'Raposa do Vale'`);
+    const before = [await title(), await button()];
+    await t.will('ainda sem imagem', image, '');
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.until('a imagem', `document.querySelector('.scan-card .scan-thumb img')?.src.startsWith('https://cards.scryfall.io/')`);
+    await t.will('nada andou', async () => [await title(), await button()], before);
+    await shoot(t, 'imagem-na-camera');
+    // Entre duas edições, a imagem de uma delas passaria por palpite.
+    await t.read({ leu: 2, decisao: doubt('Coruja do Lago', '12', '15') });
+    await t.until('a outra', `document.querySelector('.scan-card h2').textContent === 'Coruja do Lago'`);
+    await t.will('entre duas, nenhuma', image, '');
+  },
+
   async 'a decisão que melhora depois da pergunta entra uma vez'(open) {
     const t = await open();
     await t.start();

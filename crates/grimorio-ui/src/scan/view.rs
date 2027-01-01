@@ -29,12 +29,13 @@ use super::{
     check::{answered, check},
     list::list,
     more::more,
-    question::{Shown, Wide, question, shown},
+    question::{Shown, Wide, picture_at, question, shown},
     screen::SharedBatch,
     sight::{Tap, advice, follow_area, show_camera, sight},
     steady::{Act, Offer, Run, aim, aim_at, keep_focus, moved, steady, steady_button},
     terms::{summary, terms},
 };
+pub(super) use crate::langs::{LANGS, lang_name};
 use crate::{
     Notices,
     access::Access,
@@ -50,26 +51,6 @@ use crate::{
 pub(super) fn code(print: &Print) -> String {
     let set = print.printed_set.to_uppercase();
     format!("{set} {}", print.printed_number)
-}
-
-pub(super) const LANGS: [(&str, &str); 12] = [
-    ("en", "inglês"),
-    ("pt", "português"),
-    ("es", "espanhol"),
-    ("fr", "francês"),
-    ("de", "alemão"),
-    ("it", "italiano"),
-    ("ru", "russo"),
-    ("ja", "japonês"),
-    ("ko", "coreano"),
-    ("zhs", "chinês simplificado"),
-    ("zht", "chinês tradicional"),
-    ("ph", "phyrexiano"),
-];
-
-pub(super) fn lang_name(lang: &str) -> &str {
-    let known = LANGS.iter().find(|(code, _)| *code == lang);
-    known.map_or(lang, |(_, name)| name)
 }
 
 pub(super) fn year(print: &Print) -> &str {
@@ -1493,10 +1474,21 @@ fn current_card(desk: Desk) -> AnyView {
         is_first.track();
         moved();
     });
+    let image = Memo::new(move |_| {
+        let batch = batch.read();
+        picture_at(batch.current()?.only_print()?)
+    });
     let owner = Signal::derive(move || batch.read().current().map(name_of));
     let button = |class, which| steady_button(class, offer(which), owner, desk.run());
     view! {
         <div class="scan-card">
+            // O lugar existe sem a imagem: ela chega sem empurrar nada. Sem internet, fica vazio.
+            <span class="scan-thumb" class:maybe=is_faint aria-hidden="true">
+                {move || {
+                    image.get().map(|src| view! { <img src=src alt="" width="146" height="204"/> })
+                }}
+            </span>
+            <div>
             {whose(desk, None)}
             <h2
                 class="scan-title"
@@ -1510,6 +1502,7 @@ fn current_card(desk: Desk) -> AnyView {
             <p class="scan-told" class:entered=has_entered>
                 {text}
             </p>
+            </div>
         </div>
         <div class="scan-acts" class:first=is_first>
             {button("button outline scan-main", 0)} {button("button outline scan-main", 1)}

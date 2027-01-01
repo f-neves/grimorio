@@ -21,6 +21,7 @@ use super::{
 use crate::{
     collection_list::{Cards, counted, finish_label},
     icons,
+    langs::lang_name,
     modal::Modal,
     parts::{Button, ButtonKind, Icon, Stepper, typed_quantity},
 };
@@ -106,7 +107,8 @@ impl CardWork {
             Wish::Edition(printing, finish) => {
                 let set = printing.set_code.to_uppercase();
                 let number = &printing.collector_number;
-                return format!("agora {set} {number}, {}", finish_text(*finish));
+                let lang = lang_name(&printing.lang);
+                return format!("agora {set} {number} · {lang}, {}", finish_text(*finish));
             }
             Wish::Tags(edit) => {
                 let part = |word: &str, tags: &[TagKey]| {
