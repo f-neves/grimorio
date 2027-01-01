@@ -34,7 +34,7 @@ use super::{
     question::{Shown, Wide, picture_at, question, shown},
     screen::SharedBatch,
     sight::{Tap, advice, follow_area, show_camera, sight},
-    steady::{Act, Offer, Run, aim, aim_at, keep_focus, moved, steady, steady_button},
+    steady::{Act, Offer, Run, aim, aim_at, aim_undo, keep_focus, moved, steady, steady_button},
     terms::{summary, terms},
 };
 pub(super) use crate::langs::{LANGS, lang_name};
@@ -1575,7 +1575,7 @@ pub(super) fn undo_button(desk: Desk) -> AnyView {
     let offer = Memo::new(move |_| {
         let batch = desk.batch.read();
         let can = batch.can_undo() && !batch.is_ending();
-        can.then(|| aim(0, Act::UndoLast))
+        can.then(|| aim_undo(batch.gestures()))
     });
     let label = Act::UndoLast.label();
     let spoken = Signal::stored(Some("Desfazer o último toque".to_owned()));

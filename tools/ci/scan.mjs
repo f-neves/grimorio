@@ -2376,6 +2376,32 @@ const CASES = {
     await t.waits(3);
   },
 
+  async 'o "Desfazer" encostado não desfaz o gesto que veio depois'(open) {
+    const t = await open();
+    const undo = `botao('Desfazer')`;
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await t.tap('Cancelar leitura');
+    await t.says('Cancelada.');
+    await t.read({ saiu: 1 }, { leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    await sleep(SETTLED);
+    // O dedo encosta para desfazer a primeira, e a tecla cancela a segunda antes de ele soltar.
+    await t.down(undo);
+    await t.run(`botao('Cancelar leitura', '.scan-acts button').focus()`);
+    const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
+    await t.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ' ', ...space });
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', ...space });
+    await t.says('Cancelada.');
+    await t.up();
+    await sleep(300);
+    same('nada voltou', await t.kept(), { '1 Raposa do Vale': 0, '2 Coruja do Lago': 0 });
+    // Encostado de novo, vale para o de agora.
+    await t.tap('Desfazer');
+    await t.will('volta a segunda', t.kept, { '1 Raposa do Vale': 0, '2 Coruja do Lago': 1 });
+  },
+
   async 'desfazer "Todas são outras cópias" volta o grupo inteiro'(open) {
     const t = await open();
     await t.start();
