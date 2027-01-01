@@ -1,7 +1,7 @@
 //! A tela da câmera: a carta em cima, e embaixo a pergunta que espera a pessoa ou, sem nenhuma, a
 //! carta que está sendo lida, com as que passaram.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use grimorio_core::{
     batch::{Batch as BankBatch, BatchCard, BatchId, Kept},
@@ -309,7 +309,12 @@ struct Again {
     answer: Option<Result<Reread, String>>,
     /// Se deu para copiar o que se leu, depois do toque.
     copied: Option<bool>,
+    /// A leitura nova não veio no tempo dela.
+    is_late: bool,
 }
+
+/// Quanto se espera pela leitura nova antes de pedir a carta: o dobro do prazo do leitor.
+const REREAD_WAIT: Duration = Duration::from_millis(2 * PATIENCE_MS);
 
 impl Again {
     /// O que se leu dela, se há o que copiar.
@@ -318,12 +323,26 @@ impl Again {
         Some(&*answer.report).filter(|report| !report.is_empty())
     }
 
+    /// A carta que a câmera ainda procura. Parada, ou já com outra carta, não se espera nada.
+    fn waited(&self, batch: &Batch, is_running: bool) -> Option<u32> {
+        let is_open = match &self.answer {
+            None => true,
+            Some(answer) => answer.as_ref().is_ok_and(|answer| answer.is_here),
+        };
+        let is_last = batch.current().is_some_and(|entry| entry.no == self.no);
+        (is_open && is_last && is_running && !self.is_late).then_some(self.no)
+    }
+
     fn text(&self, is_running: bool) -> String {
+        let is_gone = match &self.answer {
+            Some(Ok(answer)) => self.is_late || !answer.is_here,
+            _ => self.is_late,
+        };
         match (self.copied, &self.answer) {
             (Some(true), _) => "Copiei. Cole na conversa.".to_owned(),
             (Some(false), _) => "Não consegui copiar.".to_owned(),
             (_, Some(Err(why))) => format!("Não consegui ler de novo. {why}"),
-            (_, Some(Ok(answer))) if !answer.is_here => {
+            _ if is_gone => {
                 let first = if is_running {
                     "Mostre"
                 } else {
@@ -991,6 +1010,7 @@ impl Desk {
             no,
             answer: None,
             copied: None,
+            is_late: false,
         }));
         self.gesture(|batch| batch.refuse(no));
         let image = self.batch.try_update(|batch| batch.image_reread(no));
@@ -1875,6 +1895,38 @@ fn follow_answers(desk: Desk) {
     });
 }
 
+/// Pede a carta, se a leitura nova demora. Pausar, ler outra ou fechar a tela desfaz o relógio, e
+/// "Iniciar" o começa de novo.
+fn follow_reread(desk: Desk) {
+    let waited = Memo::new(move |_| {
+        let again = desk.again.read();
+        again
+            .as_ref()?
+            .waited(&desk.batch.read(), desk.is_running.get())
+    });
+    Effect::new(move |_| {
+        if waited.get().is_none() {
+            return;
+        }
+        let ask = move || {
+            desk.again.update(|again| {
+                if let Some(again) = again {
+                    again.is_late = true;
+                    if again.copied.is_none() {
+                        desk.said.set(again.text(true));
+                    }
+                }
+            });
+        };
+        let clock = set_timeout_with_handle(ask, REREAD_WAIT).ok();
+        on_cleanup(move || {
+            if let Some(clock) = clock {
+                clock.clear();
+            }
+        });
+    });
+}
+
 /// O aviso de que a leva é só um ensaio, por cima de tudo o que a tela mostrar.
 fn rehearsal(desk: Desk) -> impl IntoView {
     let text = "Ensaio: nada vai à coleção.";
@@ -1947,6 +1999,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     desk.ask_mode.on_closed(move || desk.asked.set(None));
     desk.more_mode.on_closed(move || desk.more.set(None));
     follow_answers(desk);
+    follow_reread(desk);
     batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
@@ -2070,4 +2123,70 @@ async fn prints(stores: &ScanStores, cards: &[BatchCard]) -> Result<Vec<Print>, 
 fn new_batch() -> String {
     let crypto = window().crypto();
     crypto.map_or_else(|_| "leva".to_owned(), |crypto| crypto.random_uuid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Again, Batch, Reread};
+
+    fn again(answer: Option<Result<Reread, String>>) -> Again {
+        Again {
+            no: 1,
+            answer,
+            copied: None,
+            is_late: false,
+        }
+    }
+
+    fn here(is_here: bool) -> Reread {
+        let report = String::new();
+        Reread { is_here, report }
+    }
+
+    /// Uma leva com as leituras dadas, a última na câmera.
+    fn batch(readings: &[u32]) -> Batch {
+        let mut batch = Batch::default();
+        for reading in readings {
+            batch.named(*reading, "Coruja do Lago".to_owned(), None);
+        }
+        batch
+    }
+
+    #[test]
+    fn the_clock_waits_only_for_the_card_that_should_come() {
+        let one = batch(&[1]);
+        for answer in [None, Some(Ok(here(true)))] {
+            assert_eq!(again(answer.clone()).waited(&one, true), Some(1));
+            // Parada, o tempo não corre.
+            assert_eq!(again(answer.clone()).waited(&one, false), None);
+            // Outra leitura já abriu.
+            assert_eq!(again(answer).waited(&batch(&[1, 2]), true), None);
+        }
+        // Já se pediu a carta, ou já se sabe que falhou.
+        for answer in [Some(Ok(here(false))), Some(Err("Erro.".to_owned()))] {
+            assert_eq!(again(answer).waited(&one, true), None);
+        }
+        let mut late = again(Some(Ok(here(true))));
+        late.is_late = true;
+        assert_eq!(late.waited(&one, true), None);
+    }
+
+    #[test]
+    fn what_is_late_asks_for_the_card() {
+        for answer in [None, Some(Ok(here(true))), Some(Ok(here(false)))] {
+            let mut again = again(answer.clone());
+            let is_here = answer != Some(Ok(here(false)));
+            assert_eq!(again.text(true) == "Lendo de novo…", is_here);
+            again.is_late = true;
+            assert_eq!(again.text(true), "Mostre a carta de novo.");
+            assert_eq!(
+                again.text(false),
+                "Toque em Iniciar e mostre a carta de novo."
+            );
+        }
+        // O erro que chega depois do tempo diz mais.
+        let mut failed = again(Some(Err("Erro.".to_owned())));
+        failed.is_late = true;
+        assert_eq!(failed.text(true), "Não consegui ler de novo. Erro.");
+    }
 }
