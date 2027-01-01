@@ -25,7 +25,7 @@ const CASES = {
     await t.title('Pronto para ler');
     await t.until('a pausa', `texto('.scan-hint').includes('Pausada')`);
     await t.start();
-    await t.title('Ponha a carta na moldura');
+    await t.title('Mostre uma carta');
     same('pedidos antes da carta', await t.asked(), ['status', 'open', 'start']);
     await t.read({ leu: 1, nome: 'Raposa do Vale' });
     await t.title('Raposa do Vale');
@@ -2345,14 +2345,14 @@ const CASES = {
     await t.read({ leu: 5, decisao: enter('Ponte Antiga', '201') });
     await t.says('✓ Entrou.');
     await t.tap('Ler de novo');
-    await t.says('Ponha a carta de novo na moldura.');
+    await t.says('Mostre a carta de novo.');
     await t.read({ leu: 6, decisao: enter('Espada', '7') });
     await t.says('✓ Entrou.');
     for (const [key, value] of [['falha', 'reread'], ['erro', 'Interrupted']]) await t.set(`banco-${key}`, value);
     await t.tap('Ler de novo');
     await t.says('Não consegui ler de novo.');
     await t.tap('Ler de novo');
-    await t.says('Ponha a carta de novo na moldura.');
+    await t.says('Mostre a carta de novo.');
     await t.will('o que ficou', t.kept, { '1 Coruja do Lago': 1, '2 Raposa do Vale': 0, '3 Raposa do Vale': 1, '5 Ponte Antiga': 0, '6 Espada': 0 });
   },
 
@@ -2546,8 +2546,18 @@ const CASES = {
         const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim', 'banco-falha': 'keep', 'banco-erro': 'NoSpace' } });
         await t.title('Pronto para ler');
         await shoot(t, `${name}-inicio`);
+        const scene = `document.querySelector('.scan-view')`;
+        const still = await t.place(scene);
         await t.start();
-        await t.read({ leu: 1, decisao: enter('Lobo da Neblina Que Nunca Dorme', '88') });
+        await t.title('Mostre uma carta');
+        await t.says('Não precisa encaixar na moldura: basta aparecer inteira e de perto.');
+        await shoot(t, `${name}-sem-carta`);
+        same(`${name}, a câmera`, await t.place(scene), still);
+        // O aviso de longe vem por cima, e a frase some na primeira carta.
+        await t.read({ aviso: 'TooFar' });
+        await t.until('o aviso de longe', `document.querySelector('.scan-advice').textContent === 'Aproxime a carta.'`);
+        await shoot(t, `${name}-sem-carta-longe`);
+        await t.read({ aviso: null }, { leu: 1, decisao: enter('Lobo da Neblina Que Nunca Dorme', '88') });
         await t.says('Não foi gravada.');
         await t.read({ leu: 2, decisao: enter('Ponte Antiga', '201') }, { leu: 3, nome: 'Raposa do Vale' });
         await t.says('Ainda não é certo. Lendo…');

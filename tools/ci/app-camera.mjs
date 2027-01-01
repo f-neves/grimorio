@@ -174,7 +174,7 @@ await prove(out, {
     const answer = await run(`__TAURI_INTERNALS__.invoke('camera_reread', { reading: 900001, refused: ['chk', '239'] })`);
     if (answer.is_here !== false || answer.report !== '') throw new Error(`respondeu ${JSON.stringify(answer)}`);
     await tap('Ler de novo');
-    await until('a tela não pediu a carta', async () => (await told()).includes('Ponha a carta de novo na moldura.'), 20_000);
+    await until('a tela não pediu a carta', async () => (await told()).includes('Mostre a carta de novo.'), 20_000);
     await copies(1);
     if (!holds()) throw new Error('a câmera fechou');
     if (!(await run(`!!button('Pausar')`))) throw new Error('a leitura parou');

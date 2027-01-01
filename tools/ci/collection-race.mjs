@@ -5072,7 +5072,27 @@ const importing = {
     const spoken = await t.run(`${mine}.map((line) => line.querySelector('.card-open').getAttribute('aria-label')).sort().join(' | ')`);
     expect('para quem ouve', true, spoken.includes('TST 8 · inglês') && spoken.includes('TST 8 · português'));
     await capture(t, 'idiomas');
+    // O filtro: só os idiomas que há, com o nome inteiro, junto com os outros filtros.
+    const list = (label) => `[...document.querySelectorAll('.filters .field-label')].find((one) => ui.text(one.querySelector('span')) === '${label}')?.querySelector('select')`;
+    const choose = (label, value) => t.run(`(() => { const one = ${list(label)}; one.value = '${value}'; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const seen = async (what, langs) => { await t.until(what, `${mine}.map((line) => ui.text(line.querySelector('.line-lang'))).sort().join() === '${langs}'`); };
+    await t.until('os filtros', `(ui.press('Filtros e ordem'), document.querySelector('.filters.open') !== null)`);
+    expect('os idiomas', 'Todos, inglês, português', await t.run(`[...${list('Idioma')}.options].map((one) => one.text).join(', ')`));
+    await choose('Idioma', 'pt');
+    await seen('só a portuguesa', 'PT');
+    expect('o botão dos filtros marcado', true, await t.run(`document.querySelector('.filter-button').classList.contains('marked')`));
+    expect('a lista fica no escolhido', 'pt', await t.run(`${list('Idioma')}.value`));
+    await capture(t, 'filtro-idioma');
+    await choose('Idioma', 'en');
+    await seen('só a inglesa', 'EN');
+    await choose('Edição', 'tst');
+    await seen('com a edição', 'EN');
+    await t.must('Limpar filtros');
+    await seen('as duas de novo', 'EN,PT');
+    expect('sem idioma', '', await t.run(`${list('Idioma')}.value`));
     await cleanUp(t, 'Bilíngue');
+    await t.until('de um idioma só, a lista some', `!(${list('Idioma')})`, 10_000);
+    await t.run(`ui.press('Filtros e ordem')`);
   },
   'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
     await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));
