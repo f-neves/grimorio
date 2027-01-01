@@ -325,11 +325,11 @@ impl Again {
             (_, Some(Err(why))) => format!("Não consegui ler de novo. {why}"),
             (_, Some(Ok(answer))) if !answer.is_here => {
                 let first = if is_running {
-                    "Ponha"
+                    "Mostre"
                 } else {
-                    "Toque em Iniciar e ponha"
+                    "Toque em Iniciar e mostre"
                 };
-                format!("{first} a carta de novo na moldura.")
+                format!("{first} a carta de novo.")
             }
             _ => "Lendo de novo…".to_owned(),
         }
@@ -1469,6 +1469,9 @@ fn current_text(desk: Desk) -> String {
             _ => told(entry, desk.has_card.get(), desk.access),
         },
         Some(entry) => told(entry, desk.has_card.get(), desk.access),
+        None if desk.is_running.get() => {
+            "Não precisa encaixar na moldura: basta aparecer inteira e de perto.".to_owned()
+        }
         None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
     }
 }
@@ -1485,7 +1488,7 @@ fn current_card(desk: Desk) -> AnyView {
         Some(entry) if entry.name.is_none() && entry.state.is_none() => "Vendo a carta".to_owned(),
         Some(entry) if entry.state == Some(CardState::Unread) => "Ainda não li o nome".to_owned(),
         Some(entry) => name_of(entry),
-        None if is_running.get() => "Ponha a carta na moldura".to_owned(),
+        None if is_running.get() => "Mostre uma carta".to_owned(),
         None => "Pronto para ler".to_owned(),
     };
     let text = move || current_text(desk);

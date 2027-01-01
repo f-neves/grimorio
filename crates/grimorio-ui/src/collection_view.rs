@@ -31,7 +31,7 @@ use crate::{
     filters::{color_buttons, flip, focus_search, mark_button},
     icons,
     images::{NORMAL, SMALL, card_image},
-    langs::{lang_name, short_lang},
+    langs::{LANGS, lang_name, short_lang},
     modal::Modal,
     parts::{Button, ButtonKind, EmptyState, ErrorState, Icon, Loading},
     row_window::{
@@ -1193,8 +1193,9 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
             Callback::new(move |()| {
                 marks.update(|marks| {
                     marks.only_pending = !marks.only_pending;
-                    // Carta sem edição não é de coleção nenhuma: os dois juntos não achariam nada.
-                    marks.set = None;
+                    // Carta sem edição não é de coleção nem de idioma nenhum: juntos, não achariam
+                    // nada.
+                    (marks.set, marks.lang) = (None, None);
                 });
             }),
             pending(totals).into_any(),
@@ -1204,6 +1205,7 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
         let marks = marks.read();
         filter.read().has_marks()
             || marks.set.is_some()
+            || marks.lang.is_some()
             || marks.only_for_trade
             || !marks.finishes.is_empty()
     };
@@ -1373,7 +1375,36 @@ fn mark_buttons(screen: Screen, kinds: &Kinds) -> AnyView {
     .into_any()
 }
 
-/// A edição e a etiqueta, entre as que há nas cartas.
+/// O idioma, entre os que há nas cartas. De um só, não há o que escolher.
+fn lang_choice(marks: RwSignal<Marks>, langs: &[String]) -> Option<AnyView> {
+    // Sem seguir a escolha: a lista refeita perderia o foco.
+    let chosen = marks.read_untracked().lang.clone();
+    if langs.len() < 2 && chosen.is_none() {
+        return None;
+    }
+    let has = |code: &str| langs.iter().any(|lang| lang == code);
+    // O escolhido fica na lista, mesmo que a última carta dele tenha saído.
+    let chosen = chosen.filter(|chosen| !has(chosen));
+    let langs = langs.iter().chain(&chosen);
+    let mut langs: Vec<_> = langs
+        .map(|code| (code.clone(), lang_name(code).to_owned()))
+        .collect();
+    langs.sort_by_key(|(code, _)| LANGS.iter().position(|(known, _)| known == code));
+    langs.insert(0, (String::new(), "Todos".to_owned()));
+    Some(choice(
+        "Idioma",
+        langs,
+        Signal::derive(move || marks.read().lang.clone().unwrap_or_default()),
+        Callback::new(move |lang: String| {
+            marks.update(|marks| {
+                marks.lang = Some(lang).filter(|lang| !lang.is_empty());
+                marks.only_pending &= marks.lang.is_none();
+            });
+        }),
+    ))
+}
+
+/// A edição, o idioma e a etiqueta, entre as que há nas cartas.
 fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
     let Screen {
         filter,
@@ -1428,6 +1459,7 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
             Signal::derive(move || marks.read().set.clone().unwrap_or_default()),
             Callback::new(choose_set),
         ),
+        lang_choice(marks, &kinds.langs),
         tags,
     )
         .into_any()
