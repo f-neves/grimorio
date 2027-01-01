@@ -2512,6 +2512,59 @@ const CASES = {
     await t.will('entre duas, nenhuma', image, '');
   },
 
+  async 'a mais provável se destaca com texto, e só quando o leitor diz'(open) {
+    const marked = (where) => `JSON.stringify([...document.querySelectorAll('${where} .scan-option')].map((one) => [one.classList.contains('likely'), one.textContent.includes('Mais provável')]))`;
+    const marks = (count, is) => JSON.stringify(Array.from({ length: count }, (_, at) => [is && at === 0, is && at === 0]));
+    const numbers = ['146', '149', '152', '153', '154', '155', '156', '157'];
+    const editions = [...numbers, '301'].map((number) => print('Raposa do Vale', number));
+    const many = (is_first_likely) => ({ ...decision({ AskPrint: { prints: editions.slice(0, 8), has_more: true } }), is_first_likely });
+    for (const [width, height] of [[360, 740], [740, 340], [1280, 800]]) {
+      for (const letter of [1, 2]) {
+        const name = `${width}x${height}-letra${letter}`;
+        const t = await open({ width, height, letter, storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+        const shown = async (is) => {
+          await t.check();
+          await t.until(`${name}, em "Conferir"`, `${marked('.scan-check')} === '${marks(3, is)}'`);
+          await t.says('Mais de 8 edições possíveis', '.scan-check');
+        };
+        await t.start();
+        await t.read({ leu: 1, decisao: many(true) });
+        await shown(true);
+        await shoot(t, `provavel-${name}-conferir`);
+        await t.ask('Raposa do Vale');
+        await t.until(`${name}, na pergunta`, `${marked('.scan-question')} === '${marks(8, true)}'`);
+        await t.says('Há outras: depois destas, em "Outra edição".', '.scan-question');
+        same(`${name}, nada vem marcado`, await t.run(`document.querySelectorAll('.scan-option[aria-pressed="true"], .scan-option[aria-checked="true"]').length`), 0);
+        same(`${name}, nada rola de lado`, await t.run('document.scrollingElement.scrollWidth <= innerWidth'), true);
+        await shoot(t, `provavel-${name}`);
+        same(`${name}, nada entrou`, await t.kept(), {});
+        // Em todas as edições a ordem é outra: nenhuma se destaca.
+        await t.tap('Outra edição');
+        await t.until(`${name}, todas`, `${marked('.scan-question')} === '${marks(9, false)}'`);
+        if (width !== 360) continue;
+        // Volta do banco com o destaque. O leitor recomeça a contar, e a resposta seguinte o tira.
+        await t.reload();
+        await shown(true);
+        await t.resume();
+        await t.read({ leu: 1, decisao: { ...doubt('Coruja do Lago', '12', '15'), is_first_likely: true } });
+        await t.will('o palpite', async () => (await t.card(2))?.is_likely, true);
+        await t.read({ leu: 1, decisao: doubt('Coruja do Lago', '12', '15') });
+        await t.will('sem palpite', async () => (await t.card(2)).is_likely, false);
+        await t.ask('Coruja do Lago');
+        same(`${name}, sem palpite`, await t.run(marked('.scan-question')), marks(2, false));
+        await shoot(t, `provavel-${name}-empate`);
+        // De uma só, o texto também diz.
+        await t.tap('Voltar', '.scan-question button');
+        await t.resume();
+        await t.read({ leu: 2, decisao: { ...doubt('Lobo da Neblina', '88'), is_first_likely: true } });
+        await t.check();
+        await t.until(`${name}, uma só`, `botao('Mais provável: ABC 88 · 2009')`);
+        await t.run(`botao('Mais provável: ABC 88 · 2009').scrollIntoView({ block: 'center' })`);
+        await shoot(t, `provavel-${name}-uma`);
+      }
+    }
+  },
+
   async 'a decisão que melhora depois da pergunta entra uma vez'(open) {
     const t = await open();
     await t.start();

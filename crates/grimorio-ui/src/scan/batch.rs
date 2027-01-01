@@ -344,13 +344,23 @@ impl Entry {
         is_of_reader && is_new
     }
 
-    /// A primeira das edições é a mais provável? Só aqui se decide se há palpite.
-    pub(super) fn is_first_likely(&self) -> bool {
-        // Entre várias, a resposta não diz se há um sinal a mais ou se empataram. E sem o nome lido
-        // pode não ser nenhuma delas.
-        let only = self.question().map(|asked| &asked.prints[..]);
-        matches!(only, Some([print]) if !self.is_other_lang(print))
-            && self.name.is_some()
+    /// Pode ser também uma que não está entre as opções.
+    pub(super) fn has_more(&self) -> bool {
+        self.read.has_more()
+    }
+
+    /// A primeira destas opções é a que o leitor deu como a mais provável? Só aqui se decide se há
+    /// palpite. Sem o nome lido, ou se ela não tem nenhum dos idiomas que a carta pode ter, pode não
+    /// ser nenhuma delas.
+    pub(super) fn is_first_likely(&self, choices: &[Entered]) -> bool {
+        let told = &self.read.told;
+        let likely = told.options.first().filter(|_| told.is_first_likely);
+        let shown = choices.first().map(|one| &one.print);
+        likely.zip(shown).is_some_and(|((set, number), print)| {
+            let mut langs = told.lang.iter().chain(&told.maybe_langs);
+            (set, number) == (&print.set, &print.number)
+                && langs.any(|lang| lang_id(print, lang).is_some())
+        }) && self.name.is_some()
             && !self.is_name_unread()
     }
 

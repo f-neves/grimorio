@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use super::{
     CardState, Entered, Out,
     batch::{Answer, Doubt, ENGLISH, Entry},
-    question::{lang_note, options, picture},
+    question::{LIKELY, lang_note, options, picture},
     steady::{Act, aim, aim_at, moved, steady, steady_button},
     view::{
         Desk, alias, code, detail, failed, finish_name, header, lang_name, name_of, undo_button,
@@ -90,8 +90,14 @@ fn answers(desk: Desk, entry: &Entry, doubt: Doubt, choices: &[Entered]) -> Vec<
             [only] => {
                 let label = code(&only.print);
                 let label = format!("{label} · {}", year(&only.print));
+                let is_likely = entry.is_first_likely(choices);
+                let label = if is_likely {
+                    format!("{LIKELY}: {label}")
+                } else {
+                    label
+                };
                 let act = Act::Pick(Box::new(only.clone()));
-                let pick = button(desk, entry, label, act, entry.is_first_likely());
+                let pick = button(desk, entry, label, act, is_likely);
                 vec![pick, see("Outra edição")]
             }
             _ => vec![see("Ver todas")],
@@ -124,7 +130,8 @@ fn known(entry: &Entry, doubt: Doubt, choices: &[Entered]) -> String {
         return String::new();
     };
     if own.is_none() && choices.iter().any(|one| one.print != entered.print) {
-        return format!("{} edições possíveis", choices.len());
+        let more = if entry.has_more() { "mais de " } else { "" };
+        return capital(&format!("{more}{} edições possíveis", choices.len()));
     }
     match doubt {
         Doubt::Lang => detail(&Entered {
@@ -183,6 +190,7 @@ fn line(desk: Desk, doubt: Doubt, entry: &Entry) -> AnyView {
     let other = (doubt == Doubt::Edition).then(|| lang_note(entry, &choices));
     let other = other.flatten().map(|note| view! { <p>{note}</p> });
     let failed = failed(entry, desk.access).map(|text| view! { <p>{text}</p> });
+    let is_likely = entry.is_first_likely(&choices);
     let first: Vec<_> = choices.into_iter().take(AT_HAND).collect();
     let tiles = is_many.then(|| {
         options(
@@ -190,7 +198,8 @@ fn line(desk: Desk, doubt: Doubt, entry: &Entry) -> AnyView {
             no,
             first,
             entry.is_name_unread() || entry.name.is_none(),
-            entry.is_first_likely(),
+            is_likely,
+            true,
         )
     });
     view! {

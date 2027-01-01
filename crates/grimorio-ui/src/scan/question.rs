@@ -555,7 +555,8 @@ fn edition(
     let batch = desk.batch.read_untracked();
     let entry = batch.get(no);
     let is_unread = entry.is_some_and(Entry::is_name_unread);
-    let is_likely = entry.is_some_and(Entry::is_first_likely);
+    let is_likely = entry.is_some_and(|entry| entry.is_first_likely(&choices));
+    let has_more = entry.is_some_and(Entry::has_more);
     let note = entry.and_then(|entry| lang_note(entry, &choices));
     drop(batch);
     let is_known = name.is_some() && !is_unread;
@@ -596,10 +597,15 @@ fn edition(
     }
     buttons.extend(postpone(desk, no));
     let note = note.map(|note| view! { <p>{note}</p> });
-    let text = view! { {note} {way_out} };
+    // O botão vem depois da lista, que com oito não cabe na tela.
+    let more = has_more && is_known && !choices.is_empty();
+    let more = more.then(|| view! { <p>"Há outras: depois destas, em \"Outra edição\"."</p> });
+    let text = view! { {note} {more} {way_out} };
+    // De uma só, o motivo está por baixo da pergunta.
+    let has_notes = asked.prints.len() > 1;
     // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
     let options = view! {
-        {options(desk, no, choices, !is_known, is_likely)}
+        {options(desk, no, choices, !is_known, is_likely, has_notes)}
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
         {move || clock_note(desk).map(|note| view! { <p class="scan-place">{note}</p> })}
@@ -687,7 +693,7 @@ fn every_print(
             };
             (
                 note.unwrap_or_else(|| "Toque na sua.".to_owned()),
-                options(desk, no, choices, false, false),
+                options(desk, no, choices, false, false, true),
             )
         }
     };
@@ -775,13 +781,18 @@ pub(super) fn picture_at(print: &Print) -> Option<String> {
     card_image(id?, SMALL, false)
 }
 
-/// As edições, cada uma um botão inteiro. Com `is_ranked`, a primeira é a mais provável.
+/// O que se diz da primeira opção quando o que se leu a aponta mais do que as outras.
+pub(super) const LIKELY: &str = "Mais provável";
+
+/// As edições, cada uma um botão inteiro. Com `is_likely`, a primeira é a mais provável. Com
+/// `has_notes`, cada uma diz o seu sinal de proxy.
 pub(super) fn options(
     desk: Desk,
     no: u32,
     choices: Vec<Entered>,
     has_names: bool,
-    is_ranked: bool,
+    is_likely: bool,
+    has_notes: bool,
 ) -> AnyView {
     if choices.is_empty() {
         return ().into_any();
@@ -790,9 +801,6 @@ pub(super) fn options(
     let is_shared = choices
         .iter()
         .all(|one| printed_name(&one.print) == first_name.as_deref());
-    // Com uma só, o motivo está por baixo da pergunta.
-    let has_notes = !is_ranked || choices.len() > 1;
-    let is_ranked = is_ranked && choices.len() > 1;
     let has_equals = choices.iter().enumerate().any(|(at, one)| {
         let mut rest = choices[at + 1..].iter();
         !has_names && rest.any(|other| face(one) == face(other))
@@ -805,7 +813,7 @@ pub(super) fn options(
     };
     let option = |(at, entered): (usize, Entered)| {
         let print = &entered.print;
-        let is_first = is_ranked && at == 0;
+        let is_first = is_likely && at == 0;
         let open = open(print);
         let lang = if open.is_empty() {
             lang_name(entered.lang.as_deref().unwrap_or(ENGLISH)).to_owned()
@@ -834,7 +842,7 @@ pub(super) fn options(
                 // Com o mesmo código e o mesmo número, é o que separa a promocional da comum.
                 {kind(print).map(|kind| view! { <b>{kind}</b> })}
                 {words}
-                {is_first.then(|| view! { <span class="scan-likely">"Mais provável"</span> })}
+                {is_first.then(|| view! { <span class="scan-likely">{LIKELY}</span> })}
             </span>
         };
         let class = if is_first {

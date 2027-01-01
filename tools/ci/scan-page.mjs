@@ -56,7 +56,7 @@ export const stored = (read) => read && {
   cards: read.cards.map((one) => ({
     no: one.no,
     rev: one.rev,
-    card: { name: one.name, copies: one.copies, auto: entered(one.auto), same_as: one.reading.same_as, defaults: one.reading.defaults, state: state(one) },
+    card: { name: one.name, copies: one.copies, auto: entered(one.auto), same_as: one.reading.same_as, defaults: one.reading.defaults, is_likely: !!one.reading.is_first_likely, state: state(one) },
   })),
 };
 
