@@ -190,3 +190,4 @@ pub struct ScanStores {
     /// A busca pelo nome, para a carta que o leitor não soube ou errou.
     pub cards: LoadCards,
 }
+// Ensaio do CI.
