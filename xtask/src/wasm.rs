@@ -103,6 +103,10 @@ use std::path::{Path, PathBuf};
 /// para o grupo, 23.700; "Mais opções", 15.800; e o cancelar, o desfazer e o "ler de novo" na leva e
 /// na câmera. Nenhum código veio de outro pedaço. O tipo de cada grupo, repetido por dentro da tela,
 /// custava 16.000 e saiu.
+/// E de 616.322 a 633.765 com a lanterna, o som e a vibração: os três botões, o que se diz ao tocar
+/// neles, a escolha guardada no aparelho e a conta de um aviso por carta.
+/// E a 654.286 com a imagem guardada das cartas em dúvida, corrigidas e relidas: o que se diz ao leitor
+/// de cada uma, e a contagem com o apagar, em "Esta leva".
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 117_000),
     ("grimorio-web-split-data", 501_000),
@@ -114,7 +118,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 624_000),
+    ("page-split-scan", 668_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_157_000),

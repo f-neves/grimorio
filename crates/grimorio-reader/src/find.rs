@@ -9,6 +9,8 @@ const SHAPE: f64 = 63.0 / 88.0;
 const SMALLEST: f64 = 0.06;
 /// Quanto a proporção pode fugir.
 const SLACK: f64 = 0.09;
+/// Quanto se põe em volta do quadro na segunda procura, em cada lado.
+const MARGIN: f64 = 0.08;
 /// O lado maior da imagem em que se procura.
 const SIDE: f64 = 640.0;
 
@@ -61,6 +63,28 @@ pub fn find_card(gray: &Image) -> Option<Quad> {
             )
         })
     })
+}
+
+/// O contorno da carta que encosta na borda do quadro: a mesma procura, com [`MARGIN`] de preto em
+/// volta. Os cantos podem cair um pouco fora do quadro.
+pub(crate) fn find_card_at_edge(gray: &Image) -> Option<Quad> {
+    let part = |side: usize| (side as f64 * MARGIN) as usize;
+    let (across, down) = (part(gray.width), part(gray.height));
+    let mut wide = Image::new(gray.width + 2 * across, gray.height + 2 * down, 1);
+    let lines = wide.data.chunks_exact_mut(gray.width + 2 * across);
+    for (to, from) in lines.skip(down).zip(gray.data.chunks_exact(gray.width)) {
+        to[across..][..gray.width].copy_from_slice(from);
+    }
+    let own = |p: Point| Point::new(p.x - across as f32, p.y - down as f32);
+    let card = find_card(&wide)?.map(own);
+    // Os quatro lados na borda são o próprio quadro, que tem quase a forma de uma carta.
+    let (right, low) = (gray.width as f32, gray.height as f32);
+    let near = low * 0.01;
+    let is_frame = card.iter().all(|p| {
+        let is_side = p.x.abs() < near || (p.x - right).abs() < near;
+        is_side && (p.y.abs() < near || (p.y - low).abs() < near)
+    });
+    (!is_frame).then_some(card)
 }
 
 /// A moldura da tela, para quando o contorno não aparece: `high` da altura, no centro.

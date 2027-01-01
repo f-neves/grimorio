@@ -5,9 +5,12 @@ use std::time::{Duration, Instant};
 use grimorio_core::scan::TextLine;
 use grimorio_frame::{RawFrame, RawPlane};
 use grimorio_reader::{
-    Fault, Frame, Image, Lane, Part, Plane, Reader, Shot, Turn, View, height_of, sharpness,
+    EdgeSearch, Fault, Frame, Image, Lane, Part, Plane, Reader, Shot, Turn, View, height_of,
+    sharpness,
 };
+use jpeg_encoder::{ColorType, Encoder};
 
+use crate::album::Photo;
 use crate::eye::{Fallible, Sight, ms};
 use crate::heard::Measure;
 
@@ -25,20 +28,40 @@ pub fn letters() -> String {
 pub struct Eyes {
     reader: Reader,
     lanes: [Lane; 2],
+    edge: EdgeSearch,
 }
 
-/// O que a linha da direita precisa do quadro.
+/// O quadro em cores, com o rodapé, de que a linha da direita precisa.
 #[derive(Debug)]
 pub struct Kept {
     image: Image,
     foot: Part,
 }
 
+/// Com menos do que isto as letras miúdas do rodapé começam a borrar.
+const QUALITY: u8 = 90;
+
+impl Photo for Kept {
+    fn jpeg(&self) -> Option<Vec<u8>> {
+        let sides = [self.image.width, self.image.height];
+        let [width, height] = sides.map(|side| u16::try_from(side).ok());
+        let mut jpeg = Vec::new();
+        Encoder::new(&mut jpeg, QUALITY)
+            .encode(&self.image.data, width?, height?, ColorType::Bgr)
+            .ok()?;
+        Some(jpeg)
+    }
+}
+
 impl Eyes {
     pub fn new(finder: Vec<u8>, reader: Vec<u8>, letters: &str) -> Fallible<Self> {
         let reader = Reader::new(finder, reader, letters).map_err(|error| failed(&error))?;
         let lanes = [Lane::new(1), Lane::new(1)];
-        Ok(Self { reader, lanes })
+        Ok(Self {
+            reader,
+            lanes,
+            edge: EdgeSearch::default(),
+        })
     }
 }
 
@@ -81,7 +104,9 @@ impl Sight for Eyes {
         measure.copying = took(frame.copying);
         measure.color = ms(start);
         let lanes = [&self.lanes[0], &self.lanes[1]];
-        let read = self.reader.read_split(&image, lanes, |_, _| {});
+        let read = self
+            .reader
+            .read_split(&image, lanes, &mut self.edge, |_, _| {});
         let read = read.map_err(|fault| failed(&fault))?;
         let (spot, name, foot) = (read.spot, read.name, read.foot);
         let gray = image.gray();
@@ -124,6 +149,18 @@ mod tests {
         let all: Vec<&str> = all.split('\n').collect();
         assert_eq!((all.len(), all[698]), (18708, "\u{2014}"));
         assert_eq!(&all[..3], ["!", "\"", "#"]);
+    }
+
+    #[test]
+    fn a_frame_becomes_a_jpeg() {
+        let of = |width| {
+            let image = Image::new(width, 32, 3);
+            let foot = Part::default();
+            Kept { image, foot }.jpeg()
+        };
+        let jpeg = of(48).unwrap_or_default();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
+        assert_eq!(of(70_000), None);
     }
 
     #[test]

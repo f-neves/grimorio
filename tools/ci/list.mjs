@@ -602,6 +602,7 @@ async function prove(browser, origin) {
   await saved('a edição trocada', deck(3, 2), less);
   const meta = `[...document.querySelectorAll('.deck-cards .card-row')].find((row) => row.textContent.includes('Opt')).querySelector('.card-meta').textContent`;
   expect('a edição é a da lista', true, (await run(meta)).includes('XLN'));
+  expect('e o idioma dela', true, /EN\s*inglês/.test(await run(meta)));
 
   await editTwo();
   await searchAgain();

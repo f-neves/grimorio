@@ -203,3 +203,9 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+--------------------------------------------------------------------------------
+
+A imagem das leituras guardadas é gravada com o jpeg-encoder
+(https://github.com/vstroebel/jpeg-encoder), sob a licença Apache 2.0, acima, e a do IJG:
+this software is based in part on the work of the Independent JPEG Group.

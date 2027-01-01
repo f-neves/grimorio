@@ -8,6 +8,8 @@
 )]
 
 #[cfg(any(feature = "scan", debug_assertions))]
+mod alerts;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod batch;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod card;
@@ -17,6 +19,8 @@ mod catalog;
 mod check;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod hunt;
+#[cfg(any(feature = "scan", debug_assertions))]
+mod images;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod list;
 #[cfg(any(feature = "scan", debug_assertions))]
@@ -39,6 +43,7 @@ use std::{pin::Pin, rc::Rc};
 use grimorio_core::{
     batch::BatchStore,
     collection::LocationId,
+    csv::CardFinish,
     print_index::PrintIndex,
     scan::{Decision, Limits, Print, ProxyMark},
     storage::Reply,
@@ -82,6 +87,10 @@ pub enum ReaderEvent {
         name: String,
         title: Option<String>,
     },
+    /// O número desta abertura da câmera, antes de qualquer leitura. Não se repete, nem com o aplicativo
+    /// fechado. Guarde-o com cada carta lida: [`CardReader::keep_image`] o pede de volta. A câmera que
+    /// parou sozinha e volta tem o mesmo.
+    Opened(u64),
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u32, from: u32 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).
@@ -102,6 +111,28 @@ pub enum ReaderEvent {
     /// Cada vez que a câmera liga, antes ou depois da resposta de [`CardReader::open`], e cada vez que
     /// o zoom muda. Não é de leitura nenhuma.
     Zoom(Zoom),
+    /// A lanterna está acesa? Vem cada vez que a câmera liga, antes ou depois da resposta de
+    /// [`CardReader::open`], e cada vez que muda, também quando é o aparelho que a apaga. `None` se ele
+    /// não tem lanterna. A pausa a apaga, e ela não acende sozinha na volta.
+    Torch(Option<bool>),
+}
+
+/// O aviso de uma carta. Os dois desligados não fazem nada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub what: SignalKind,
+    /// Cala no silencioso e no modo só vibrar.
+    pub has_sound: bool,
+    /// Só vibra se a resposta ao toque está ligada no Android.
+    pub has_vibration: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalKind {
+    /// Entrou na leva.
+    Entered,
+    /// Ficou para conferir.
+    ToCheck,
 }
 
 /// O zoom da câmera.
@@ -133,6 +164,50 @@ pub struct Reread {
     pub report: String,
 }
 
+/// Por que se guarda a imagem de uma leitura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepWhy {
+    /// A pessoa disse que era outra coisa.
+    Corrected,
+    /// A pessoa a mandou ler de novo.
+    Reread,
+    /// Foi para "Para conferir", respondida ou não.
+    Doubt,
+}
+
+/// O que a pessoa disse que a carta é. O que ela não disse fica vazio.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RightCard {
+    /// O nome em inglês.
+    pub name: String,
+    /// A edição e o número no Scryfall.
+    pub print: Option<(String, String)>,
+    pub lang: Option<String>,
+    pub finish: Option<CardFinish>,
+    pub is_proxy: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageKept {
+    Saved,
+    /// O leitor já não tem o quadro. Não é defeito, e a tela não precisa dizer.
+    NoFrame,
+    /// O limite encheu só com corrigidas e relidas: nada se guarda até a pessoa apagar.
+    Full,
+    /// O aparelho está com pouco espaço livre.
+    NoSpace,
+}
+
+/// As imagens guardadas no aparelho.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptImages {
+    /// As corrigidas e as relidas.
+    pub corrected: u32,
+    pub doubts: u32,
+    pub bytes: u64,
+    pub limit: u64,
+}
+
 /// Quem lê as cartas.
 pub trait CardReader {
     fn status(&self) -> StatusReply;
@@ -150,12 +225,33 @@ pub trait CardReader {
     /// Muda o zoom sem parar a leitura. O que valeu vem em [`ReaderEvent::Zoom`]. O leitor guarda a
     /// escolha para a próxima abertura. Com a câmera solta não faz nada.
     fn set_zoom(&self, zoom: f64);
+    /// Acende ou apaga a lanterna. O que valeu vem em [`ReaderEvent::Torch`]. Com a câmera solta não
+    /// faz nada.
+    fn set_torch(&self, is_on: bool);
+    /// Avisa de uma carta com som, vibração ou os dois. Uma vez por carta: quem chama conta.
+    fn signal(&self, signal: Signal);
     fn start(&self, limits: Limits);
     /// A pessoa recusou o que saiu desta leitura, tenha a carta entrado ou virado pergunta. O leitor a
     /// esquece: depois da resposta não vem mais nada dela, nem `Gone`. A impressão que tinha entrado
     /// não entra mais sozinha: se sair de novo, é pergunta. Tirar a carta da leva é de quem chama.
     /// Pedir de novo a mesma leitura dá a mesma resposta e não mexe na nova.
     fn reread(&self, reading: u32) -> Reply<Reread>;
+    /// Guarda no aparelho a imagem desta leitura, a do melhor quadro. A mesma leitura outra vez troca o
+    /// porquê e a resposta: diga sempre como a carta ficou, também depois de um Desfazer. `opening` é
+    /// a de quando a carta foi lida ([`ReaderEvent::Opened`]): se não é a de agora, a resposta é
+    /// `NoFrame`, e nada muda. Não atrapalha a leitura, nem quando falha.
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept>;
+    /// Apaga do aparelho a imagem desta leitura: a dúvida se resolveu sozinha, ou a correção se desfez.
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()>;
+    fn kept_images(&self) -> Reply<KeptImages>;
+    /// Apaga todas, e diz o que sobrou. Quem confirma com a pessoa é a tela.
+    fn delete_images(&self) -> Reply<KeptImages>;
     fn pause(&self);
     /// Larga a câmera. Depois disto nada mais chega a quem ouvia.
     fn close(&self);

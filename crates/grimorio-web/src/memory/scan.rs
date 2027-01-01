@@ -7,6 +7,7 @@
 //! - `{"leu":1,"proxy":{...}}`: um sinal de proxy à parte da decisão, um `ProxyMark`;
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
+//! - `{"lanterna":true}`, `{"lanterna":false}` ou `{"lanterna":null}`: se ela está acesa, ou se não há;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
 //!
 //! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
@@ -14,6 +15,7 @@
 //! Lê do `sessionStorage`:
 //!
 //! - `leitor-estado`: `pergunta`, `negada`, `sem-camera`, `ocupada` ou, sem nada, pronto;
+//! - `leitor-imagem`: `Full`, `NoSpace` ou `NoFrame`, o que ele responde ao pedido de guardar uma imagem;
 //! - `leitor-edicoes`, uma lista de `Print`: o índice em que se procuram todas as edições, com a
 //!   espera de `leitor-espera`, em ms;
 //! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `start_batch`, `set_defaults`, `places`, `keep`, `close_batch` e, do
@@ -36,6 +38,10 @@
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-abertura`: o número da última abertura da câmera, que só cresce;
+//! - `leitor-lanterna`: o que se pediu dela por último, `true` ou `false`;
+//! - `leitor-imagens`: as imagens guardadas, por leitura, como `{"3":{"why":"Corrected","right":"Raposa ABC 146"}}`;
+//! - `leitor-sinais`: os avisos pedidos, em ordem, como `Entered:som`, `ToCheck:vibra` ou `Entered:som+vibra`;
 //! - `leitor-lugar`: o último lugar da câmera que ela disse;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leitor-vistas`: as impressões que ele já contou, o resto do índice em que se relê a leva;
@@ -65,8 +71,8 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
-    StatusReply, Zoom,
+    Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
+    ReaderStatus, Reread, RightCard, ScanStores, Signal, StatusReply, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -222,6 +228,9 @@ fn parse(text: &str) -> Option<ReaderEvent> {
             choices: choices.iter().filter_map(Value::as_f64).collect(),
         }));
     }
+    if let Some(torch) = event.get("lanterna") {
+        return Some(ReaderEvent::Torch(torch.as_bool()));
+    }
     let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
@@ -295,6 +304,25 @@ impl MemoryReader {
     }
 }
 
+/// O número da última abertura da câmera.
+const OPENING_NO: &str = "leitor-abertura";
+
+fn opening_no() -> u64 {
+    let no = read(OPENING_NO).and_then(|no| no.parse().ok());
+    no.unwrap_or_default()
+}
+
+type Images = serde_json::Map<String, Value>;
+
+fn images() -> Images {
+    let images = read("leitor-imagens").and_then(|images| from_str(&images).ok());
+    images.unwrap_or_default()
+}
+
+fn write_images(images: &Images) {
+    write("leitor-imagens", &to_string(images).unwrap_or_default());
+}
+
 fn note(what: &str) {
     let mut asked = read(ASKED).unwrap_or_default();
     asked.push_str(what);
@@ -353,7 +381,12 @@ impl CardReader for MemoryReader {
         note("open");
         draw(Some(area));
         self.is_open.set(true);
-        Box::pin(ready(status()))
+        write(OPENING_NO, &(opening_no() + 1).to_string());
+        let reader = self.clone();
+        Box::pin(async move {
+            reader.tell(ReaderEvent::Opened(opening_no()));
+            status()
+        })
     }
 
     fn set_area(&self, area: Area) {
@@ -364,6 +397,78 @@ impl CardReader for MemoryReader {
     fn focus(&self, at: [f64; 2]) {
         note("focus");
         write("leitor-foco", &to_string(&at).unwrap_or_default());
+    }
+
+    /// Só acende quando o roteiro o diz.
+    fn set_torch(&self, is_on: bool) {
+        write("leitor-lanterna", &is_on.to_string());
+    }
+
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept> {
+        let kept = match read("leitor-imagem").as_deref() {
+            Some("Full") => ImageKept::Full,
+            Some("NoSpace") => ImageKept::NoSpace,
+            Some("NoFrame") => ImageKept::NoFrame,
+            _ if opening != opening_no() => ImageKept::NoFrame,
+            _ => ImageKept::Saved,
+        };
+        if kept == ImageKept::Saved {
+            let right = right.map(|right| {
+                let print = right.print.map(|(set, number)| format!("{set} {number}"));
+                let words = [Some(right.name), print, right.lang];
+                words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+            });
+            let mut all = images();
+            let note = serde_json::json!({ "why": format!("{why:?}"), "right": right });
+            all.insert(reading.to_string(), note);
+            write_images(&all);
+        }
+        Box::pin(ready(Ok(kept)))
+    }
+
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()> {
+        if opening == opening_no() {
+            let mut all = images();
+            all.remove(&reading.to_string());
+            write_images(&all);
+        }
+        Box::pin(ready(Ok(())))
+    }
+
+    fn kept_images(&self) -> Reply<KeptImages> {
+        let (doubts, corrected): (Vec<_>, Vec<_>) = images()
+            .into_iter()
+            .partition(|(_, note)| note.get("why").and_then(Value::as_str) == Some("Doubt"));
+        let [corrected, doubts] =
+            [corrected, doubts].map(|all| u32::try_from(all.len()).unwrap_or(u32::MAX));
+        Box::pin(ready(Ok(KeptImages {
+            corrected,
+            doubts,
+            bytes: u64::from(corrected + doubts) * 450_000,
+            limit: 100_000_000,
+        })))
+    }
+
+    fn delete_images(&self) -> Reply<KeptImages> {
+        write_images(&Images::new());
+        self.kept_images()
+    }
+
+    fn signal(&self, signal: Signal) {
+        let ways = [(signal.has_sound, "som"), (signal.has_vibration, "vibra")];
+        let ways = ways.into_iter().filter(|(is_on, _)| *is_on);
+        let ways: Vec<_> = ways.map(|(_, way)| way).collect();
+        let told = read("leitor-sinais").unwrap_or_default();
+        write(
+            "leitor-sinais",
+            &format!("{told}{:?}:{} ", signal.what, ways.join("+")),
+        );
     }
 
     /// O zoom vale já, com os do S21 FE.

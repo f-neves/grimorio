@@ -1591,6 +1591,110 @@ const CASES = {
     }
   },
 
+  async 'a imagem fica das que se conferiu, corrigiu ou releu, e a pessoa apaga todas'(open) {
+    const editions = [print('Raposa do Vale', '146'), print('Raposa do Vale', '149')];
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+    const images = async () => Object.fromEntries(Object.entries(JSON.parse(await t.run(`sessionStorage.getItem('leitor-imagens') ?? '{}'`))).map(([no, { why, right }]) => [no, right ? `${why} ${right}` : why]));
+    const terms = async () => { await t.tap('Pausar'); await sleep(SETTLED); await t.quick(`document.querySelector('.scan-strip')`); await t.says('Esta leva', 'h1'); };
+    await t.start();
+    // A que entrou certa não se guarda.
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou. ABC 146');
+    same('a certa', await images(), {});
+    // Corrigida, fica com o que a pessoa disse. Desfeita, sai.
+    const fix = async () => { await t.more(); await t.tap('Outra edição'); await t.option(1); };
+    await fix();
+    await t.will('a corrigida', images, { 1: 'Corrected Raposa do Vale abc 149 en' });
+    await t.resume();
+    await t.tap('Desfazer');
+    await t.will('desfeita', images, {});
+    // A dúvida fica, com a resposta ou sem ela.
+    await t.read({ saiu: 1 }, { leu: 2, decisao: doubt('Coruja do Lago', '12', '15') });
+    await t.waits(1);
+    await t.will('a dúvida', images, { 2: 'Doubt' });
+    await t.ask('Coruja do Lago');
+    await t.option(1);
+    await t.will('respondida', images, { 2: 'Doubt Coruja do Lago abc 15 en' });
+    await t.resume();
+    // A que o leitor resolve sozinho sai.
+    await t.read({ saiu: 2 }, { leu: 3, decisao: doubt('Ponte Antiga', '201', '202') });
+    await t.waits(1);
+    await t.will('outra dúvida', async () => Object.keys(await images()), ['2', '3']);
+    await t.read({ leu: 3, decisao: enter('Ponte Antiga', '201') });
+    await t.waits(0);
+    await t.will('resolvida', async () => Object.keys(await images()), ['2']);
+    await t.tap('Ler de novo');
+    await t.will('relida', async () => (await images())[3], 'Reread');
+    // Cheio: diz uma vez, e a leitura segue.
+    await t.set('leitor-imagem', 'Full');
+    await t.read({ leu: 4, decisao: doubt('Guardião da Ponte', '10', '11') });
+    await t.until('o espaço', `document.querySelector('.scan-advice').textContent.startsWith('O espaço das imagens encheu.')`);
+    await t.until('e some', `!document.querySelector('.scan-advice').textContent`);
+    await t.read({ saiu: 4 }, { leu: 5, decisao: doubt('Espada', '80', '81') });
+    await t.waits(2);
+    await sleep(300);
+    same('uma vez só', await t.run(`document.querySelector('.scan-advice').textContent`), '');
+    await t.set('leitor-imagem', '');
+    await terms();
+    await t.says('Corrigidas ou relidas: 1. Em dúvida: 1. Ocupam 0,9 de 100 MB.', '.scan-images [role="status"]');
+    await t.run(`document.querySelector('.scan-images').scrollIntoView({ block: 'end' })`);
+    await shoot(t, 'imagens');
+    // O toque que sobra não apaga.
+    await sleep(SETTLED);
+    await t.quick(`botao('Apagar as imagens')`);
+    await t.quick(`botao('Não apagar') ?? botao('Apagar as imagens')`);
+    await t.until('a pergunta', `botao('Apagar todas') || botao('Apagar as imagens')`);
+    same('ainda há', Object.keys(await images()).length, 2);
+    if (!(await t.run(`!!botao('Apagar todas')`))) await t.tap('Apagar as imagens');
+    await t.until('a pergunta', `botao('Apagar todas')`);
+    await shoot(t, 'imagens-apagar');
+    await t.tap('Apagar todas');
+    await t.says('Nenhuma imagem guardada.', '.scan-images [role="status"]');
+    same('nenhuma', await images(), {});
+    await t.until('sem botão', `!botao('Apagar as imagens') && !botao('Apagar todas')`);
+  },
+
+  async 'as imagens cabem na tela, com o que faltou de espaço e a pergunta'(open) {
+    for (const [name, width, height, letter] of [['360', 360, 740, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['desktop', 1280, 800, 1]]) {
+      const t = await open({ width, height, letter });
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      await t.start();
+      const view = await t.place(`document.querySelector('.scan-view')`);
+      let reading = 0;
+      for (const [answer, text] of [['Full', 'O espaço das imagens encheu.'], ['NoSpace', 'O celular está com pouco espaço']]) {
+        await t.set('leitor-imagem', answer);
+        reading += 1;
+        await t.read({ leu: reading, decisao: doubt(`Carta ${reading}`, '10', '11') });
+        await t.until(answer, `document.querySelector('.scan-advice').textContent.startsWith(${JSON.stringify(text)}) && document.querySelector('.scan-advice').textContent`);
+        await shoot(t, `imagens-${name}-${answer}`);
+        same(`${name}, ${answer}: a câmera`, await t.place(`document.querySelector('.scan-view')`), view);
+        await t.read({ saiu: reading });
+        await t.until('some', `!document.querySelector('.scan-advice').textContent`);
+      }
+      await t.set('leitor-imagem', '');
+      await t.read({ leu: 3, decisao: doubt('Coruja do Lago', '12', '15') });
+      await t.waits(3);
+      await t.tap('Pausar');
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-strip')`);
+      await t.says('Esta leva', 'h1');
+      const fits = async (label) => {
+        const wrong = await t.run(`(() => { const last = document.querySelector('.scan-images'); last.scrollIntoView({ block: 'end' });
+          const wide = document.documentElement.scrollWidth > innerWidth || last.scrollWidth > last.clientWidth;
+          const small = [...last.querySelectorAll('button')].filter((one) => { const box = one.getBoundingClientRect(); return box.height < 40 || box.left < 0 || box.right > innerWidth; });
+          return [wide && 'largo demais', ...small.map((one) => one.textContent)].filter(Boolean).join('; '); })()`);
+        if (wrong) throw new Error(`${name}, ${label}: ${wrong}`);
+        await shoot(t, `imagens-${name}-${label}`);
+      };
+      await t.until('a contagem', `document.querySelector('.scan-images [role="status"]')?.textContent.startsWith('Corrigidas ou relidas: 0. Em dúvida: 1.')`);
+      await fits('contagem');
+      await t.tap('Apagar as imagens');
+      await t.until('a pergunta', `botao('Apagar todas')`);
+      await sleep(200);
+      await fits('apagar');
+    }
+  },
+
   async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {
     const t = await open();
     await t.start();
@@ -2361,6 +2465,26 @@ const CASES = {
     await shoot(t, 'outro-idioma');
     await t.answer('Raposa do Vale', 'ABC 146 · 2009');
     await t.will('em inglês', async () => (await t.card(1)).state.In?.lang, 'en');
+  },
+
+  async 'a imagem da carta fica ao lado do nome, e nada anda quando ela vem'(open) {
+    const t = await open();
+    await t.start();
+    const image = () => t.run(`document.querySelector('.scan-card .scan-thumb img')?.src ?? ''`);
+    const title = () => t.place(`document.querySelector('.scan-card h2')`);
+    const button = () => t.place(`document.querySelector('.scan-main')`);
+    await t.read({ leu: 1, nome: 'Raposa do Vale' });
+    await t.until('o nome', `document.querySelector('.scan-card h2').textContent === 'Raposa do Vale'`);
+    const before = [await title(), await button()];
+    await t.will('ainda sem imagem', image, '');
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.until('a imagem', `document.querySelector('.scan-card .scan-thumb img')?.src.startsWith('https://cards.scryfall.io/')`);
+    await t.will('nada andou', async () => [await title(), await button()], before);
+    await shoot(t, 'imagem-na-camera');
+    // Entre duas edições, a imagem de uma delas passaria por palpite.
+    await t.read({ leu: 2, decisao: doubt('Coruja do Lago', '12', '15') });
+    await t.until('a outra', `document.querySelector('.scan-card h2').textContent === 'Coruja do Lago'`);
+    await t.will('entre duas, nenhuma', image, '');
   },
 
   async 'a decisão que melhora depois da pergunta entra uma vez'(open) {
