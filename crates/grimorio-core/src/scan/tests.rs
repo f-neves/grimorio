@@ -1411,10 +1411,14 @@ mod codeless {
         ];
         let sets = ["onb", "onc", "ond", "one", "onf", "ong", "onh", "oni"];
         prints_of.extend(sets.map(|set| old(13, set, "119", "1999-10-04", Some(350))));
+        // Um número igual noutra edição também; se o total dela é outro, não.
+        prints_of.push(old(13, "onj", "149", "1999-10-04", Some(350)));
+        prints_of.push(old(13, "onk", "149", "1999-10-04", Some(249)));
         let index = with(prints_of, "2026-01-01");
         let decision = read(&index, &[("War Hammer", LINE)], &limits());
         assert_eq!(decision.why, Why::NearPrinting);
-        assert_eq!(prints(&decision)[..3], ["ona 149", "ona 149★", "onb 119"]);
+        let first = ["ona 149", "ona 149★", "onj 149", "onb 119"];
+        assert_eq!(prints(&decision)[..4], first);
     }
 
     #[test]

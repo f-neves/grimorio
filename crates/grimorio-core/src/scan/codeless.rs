@@ -115,13 +115,16 @@ fn by_number(
     });
     let mut near: Vec<_> = near.cloned().collect();
     if !near.is_empty() {
-        // A foil "188★" traz o mesmo 188 impresso, e a lista não pode deixá-la de fora.
-        let same = all.iter().filter(|other| {
-            let is_place = other.printed_set == print.printed_set
-                && other.printed_number == print.printed_number;
-            is_place && other.key() != print.key()
-        });
-        near.splice(0..0, same.cloned());
+        // As do número lido, da mais nova à mais velha, vão na frente das vizinhas: um terreno tem uma
+        // dúzia de vizinhas, e a foil "188★", que traz o mesmo 188 impresso, sumiria da lista.
+        let is_same = |other: &&Print| {
+            other.printed_number == *number
+                && other.key() != print.key()
+                && other.printed_total.is_none_or(|other| other == total)
+        };
+        let mut same: Vec<_> = all.iter().filter(is_same).cloned().collect();
+        same.sort_by(|one, other| other.released_at.cmp(&one.released_at));
+        near.splice(0..0, same);
         return Some(ask(limits, Why::NearPrinting, print, &near, all));
     }
     // Também a pergunta do acabamento, que já dá a edição como certa.
