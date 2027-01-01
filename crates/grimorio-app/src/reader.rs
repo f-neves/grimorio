@@ -15,8 +15,8 @@ use grimorio_core::scan::{Limits, Outcome, Print};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
-    Area, CardReader, CardSignal, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread,
-    ScanStores, SignalKind, StatusReply, Zoom,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores, Signal,
+    SignalKind, StatusReply, Zoom,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
@@ -116,8 +116,8 @@ struct Torch {
 }
 
 #[derive(Serialize)]
-struct Sign {
-    what: &'static str,
+struct Alert {
+    what: heard::SignalKind,
     has_sound: bool,
     has_vibration: bool,
 }
@@ -218,6 +218,7 @@ impl Reader {
                 start,
                 choices,
             }),
+            Heard::Torch(is_on) => ReaderEvent::Torch(is_on),
             Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
                 reading: number(reading),
                 mark,
@@ -351,17 +352,17 @@ impl CardReader for Reader {
         order("camera_torch", &args(&Torch { is_on }));
     }
 
-    fn signal(&self, signal: CardSignal) {
+    fn signal(&self, signal: Signal) {
         let what = match signal.what {
-            SignalKind::Entered => "entered",
-            SignalKind::ToCheck => "to_check",
+            SignalKind::Entered => heard::SignalKind::Entered,
+            SignalKind::ToCheck => heard::SignalKind::ToCheck,
         };
-        let sign = Sign {
+        let alert = Alert {
             what,
             has_sound: signal.has_sound,
             has_vibration: signal.has_vibration,
         };
-        order("camera_signal", &args(&sign));
+        order("camera_signal", &args(&alert));
     }
 
     fn start(&self, limits: Limits) {

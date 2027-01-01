@@ -31,6 +31,8 @@ pub enum Heard {
     Stopped(String),
     /// Cada vez que a câmera liga, e cada vez que o zoom muda.
     Zoom(Zoom),
+    /// A lanterna está acesa? Cada vez que a câmera liga, e cada vez que muda. `None` se não há.
+    Torch(Option<bool>),
     // Estes dois são da tela de medida, que é outra página: o código que os lê não vai na do aplicativo.
     /// Quantos milissegundos se passaram da chegada do primeiro quadro da carta à última palavra sobre
     /// ela, só na tela de medida.
@@ -45,6 +47,13 @@ pub enum Heard {
 pub enum Hint {
     TooFar,
     TwoCards,
+}
+
+/// De que carta se avisa com som ou vibração.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignalKind {
+    Entered,
+    ToCheck,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

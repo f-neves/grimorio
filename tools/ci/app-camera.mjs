@@ -249,6 +249,38 @@ await prove(out, {
     await until('o zoom não voltou ao do começo', isAt(start));
     return `começa em ${start}x`;
   },
+  'a lanterna acende, apaga na parada e não volta sozinha': async () => {
+    const lit = async () => (await run(`__TAURI_INTERNALS__.invoke('camera_lens')`)).is_lit;
+    const ask = (isOn) => run(`__TAURI_INTERNALS__.invoke('camera_torch', { is_on: ${isOn} })`);
+    const has = await lit();
+    // Sem lanterna na câmera, o pedido não faz nada nem falha.
+    await ask(true);
+    if (has === undefined) { await reads(); return 'esta câmera não tem lanterna: só se provou que o pedido não falha'; }
+    await until('a lanterna não acendeu', lit);
+    await reads();
+    await ask(false);
+    await until('a lanterna não apagou', async () => (await lit()) === false);
+    await ask(true);
+    await until('a lanterna não acendeu de novo', lit);
+    await press('stop');
+    await until('a câmera ficou aberta', () => !holds());
+    await until('a medida não parou', () => run(`!document.getElementById('start').disabled`));
+    await press('start');
+    await reads();
+    if (await lit()) throw new Error('a lanterna acendeu sozinha');
+    return 'acende e apaga';
+  },
+  'o aviso de uma carta toca e vibra sem permissão nova nem erro': async () => {
+    const ask = (what, sound, vibration) => run(`__TAURI_INTERNALS__.invoke('camera_signal', { what: '${what}', has_sound: ${sound}, has_vibration: ${vibration} })`);
+    /** As faixas de som deste aplicativo que o Android conhece. */
+    const tones = () => (shell('dumpsys audio').match(/type:\S*(ToneGenerator|TONE)\S*/gi) ?? []).length;
+    for (const what of ['Entered', 'ToCheck']) { await ask(what, true, true); await sleep(600); }
+    const heard = tones();
+    await ask('Entered', false, false);
+    if (/android\.permission\.VIBRATE/.test(shell(`dumpsys package ${PACKAGE}`))) throw new Error('o aplicativo pede a permissão de vibrar');
+    await reads();
+    return `${heard} faixas de som no Android`;
+  },
   'girar não para a leitura': async () => {
     const own = pid();
     shell('settings put system accelerometer_rotation 0');

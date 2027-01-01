@@ -7,6 +7,7 @@
 //! - `{"leu":1,"proxy":{...}}`: um sinal de proxy à parte da decisão, um `ProxyMark`;
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
+//! - `{"lanterna":true}`, `{"lanterna":false}` ou `{"lanterna":null}`: se ela está acesa, ou se não há;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
 //!
 //! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
@@ -36,6 +37,8 @@
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-lanterna`: o que se pediu dela por último, `true` ou `false`;
+//! - `leitor-sinais`: os avisos pedidos, em ordem, como `Entered:som`, `ToCheck:vibra` ou `Entered:som+vibra`;
 //! - `leitor-lugar`: o último lugar da câmera que ela disse;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leitor-vistas`: as impressões que ele já contou, o resto do índice em que se relê a leva;
@@ -65,8 +68,8 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, CardSignal, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread,
-    ScanStores, StatusReply, Zoom,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores, Signal,
+    StatusReply, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -369,6 +372,20 @@ impl CardReader for MemoryReader {
         write("leitor-foco", &to_string(&at).unwrap_or_default());
     }
 
+    /// Só acende quando o roteiro o diz.
+    fn set_torch(&self, is_on: bool) {
+        write("leitor-lanterna", &is_on.to_string());
+    }
+
+    fn signal(&self, signal: Signal) {
+        let ways = [(signal.has_sound, "som"), (signal.has_vibration, "vibra")];
+        let ways = ways.into_iter().filter(|(is_on, _)| *is_on);
+        let ways: Vec<_> = ways.map(|(_, way)| way).collect();
+        let mut told = read("leitor-sinais").unwrap_or_default();
+        told.push_str(&format!("{:?}:{} ", signal.what, ways.join("+")));
+        write("leitor-sinais", &told);
+    }
+
     /// O zoom vale já, com os do S21 FE.
     fn set_zoom(&self, zoom: f64) {
         note("set_zoom");
@@ -378,23 +395,6 @@ impl CardReader for MemoryReader {
             start: 1.5,
             choices: vec![1.0, 1.5, 2.0, 3.0],
         }));
-    }
-
-    fn set_torch(&self, is_on: bool) {
-        note(&format!("set_torch:{is_on}"));
-        self.tell(ReaderEvent::Torch(Some(is_on)));
-    }
-
-    /// `leitor-avisos` diz quais, na ordem: a carta, o som e a vibração.
-    fn signal(&self, signal: CardSignal) {
-        let CardSignal {
-            what,
-            has_sound,
-            has_vibration,
-        } = signal;
-        let mut all = read("leitor-avisos").unwrap_or_default();
-        all.push_str(&format!("{what:?}:{has_sound}:{has_vibration} "));
-        write("leitor-avisos", &all);
     }
 
     fn start(&self, limits: Limits) {

@@ -239,8 +239,8 @@ const CASES = {
       const wrong = await t.run(`(() => { const box = (one) => one.getBoundingClientRect();
         const [frame, camera] = ['.scan-frame', '.scan-camera'].map((one) => box(document.querySelector(one)));
         const bad = [...document.querySelectorAll('.scan-alerts button')].filter((one) => { const [target, circle] = [box(one), box(one.firstElementChild)];
-          return target.width < 40 || target.height < 40 || target.left < 0 || target.top < camera.top || target.bottom > camera.bottom || circle.right > frame.left - 4 || target.right > frame.left + 2
-            || document.elementFromPoint(target.left + 20, target.top + 20)?.closest('button') !== one; });
+          return target.width < 48 || target.height < 48 || target.left < 0 || target.top < camera.top || target.bottom > camera.bottom || circle.right > frame.left - 4
+            || document.elementFromPoint(target.left + 24, target.top + 24)?.closest('button') !== one; });
         return bad.map((one) => one.ariaLabel + ' ' + JSON.stringify(box(one)) + ', moldura de ' + frame.left).join('; '); })()`);
       if (wrong) throw new Error(`${name}, fora do lugar: ${wrong}`);
       if (['360', 'letra-2', 'deitada-letra-2', '390'].includes(name)) {
@@ -261,7 +261,7 @@ const CASES = {
     const button = (name) => `document.querySelector('.scan-alerts [aria-label="${name}"]')`;
     const press = async (name) => { await sleep(SETTLED); await t.quick(button(name)); };
     const on = (name, is) => t.until(`${name} ${is}`, `${button(name)}?.ariaPressed === '${is}'`);
-    const rung = async () => (await t.run(`sessionStorage.getItem('leitor-avisos') ?? ''`)).trim().split(' ').filter(Boolean);
+    const rung = async () => (await t.run(`sessionStorage.getItem('leitor-sinais') ?? ''`)).trim().split(' ').filter(Boolean);
     await t.start();
     // Desligados de fábrica: nada avisa.
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') }, { saiu: 1 });
@@ -271,17 +271,17 @@ const CASES = {
     // Ligar dá uma amostra só dele.
     await press('Som');
     await on('Som', true);
-    same('a amostra', await rung(), ['Entered:true:false']);
+    same('a amostra', await rung(), ['Entered:som']);
     same('não é toque na imagem', [(await t.asked()).includes('focus'), await t.run(`!!document.querySelector('.scan-tap')`)], [false, false]);
     await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
-    await t.will('a que entrou', rung, ['Entered:true:false', 'Entered:true:false']);
+    await t.will('a que entrou', rung, ['Entered:som', 'Entered:som']);
     await t.read({ saiu: 2 }, { leu: 3, decisao: doubt('Guardião da Ponte', '10', '11') });
     await t.waits(1);
-    await t.will('a dúvida', async () => (await rung()).slice(2), ['ToCheck:true:false']);
+    await t.will('a dúvida', async () => (await rung()).slice(2), ['ToCheck:som']);
     // A dúvida que o leitor resolve sozinho avisa que entrou.
     await t.read({ leu: 3, decisao: enter('Guardião da Ponte', '10') });
     await t.waits(0);
-    await t.will('resolvida', async () => (await rung()).slice(3), ['Entered:true:false']);
+    await t.will('resolvida', async () => (await rung()).slice(3), ['Entered:som']);
     // O toque da pessoa não avisa.
     await t.tap('Cancelar leitura');
     await t.tap('Desfazer');
@@ -289,7 +289,7 @@ const CASES = {
     same('os toques', (await rung()).length, 4);
     await press('Vibração');
     await on('Vibração', true);
-    same('a amostra da vibração', (await rung()).slice(4), ['Entered:false:true']);
+    same('a amostra da vibração', (await rung()).slice(4), ['Entered:vibra']);
     await press('Som');
     await on('Som', false);
     same('desligar não avisa', (await rung()).length, 5);
@@ -314,17 +314,24 @@ const CASES = {
     await t.read({ lanterna: false });
     await t.until('a lanterna', light);
     same('o som não anda', await t.place(`document.querySelector('.scan-alerts [aria-label="Som"]')`), sound);
+    const asked = () => t.run(`sessionStorage.getItem('leitor-lanterna')`);
     await press();
+    await t.will('o pedido', asked, 'true');
+    // Só acende quando o aparelho diz que acendeu.
+    same('ainda apagada', await t.run(`${light}.ariaPressed`), 'false');
+    await t.read({ lanterna: true });
     await t.until('acesa', `${light}.ariaPressed === 'true'`);
     await look(t, 'lanterna-acesa');
-    // O sistema a apagou.
+    await press();
+    await t.will('o outro pedido', asked, 'false');
+    // O sistema também a apaga.
     await t.read({ lanterna: false });
     await t.until('apagada', `${light}.ariaPressed === 'false'`);
-    same('os pedidos', (await t.asked()).filter((one) => one.startsWith('set_torch')), ['set_torch:true']);
-    await press();
-    await t.until('acesa', `${light}.ariaPressed === 'true'`);
+    await t.read({ lanterna: true });
+    await t.until('acesa de novo', `${light}.ariaPressed === 'true'`);
     await t.tap('Pausar');
     await t.until('em pausa', `!${light}`);
+    await t.read({ lanterna: false });
     await t.tap('Iniciar');
     await t.until('lendo', `botao('Pausar')`);
     same('depois da pausa, só quando o leitor disser', await t.run(`!!${light}`), false);

@@ -104,26 +104,28 @@ pub enum ReaderEvent {
     /// Cada vez que a câmera liga, antes ou depois da resposta de [`CardReader::open`], e cada vez que
     /// o zoom muda. Não é de leitura nenhuma.
     Zoom(Zoom),
-    /// Cada vez que a câmera liga, e a cada mudança: a lanterna está acesa? `None` se esta câmera não
-    /// tem. Ao fechar não vem nada, e ela se apaga. Não é de leitura nenhuma.
+    /// A lanterna está acesa? Vem cada vez que a câmera liga, antes ou depois da resposta de
+    /// [`CardReader::open`], e cada vez que muda, também quando é o aparelho que a apaga. `None` se ele
+    /// não tem lanterna. A pausa a apaga, e ela não acende sozinha na volta.
     Torch(Option<bool>),
 }
 
-/// O que se avisa a quem não está olhando para a tela.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SignalKind {
-    /// A carta entrou.
-    Entered,
-    /// A carta ficou para conferir.
-    ToCheck,
-}
-
-/// Um aviso. A escolha de som e vibração é da tela.
+/// O aviso de uma carta. Os dois desligados não fazem nada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signal {
     pub what: SignalKind,
+    /// Cala no silencioso e no modo só vibrar.
     pub has_sound: bool,
+    /// Só vibra se a resposta ao toque está ligada no Android.
     pub has_vibration: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalKind {
+    /// Entrou na leva.
+    Entered,
+    /// Ficou para conferir.
+    ToCheck,
 }
 
 /// O zoom da câmera.
@@ -172,11 +174,10 @@ pub trait CardReader {
     /// Muda o zoom sem parar a leitura. O que valeu vem em [`ReaderEvent::Zoom`]. O leitor guarda a
     /// escolha para a próxima abertura. Com a câmera solta não faz nada.
     fn set_zoom(&self, zoom: f64);
-    /// Acende ou apaga a lanterna. O que valeu vem em [`ReaderEvent::Torch`]. Ela se apaga na pausa e
-    /// ao fechar, e não volta sozinha.
+    /// Acende ou apaga a lanterna. O que valeu vem em [`ReaderEvent::Torch`]. Com a câmera solta não
+    /// faz nada.
     fn set_torch(&self, is_on: bool);
-    /// Avisa da carta, uma vez por aviso. O som cala no silencioso, e a vibração só acontece com a
-    /// resposta ao toque ligada no aparelho.
+    /// Avisa de uma carta com som, vibração ou os dois. Uma vez por carta: quem chama conta.
     fn signal(&self, signal: Signal);
     fn start(&self, limits: Limits);
     /// A pessoa recusou o que saiu desta leitura, tenha a carta entrado ou virado pergunta. O leitor a

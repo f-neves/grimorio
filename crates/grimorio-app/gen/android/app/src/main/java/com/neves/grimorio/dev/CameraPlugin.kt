@@ -15,6 +15,8 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.display.DisplayManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -22,6 +24,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Size
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -40,6 +43,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.TorchState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -89,11 +93,27 @@ class CameraArgs {
 
   /** Conta o zoom em uso e os que se oferecem, a cada vez que a câmera liga e a cada mudança. */
   lateinit var zoomed: Channel
+
+  /** Conta se a lanterna está acesa, a cada vez que a câmera liga e a cada mudança. */
+  lateinit var torched: Channel
 }
 
 @InvokeArg
 class ZoomArgs {
   var zoom = 1.0
+}
+
+@InvokeArg
+class TorchArgs {
+  var on = false
+}
+
+/** O aviso de uma carta: se entrou, ou se ficou para conferir, e o que a pessoa ligou. */
+@InvokeArg
+class SignalArgs {
+  var entered = false
+  var sound = false
+  var vibration = false
 }
 
 /** Onde a pessoa tocou, em px da página, contado do canto do WebView. */
@@ -117,9 +137,14 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   private var uses: Pair<Preview, ImageAnalysis>? = null
   private var stopped: Channel? = null
   private var zoomed: Channel? = null
+  private var torched: Channel? = null
 
   /** O estado da câmera aberta, e quem o ouve. */
   private var watched: Pair<LiveData<CameraState>, Observer<CameraState>>? = null
+  private var lit: Pair<LiveData<Int>, Observer<Int>>? = null
+
+  /** Quem toca os avisos. Só existe depois do primeiro, e até a câmera fechar. */
+  private var tones: ToneGenerator? = null
 
   private var camera: Camera? = null
   private var follow = PHOTO
@@ -218,6 +243,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
       stopped = args.stopped
       follow = args.follow
       zoomed = args.zoomed
+      torched = args.torched
       show(args.area)
       connect(invoke)
     }
@@ -239,7 +265,10 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   @Command
   fun pause(invoke: Invoke) {
     screen.runOnUiThread {
+      val wasLit = lit != null
       release()
+      // Sem a câmera não há lanterna acesa, e ela não volta a acender sozinha.
+      if (wasLit) tellTorch(false)
       invoke.resolve()
     }
   }
@@ -397,6 +426,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
           .put("diopters", seen.diopters as Any?)
           .put("mode", seen.mode as Any?)
           .put("is_centered", seen.isCentered as Any?)
+          .put("is_lit", camera.cameraInfo.takeIf { it.hasFlashUnit() }?.let { it.torchState.value == TorchState.ON } as Any?)
           .put("frames", frames)
           .put("focused", focused)
           .put("losses", losses)
@@ -452,6 +482,9 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     release()
     stopped = null
     zoomed = null
+    torched = null
+    tones?.release()
+    tones = null
     val view = preview ?: return
     preview = null
     displays.unregisterDisplayListener(turns)
@@ -467,6 +500,8 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     turn++
     watched?.run { first.removeObserver(second) }
     watched = null
+    lit?.run { first.removeObserver(second) }
+    lit = null
     camera = null
     provider?.unbindAll()
     provider = null
@@ -510,9 +545,66 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     }
     state.observe(screen, observer)
     watched = Pair(state, observer)
+    watchTorch(camera, own)
     // O aparelho pode ter girado enquanto ela abria.
     aim()
     return READY
+  }
+
+  /** Conta a lanterna, também quando é o Android que a apaga. Sem ela no aparelho, diz uma vez que não há. */
+  private fun watchTorch(camera: Camera, own: Int) {
+    if (!camera.cameraInfo.hasFlashUnit()) return tellTorch(null)
+    val state = camera.cameraInfo.torchState
+    val observer = Observer<Int> { if (own == turn) tellTorch(it == TorchState.ON) }
+    lit = Pair(state, observer)
+    state.observe(screen, observer)
+  }
+
+  private fun tellTorch(isOn: Boolean?) {
+    torched?.send(JSObject().apply { if (isOn != null) put("is_on", isOn) })
+  }
+
+  /** Acende ou apaga. Com a câmera solta, ou sem lanterna, não faz nada. O que valeu, [watchTorch] conta. */
+  @Command
+  fun torch(invoke: Invoke) {
+    val isOn = invoke.parseArgs(TorchArgs::class.java).on
+    screen.runOnUiThread {
+      camera?.takeIf { it.cameraInfo.hasFlashUnit() }?.cameraControl?.enableTorch(isOn)
+      invoke.resolve()
+    }
+  }
+
+  /**
+   * O som e a vibração de uma carta. A vibração é a resposta ao toque do Android: não pede permissão, e
+   * só acontece se a pessoa a tem ligada no aparelho.
+   */
+  @Command
+  fun signal(invoke: Invoke) {
+    val args = invoke.parseArgs(SignalArgs::class.java)
+    screen.runOnUiThread {
+      if (args.vibration) vibrate(args.entered)
+      if (args.sound) sound(args.entered)
+      invoke.resolve()
+    }
+  }
+
+  private fun vibrate(entered: Boolean) {
+    val kind = when {
+      Build.VERSION.SDK_INT >= 30 -> if (entered) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.REJECT
+      entered -> HapticFeedbackConstants.VIRTUAL_KEY
+      else -> HapticFeedbackConstants.LONG_PRESS
+    }
+    screen.window.decorView.performHapticFeedback(kind)
+  }
+
+  private fun sound(entered: Boolean) {
+    if (preview == null) return
+    // O volume do sistema nem sempre se cala sozinho no silencioso.
+    if (screen.getSystemService(AudioManager::class.java).ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+    // O Android pode não ter mais canais de som. Sem aviso, a leitura segue.
+    val tones = tones ?: runCatching { ToneGenerator(AudioManager.STREAM_SYSTEM, VOLUME) }.getOrNull() ?: return
+    this.tones = tones
+    tones.startTone(if (entered) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK)
   }
 
   /** O que se resolve sozinho não conta. O resto fecha a câmera, e a página diz. */
@@ -597,6 +689,9 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     /** O que se vê no lugar da câmera antes da imagem. A página conta com esta cor. */
     private val WAITING = Color.rgb(0x23, 0x21, 0x1f)
     private const val LAST_IMAGE_MS = 150L
+
+    /** De 0 a 100, por dentro do volume do sistema. */
+    private const val VOLUME = 80
 
     private const val METERED = FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
 

@@ -4,7 +4,8 @@ use crate::image::{Homography, Image, Point, Quad, Smooth};
 use crate::lines::Line;
 use crate::lines::Zone;
 use crate::read::{
-    LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted, read_foot, slashed,
+    EdgeSearch, LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted,
+    read_at_edge, read_foot, slashed,
 };
 use crate::session::{Maker, Proxy, asked, hints_proxy, maker_in};
 use crate::shape::{area, bounds, contours, hull, perimeter, simplify, smallest_rect};
@@ -62,6 +63,103 @@ fn finds_a_drawn_card_at_any_small_angle() {
             assert!(far < slack, "{tone} {degrees}: {found:?} e não {drawn:?}");
         }
     }
+}
+
+/// Dois quadros lisos antes: o seguinte sem contorno já se procura com margem.
+fn due() -> EdgeSearch {
+    let mut edge = EdgeSearch::default();
+    let mut blank = Image::new(1080, 1440, 1);
+    blank.data.fill(90);
+    for _ in 0..2 {
+        let read = read_at_edge(&blank, &mut edge, |_| {
+            Ok((Part::default(), Part::default()))
+        });
+        assert!(!read.unwrap_or_else(|error| panic!("{error}")).spot.found);
+    }
+    edge
+}
+
+#[test]
+fn the_edge_is_searched_after_two_misses_and_then_one_in_three() {
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(40);
+    let mut whole = img.clone();
+    paint(&mut img, &card(Point::new(560.0, 712.0), 1430.0, 0.0), 210);
+    paint(&mut whole, &card(Point::new(560.0, 700.0), 900.0, 0.0), 210);
+    // Em que quadros se procurou com margem.
+    let searched = |edge: &mut EdgeSearch, frames: &[(&Image, bool)]| {
+        let mut at_edge = Vec::new();
+        for (at, (img, has_name)) in frames.iter().enumerate() {
+            let read = read_at_edge(img, edge, |spot| {
+                if spot.at_edge {
+                    at_edge.push(at);
+                }
+                let mut name = Part::default();
+                if *has_name {
+                    name.lines.push(line_of("Quiet Harbor"));
+                }
+                Ok((name, Part::default()))
+            });
+            read.unwrap_or_else(|error| panic!("{error}"));
+        }
+        at_edge
+    };
+    let mut edge = EdgeSearch::default();
+    assert_eq!(searched(&mut edge, &[(&img, false); 10]), [2, 5, 8]);
+    // Com nome, todos. O primeiro sem ele volta a uma em cada três.
+    let mut edge = EdgeSearch::default();
+    assert_eq!(searched(&mut edge, &[(&img, true); 5]), [2, 3, 4]);
+    assert_eq!(searched(&mut edge, &[(&img, false); 5]), [0, 3]);
+    // O contorno comum recomeça a conta.
+    assert_eq!(searched(&mut edge, &[(&whole, true)]), []);
+    assert_eq!(searched(&mut edge, &[(&img, true); 4]), [2, 3]);
+}
+
+/// A carta que encosta na borda do quadro só se acha com margem em volta, e só vale se o nome sai.
+#[test]
+fn a_card_at_the_edge_counts_only_with_its_name() {
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(40);
+    let drawn = card(Point::new(560.0, 712.0), 1430.0, 0.0);
+    paint(&mut img, &drawn, 210);
+    assert_eq!(find_card(&img), None);
+    // O que se tentou ler, e o que ficou.
+    let read_in = |img: &Image, has_name: bool, low: bool| {
+        let mut tried = Vec::new();
+        // Já é a vez dela: dois quadros sem contorno vieram antes.
+        let mut edge = due();
+        let got = read_at_edge(img, &mut edge, |spot| {
+            tried.push((spot.found, spot.at_edge));
+            let mut name = Part {
+                low,
+                ..Part::default()
+            };
+            if has_name {
+                name.lines.push(line_of("Quiet Harbor"));
+            }
+            Ok((name, Part::default()))
+        });
+        (tried, got.unwrap_or_else(|error| panic!("{error}")).spot)
+    };
+    let read = |img: &Image, has_name| read_in(img, has_name, false);
+    let (tried, spot) = read(&img, true);
+    assert_eq!(tried, [(true, true)]);
+    let far = spot.card.iter().zip(drawn).map(|(a, b)| a.distance(b));
+    let far = far.fold(0.0, f32::max);
+    assert!(far < 12.0, "{:?} e não {drawn:?}", spot.card);
+    let (tried, spot) = read(&img, false);
+    assert_eq!(tried, [(true, true), (false, false)]);
+    assert!(!spot.found && !spot.at_edge);
+    // O nome de baixo pode ser o rodapé.
+    assert_eq!(read_in(&img, true, true).0, [(true, true), (false, false)]);
+
+    // A que não encosta na borda se lê uma vez, com nome ou sem ele. O quadro liso também.
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(40);
+    paint(&mut img, &card(Point::new(560.0, 700.0), 900.0, 0.0), 210);
+    assert_eq!(read(&img, false).0, [(true, false)]);
+    img.data.fill(90);
+    assert_eq!(read(&img, true).0, [(false, false)]);
 }
 
 #[test]
