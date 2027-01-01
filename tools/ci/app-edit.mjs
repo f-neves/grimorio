@@ -340,8 +340,8 @@ await prove(out, apart({
       await sleep(SETTLES);
     };
     await openCard(row);
-    await goes('uma', 'BRI 88', 'Esta edição não existe em comum: a carta passa a Foil.', 1, `${PRINTED}, 1 cópia: agora BRI 88, Foil`, splitOff(before, row, 1, { printing_id: ONLY_FOIL.id, finish: 'foil' }));
-    await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
+    await goes('uma', 'BRI 88', 'Esta edição não existe em comum: a carta passa a Foil.', 1, `${PRINTED}, 1 cópia: agora BRI 88 · inglês, Foil`, splitOff(before, row, 1, { printing_id: ONLY_FOIL.id, finish: 'foil' }));
+    await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77 · inglês, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
     net.isKnown();
     return `${net.counts.names} pedidos do nome e ${net.counts.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
   },
