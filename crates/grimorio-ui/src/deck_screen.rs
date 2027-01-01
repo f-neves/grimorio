@@ -30,6 +30,7 @@ use crate::{
     icons,
     images::{ART, SMALL, card_image},
     import_list::ImportSlots,
+    langs::lang_mark,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
     over_limit::Room,
@@ -774,8 +775,9 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
     let meta = move || {
         let card = card.get()?;
         let colors = colors(&card, screen.use_identity()).to_vec();
-        let set = card.printing.as_ref();
-        let set = set.map(|printing| printing.set_code.to_uppercase());
+        let printing = card.printing.as_ref();
+        let set = printing.map(|printing| printing.set_code.to_uppercase());
+        let lang = printing.map(|printing| lang_mark(&printing.lang));
         let finish = match card.finish {
             CardFinish::Nonfoil => None,
             CardFinish::Foil => Some("Foil"),
@@ -784,6 +786,7 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
         Some(view! {
             <ColorPips colors/>
             {set.map(|set| view! { <span>{set}</span> })}
+            {lang}
             {card.printing.is_none().then(|| view! { <span class="card-pending">"Pendente"</span> })}
             {finish.map(|finish| view! { <span class="card-finish">{finish}</span> })}
             {card.proxy.then(|| view! { <span class="card-proxy">"Proxy"</span> })}

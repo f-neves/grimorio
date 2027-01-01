@@ -61,6 +61,7 @@ battery! {
     quantities
     unknown_ids_change_nothing
     withdrawing
+    each_language_has_its_line
     withdrawing_by_name
     where_cards_are
     copies_for_a_deck
@@ -799,6 +800,21 @@ fn withdrawing(file: &File) {
     assert!(!done.lines[0].taken[0].card.proxy);
     assert_eq!(done.lines[0].missing, 0);
     assert_eq!(lines(&store), ["3 Opt-a NM proxy"]);
+}
+
+/// A inglesa e a portuguesa da mesma edição são versões diferentes: cada uma na linha dela.
+fn each_language_has_its_line(file: &File) {
+    let mut store = file.store();
+    let portuguese = Printing {
+        id: "Opt-a-pt".to_owned(),
+        lang: "pt".to_owned(),
+        printed_name: Some("Optar".to_owned()),
+        ..printing("Opt", "a")
+    };
+    let cards = [new(printing("Opt", "a")), new(portuguese)];
+    add(&mut store, &cards);
+    add(&mut store, &cards);
+    assert_eq!(lines(&store), ["2 Opt-a NM", "2 Opt-a-pt NM"]);
 }
 
 /// Duas cartas com o mesmo nome impresso: tirar pelo nome não escolhe uma.
