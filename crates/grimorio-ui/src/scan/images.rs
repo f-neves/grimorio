@@ -239,6 +239,8 @@ pub(super) fn images(desk: Desk) -> AnyView {
         kept.try_set(Some(answer.await));
     });
     let text = move || match &*kept.read() {
+        // No lugar da contagem: os botões não andam.
+        Some(Ok(_)) if is_asking.get() => "Apagar todas? Não dá para desfazer.".to_owned(),
         None => "Contando…".to_owned(),
         Some(Ok(images)) => total(*images),
         Some(Err(error)) => format!(
@@ -277,7 +279,6 @@ pub(super) fn images(desk: Desk) -> AnyView {
         Some(if is_asking.get() {
             // "Não apagar" fica onde se tocou.
             view! {
-                <p>"Apagar todas? Não dá para desfazer."</p>
                 <div class="scan-images-acts">
                     <Button kind=ButtonKind::Outline on_click=move || ask(false)>
                         "Não apagar"
