@@ -107,7 +107,7 @@ pub(super) fn tell(desk: Desk, text: &'static str) {
 }
 
 /// Troca um dos dois. Ao ligar, dá uma amostra só dele.
-fn change(desk: Desk, set: impl FnOnce(&mut Alerts), sample: Alerts, texts: [&'static str; 2]) {
+fn change(desk: Desk, set: fn(&mut Alerts), sample: Alerts, texts: [&'static str; 2]) {
     let old = desk.alerts.get_untracked();
     let mut now = old;
     set(&mut now);
@@ -131,19 +131,19 @@ fn change(desk: Desk, set: impl FnOnce(&mut Alerts), sample: Alerts, texts: [&'s
 fn toggle(
     label: &'static str,
     icon: &'static str,
-    is_on: impl Fn() -> bool + Send + Sync + 'static,
-    act: impl Fn() + 'static,
+    is_on: Signal<bool>,
+    act: Callback<()>,
 ) -> AnyView {
     view! {
         <button
             type="button"
             class="scan-zoom"
             aria-label=label
-            aria-pressed=move || is_on().to_string()
+            aria-pressed=move || is_on.get().to_string()
             on:click=move |event: ev::MouseEvent| {
                 // Não é um toque na imagem.
                 event.stop_propagation();
-                act();
+                act.run(());
             }
         >
             <span>
@@ -156,15 +156,15 @@ fn toggle(
 
 /// Os três botões, do outro lado da moldura. A lanterna é a última: sem ela, os outros não andam.
 pub(super) fn alerts(desk: Desk) -> impl IntoView {
-    let sound = move || {
+    let sound = Callback::new(move |()| {
         let sample = Alerts {
             has_sound: true,
             ..Alerts::default()
         };
         let texts = ["Som ligado.", "Som desligado."];
         change(desk, |now| now.has_sound = !now.has_sound, sample, texts);
-    };
-    let vibration = move || {
+    });
+    let vibration = Callback::new(move |()| {
         let sample = Alerts {
             has_vibration: true,
             ..Alerts::default()
@@ -173,31 +173,27 @@ pub(super) fn alerts(desk: Desk) -> impl IntoView {
             "Vibração ligada. Se não vibrar, ligue a resposta ao toque no Android.",
             "Vibração desligada.",
         ];
-        let set = |now: &mut Alerts| now.has_vibration = !now.has_vibration;
-        change(desk, set, sample, texts);
-    };
+        change(
+            desk,
+            |now| now.has_vibration = !now.has_vibration,
+            sample,
+            texts,
+        );
+    });
     let has_torch = Memo::new(move |_| desk.torch.read().is_some());
-    let is_lit = move || *desk.torch.read() == Some(true);
-    let torch = move || {
+    let is_lit = Signal::derive(move || *desk.torch.read() == Some(true));
+    let torch = Callback::new(move |()| {
         let is_on = desk.torch.get_untracked() != Some(true);
         desk.reader().set_torch(is_on);
-    };
+    });
+    let has_sound = Signal::derive(move || desk.alerts.read().has_sound);
+    let has_vibration = Signal::derive(move || desk.alerts.read().has_vibration);
     move || {
         desk.is_running.get().then(|| {
             view! {
                 <div class="scan-alerts" role="group" aria-label="Avisos e lanterna">
-                    {toggle(
-                        "Som",
-                        icons::VOLUME,
-                        move || desk.alerts.read().has_sound,
-                        sound,
-                    )}
-                    {toggle(
-                        "Vibração",
-                        icons::VIBRATE,
-                        move || desk.alerts.read().has_vibration,
-                        vibration,
-                    )}
+                    {toggle("Som", icons::VOLUME, has_sound, sound)}
+                    {toggle("Vibração", icons::VIBRATE, has_vibration, vibration)}
                     {move || has_torch.get().then(|| toggle("Lanterna", icons::FLASHLIGHT, is_lit, torch))}
                 </div>
             }
