@@ -196,6 +196,19 @@ impl Entry {
         }
     }
 
+    /// A impressão dela, se já não há outra possível. Entre várias, nenhuma: a imagem de uma delas
+    /// passaria por palpite. Sem o nome lido, também.
+    pub(super) fn only_print(&self) -> Option<&Print> {
+        if let Some(entered) = self.state.as_ref().and_then(CardState::entered) {
+            return Some(&entered.print);
+        }
+        if self.is_name_unread() {
+            return None;
+        }
+        let (first, others) = self.question()?.prints.split_first()?;
+        others.iter().all(|one| one == first).then_some(first)
+    }
+
     /// A carta, se já se sabe qual é, tenha entrado ou não.
     fn card(&self) -> Option<&Entered> {
         match &self.state {

@@ -2781,6 +2781,21 @@ fn only_a_single_edition_of_a_name_read_comes_marked() {
 }
 
 #[test]
+fn the_picture_is_of_the_only_print_there_can_be() {
+    let shown = |decision: Decision| {
+        let mut batch = opened();
+        batch.decide(1, decision);
+        let entry = batch.get(1)?;
+        entry.only_print().map(|print| print.number.clone())
+    };
+    assert_eq!(shown(some_prints(&["146"])).as_deref(), Some("146"));
+    assert_eq!(shown(some_prints(&["146", "149"])), None);
+    let mut unread = some_prints(&["146"]);
+    unread.why = Why::NameNotRead;
+    assert_eq!(shown(unread), None);
+}
+
+#[test]
 fn the_same_answer_for_many_is_undone_at_once() {
     let mut batch = opened();
     for (reading, name) in [(1, "Raposa"), (2, "Coruja"), (3, "Lobo")] {

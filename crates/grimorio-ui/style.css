@@ -2778,6 +2778,27 @@ body:has(dialog[open]) .shell-notices {
   padding: 6px var(--space-md) var(--space-md);
 }
 
+.scan-card {
+  display: flex;
+}
+
+.scan-card > div {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Com a letra dobrada a largura é do nome: a imagem o partiria em mais linhas, e os botões sairiam
+   da vista. A conta dá zero, ou mais que o teto. */
+.scan-card .scan-thumb {
+  --room: calc((100vw - 18rem) * 99);
+  width: clamp(0px, var(--room), 56px);
+  margin-right: clamp(0px, var(--room), var(--space-sm));
+}
+
+.scan-card .scan-thumb.maybe {
+  opacity: 0.5;
+}
+
 /* O nome cresce com a letra até onde os botões ainda aparecem. */
 .scan-card h2 {
   font-size: min(var(--text-xl), 11vw);
@@ -3363,6 +3384,11 @@ body:has(dialog[open]) .shell-notices {
 
   .scan-card h2 {
     font-size: var(--text-lg);
+  }
+
+  .scan-card .scan-thumb {
+    --room: calc((50vw - 18rem) * 99);
+    width: clamp(0px, var(--room), 44px);
   }
 
   /* Não há altura para a linha: à vista fica o nome apagado, e o leitor de tela a diz. */
