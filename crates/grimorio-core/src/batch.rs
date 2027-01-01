@@ -470,8 +470,17 @@ impl BatchCard {
 }
 
 impl BatchEntry {
+    /// A mesma impressão? Só o id diz: o resto vem do índice, que pode ter mudado desde a gravação.
+    pub fn is_same_print(&self, other: &Self) -> bool {
+        let id = |entry: &Self| entry.print.as_ref().map(|print| print.id.clone());
+        id(self) == id(other)
+    }
+
     /// A mesma carta, de qualquer edição?
     pub fn is_same_card(&self, other: &Self) -> bool {
+        if self.print.is_some() && self.is_same_print(other) {
+            return true;
+        }
         let card = |entry: &Self| entry.print.as_ref().map(|print| print.oracle_id.clone());
         match (card(self), card(other)) {
             (Some(one), Some(other)) if !one.is_empty() && !other.is_empty() => one == other,
@@ -485,9 +494,10 @@ impl BatchEntry {
         fn pick<'a, T: PartialEq>(own: &'a T, before: &T, after: &'a T) -> &'a T {
             if before == after { own } else { after }
         }
+        let is_same_print = before.is_same_print(after);
         Self {
             name: pick(&self.name, &before.name, &after.name).clone(),
-            print: pick(&self.print, &before.print, &after.print).clone(),
+            print: if is_same_print { self } else { after }.print.clone(),
             finish: *pick(&self.finish, &before.finish, &after.finish),
             condition: *pick(&self.condition, &before.condition, &after.condition),
             proxy: *pick(&self.proxy, &before.proxy, &after.proxy),

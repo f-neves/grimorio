@@ -580,7 +580,8 @@ fn correct(
     if is_other_card || is_renamed {
         line.name = name;
     }
-    let has_new_print = before.print != after.print && (after.print.is_some() || !is_new_card);
+    let is_new_print = !before.is_same_print(after);
+    let has_new_print = is_new_print && (after.print.is_some() || !is_new_card);
     if is_other_card || has_new_print {
         let print = after.print.as_ref();
         line.printing_id = print.map(|print| print.id.clone());

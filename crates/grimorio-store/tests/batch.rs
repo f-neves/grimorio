@@ -69,6 +69,7 @@ battery! {
     correcting_only_the_name
     the_print_asked_for_always_counts
     another_name_of_the_same_card_keeps_the_edition
+    a_new_index_keeps_the_edition
     capitals_do_not_make_a_new_name
     a_raise_undone_after_the_copies_changed
     an_old_yes_when_the_doubt_is_over
@@ -1532,8 +1533,8 @@ fn the_print_asked_for_always_counts(file: &File) {
 /// a mesma carta.
 fn another_name_of_the_same_card_keeps_the_edition(file: &File) {
     let mut store = started(file);
-    let other = |name: &str, oracle_id: &str| {
-        let own = entry(1);
+    let other = |name: &str, at: u32, oracle_id: &str| {
+        let own = entry(at);
         BatchEntry {
             name: name.to_owned(),
             print: own.print.map(|print| BatchPrint {
@@ -1553,7 +1554,7 @@ fn another_name_of_the_same_card_keeps_the_edition(file: &File) {
     change_print(&mut store, &id, 5);
     keep(
         &mut store,
-        &ask(1, Some(1), 1, other("Optar", "oracle-Opt")),
+        &ask(1, Some(1), 1, other("Optar", 1, "oracle-Opt")),
     );
     assert_eq!(shown(&store), ("Optar".to_owned(), print_id(5)));
     // O nome que ela escreveu também fica.
@@ -1570,14 +1571,38 @@ fn another_name_of_the_same_card_keeps_the_edition(file: &File) {
     // Com outra carta, a edição de lá era da errada.
     keep(
         &mut store,
-        &ask(1, Some(3), 1, other("Shock", "oracle-Shock")),
+        &ask(1, Some(3), 1, other("Shock", 9, "oracle-Shock")),
     );
-    assert_eq!(shown(&store), ("Shock".to_owned(), print_id(1)));
+    assert_eq!(shown(&store), ("Shock".to_owned(), print_id(9)));
     // Sem o id de um dos lados, só o nome diz.
     let id = only(&store).id;
     change_print(&mut store, &id, 5);
     keep(&mut store, &ask(1, Some(4), 1, named("Choque")));
     assert_eq!(only(&store).printing_id, None);
+}
+
+/// O índice novo trouxe outro `oracle_id`, outro código e outro número para a mesma impressão. A edição
+/// que a pessoa escolheu na coleção fica.
+fn a_new_index_keeps_the_edition(file: &File) {
+    let mut store = started(file);
+    let renewed = BatchEntry {
+        print: Some(BatchPrint {
+            id: print_id(1),
+            oracle_id: "oracle-novo".to_owned(),
+            set: "novo".to_owned(),
+            number: "1a".to_owned(),
+        }),
+        ..entry(1)
+    };
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let id = only(&store).id;
+    change_print(&mut store, &id, 5);
+    keep(&mut store, &ask(1, Some(1), 2, renewed.clone()));
+    assert_eq!(lines(&store), ["2 s5"]);
+    // Ao tirar e pôr de volta, também.
+    keep(&mut store, &ask(1, Some(2), 0, entry(1)));
+    keep(&mut store, &back(1, 3, renewed));
+    assert_eq!(lines(&store), ["1 s5"]);
 }
 
 fn capitals_do_not_make_a_new_name(file: &File) {
