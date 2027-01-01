@@ -3596,6 +3596,18 @@ mod foil {
         assert!(!is_foil(&usual(), &[DOT, DOT]));
     }
 
+    /// O sinal mal lido pode ser a estrela ou o ponto: não prova a foil nem a desmente.
+    #[test]
+    fn a_misread_sign_says_nothing() {
+        for sign in ['+', '±', '≠', '='] {
+            let misread = &*format!("U 0034\nSOA{sign}EN");
+            assert!(!is_foil(&usual(), &[misread, misread]));
+            assert!(!is_foil(&usual(), &[STAR, misread]));
+            assert!(is_foil(&usual(), &[STAR, misread, STAR]));
+            assert!(!is_foil(&usual(), &[STAR, misread, STAR, DOT]));
+        }
+    }
+
     #[test]
     fn any_dot_denies() {
         assert!(!is_foil(&usual(), &[STAR, STAR, STAR, DOT]));

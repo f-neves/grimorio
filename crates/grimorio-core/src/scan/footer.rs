@@ -89,6 +89,12 @@ fn is_dot(c: char) -> bool {
     matches!(c, '•' | '·' | '∙' | '‧' | '●' | '◦' | '.' | ',' | ':' | '-')
 }
 
+/// O que sai do ponto, ou da estrela, na foto escura ou sem foco: "MH2=EN", "THB≠PT". Não diz qual dos
+/// dois era, e por isso vale como um espaço. A barra fica de fora: "WAR/DE" pode ser texto da carta.
+fn is_misread(c: char) -> bool {
+    matches!(c, '=' | '+' | '±' | '≠' | '>' | '，')
+}
+
 /// Um pedaço só de letras e números, e o que vem entre ele e o seguinte.
 struct Word<'a> {
     text: &'a str,
@@ -418,17 +424,19 @@ fn glued(
 
 /// "SOA • JP", "NEO ★ EN", "SOA JP", "NEO •".
 fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut FooterReading) {
-    let separator = |word: &Word<'_>| {
+    let separator = |at: usize, word: &Word<'_>| {
         let mut signs = word.after.chars();
         match (signs.next(), signs.next()) {
             (None, _) => Some(None),
             (Some(c), None) if is_star(c) => Some(Some(Sign::Star)),
             (Some(c), None) if is_dot(c) => Some(Some(Sign::Dot)),
+            // Só no lugar do código, que é o começo da linha.
+            (Some(c), None) if is_misread(c) && at == 0 && word.text.len() > 2 => Some(None),
             _ => None,
         }
     };
     for (at, word) in words.iter().enumerate() {
-        let Some(sign) = separator(word) else {
+        let Some(sign) = separator(at, word) else {
             continue;
         };
         let lang = words.get(at + 1).and_then(|next| lang(next.text));
@@ -924,8 +932,29 @@ mod tests {
         ] {
             assert_eq!(read(text).unwrap().sign, sign, "{text}");
         }
-        // Um sinal que não é nem ponto nem estrela não separa nada.
-        assert_eq!(literal("0057 R\nNEO ± EN")[0], "");
+    }
+
+    /// Na foto escura ou sem foco, o ponto e a estrela saem como outro sinal: o código vale, e o sinal não
+    /// diz se a carta é foil.
+    #[test]
+    fn a_misread_sign_is_a_space() {
+        for sign in ["=", "+", "±", "≠", ">", "，", " ± "] {
+            let text = format!("0057 R\nNEO{sign}EN Fulano");
+            let footer = read(&text).unwrap();
+            assert_eq!(footer.set.literal.as_deref(), Some("neo"), "{text}");
+            assert_eq!((footer.lang, footer.sign), (Some("en"), None), "{text}");
+            // Como sem sinal nenhum, o código que o índice não tem não é edição.
+            assert_eq!(literal(&format!("0057 R\nXYZ{sign}EN"))[0], "", "{text}");
+        }
+        for text in [
+            "0057 R\nNEO/DE",
+            "0057 R\nNEO≠≠EN",
+            "0057 R\nNEO≠",
+            "0057 R\nFulano NEO≠EN",
+            "0057 R\nNEO≠Fulano",
+        ] {
+            assert_eq!(literal(text)[0], "", "{text}");
+        }
     }
 
     #[test]
