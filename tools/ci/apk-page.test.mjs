@@ -25,7 +25,9 @@ function world() {
   for (const number of [97, 98, 99, 100]) put(nameOf(number), `apk ${number}`);
   put(LATEST, 'apk 100');
   const sim = {
-    files, nameOf, runs: { ci: {}, app: { 97: 'success', 98: 'success', 99: 'success', 100: 'success' } }, expired: [], jobs: [JOB, SEARCH, CAMERA], failsRename: false, failsEdit: 0, said: [], logged: [],
+    files, nameOf, runs: { ci: {}, app: { 97: 'success', 98: 'success', 99: 'success', 100: 'success' } }, expired: [], jobs: [JOB, SEARCH, CAMERA], failsRename: false, failsEdit: 0, said: [], logged: [], waits: [],
+    // Que pedidos dão erro antes de o GitHub fazer, ou depois de feito, com a resposta cortada. E a lista de trabalhos de cada leitura.
+    refuses: () => false, cuts: () => false, listed: (jobs) => jobs,
     body: `**Montagem 100**, commit [aaaaaaa](https://github.com/${REPO}/commit/${shaOf(100)}), de 24/12/2026 às 17:08.\r\n\r\nSHA-256: \`${sum('apk 100')}\`\r\n`,
   };
   const option = (args, name) => args[args.indexOf(name) + 1];
@@ -36,6 +38,12 @@ function world() {
     return [{ id: number, run_number: Number(number), event: 'push', status: isOver ? 'completed' : 'in_progress', conclusion: isOver ? conclusion : null, html_url: `${kind}/${number}`, head_repository: { full_name: REPO } }];
   };
   const gh = (args) => {
+    if (sim.refuses(args)) throw new Error('o GitHub recusou');
+    const answer = done(args);
+    if (sim.cuts(args)) throw new Error('unexpected end of JSON input');
+    return answer;
+  };
+  const done = (args) => {
     if (args[0] === 'api') {
       if (args[1] === '-X') {
         const name = option(args, '-f').slice('name='.length);
@@ -46,7 +54,7 @@ function world() {
         files.set(name, { ...file, name });
         return '';
       }
-      if (args[1].includes('/jobs')) return JSON.stringify({ jobs: sim.jobs });
+      if (args[1].includes('/jobs')) return JSON.stringify({ jobs: sim.listed(sim.jobs, args[1]) });
       const run = /runs\/(\d+)\/artifacts/.exec(args[1])?.[1];
       if (run) return JSON.stringify({ artifacts: [{ expired: sim.expired.includes(Number(run)) }] });
       if (args[1].includes('status=success')) return JSON.stringify({ workflow_runs: Object.keys(sim.runs.app).filter((number) => sim.runs.app[number] === 'success').flatMap((number) => runs('app', number)) });
@@ -69,7 +77,7 @@ function world() {
     }
   };
   // GITHUB_RUN_ID é a rodada do emulador.
-  const page = (env = {}) => apkPage({ gh, env: { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '7', ...env }, say: (text, isLog) => (isLog ? sim.logged : sim.said).push(text) });
+  const page = (env = {}) => apkPage({ gh, env: { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', ...env }, pause: (time) => sim.waits.push(time), say: (text, isLog) => (isLog ? sim.logged : sim.said).push(text) });
   return Object.assign(sim, {
     page,
     build(number, text = `apk ${number}`) {
@@ -402,4 +410,139 @@ test('ao acertar o texto, o CI é relido', () => {
   sim.page().promote();
   isAt(sim, 101);
   assert.match(sim.line(101), /CI: \*\*passou\*\*/);
+});
+
+/** Vale nas primeiras vezes em que o pedido é este. */
+const first = (times, isIt) => (args) => isIt(args) && (times -= 1) >= 0;
+const renames = (from, to) => (args) => args[1] === '-X' && args[3].includes(from) && args.includes(`name=${to}`);
+const isClean = (sim) => assert.equal(sim.files.has('novo.apk') || sim.files.has('anterior.apk'), false);
+/** O arquivo fixo já é o da montagem, e o texto ainda não. */
+function misplace(sim, number) {
+  const { text, digest } = sim.files.get(sim.nameOf(number));
+  sim.files.set(LATEST, { ...sim.files.get(LATEST), text, digest });
+}
+
+test('o GitHub fez o que se pediu e cortou a resposta: a troca vale', () => {
+  const cuts = {
+    'o novo vai ao nome fixo': renames('novo.apk', LATEST),
+    'o antigo sai do nome fixo': renames(LATEST, 'anterior.apk'),
+    'o envio': (args) => args[1] === 'upload',
+    'a retirada do anterior': (args) => args[1] === 'delete-asset',
+    'o texto': (args) => args[1] === 'edit',
+  };
+  for (const [what, isIt] of Object.entries(cuts)) {
+    const sim = world();
+    sim.build(101);
+    sim.runs.ci[101] = 'success';
+    let count = 0;
+    sim.cuts = (args) => isIt(args) && (count += 1) === 1;
+    sim.prove(101);
+    assert.ok(count, what);
+    isAt(sim, 101);
+    isClean(sim);
+  }
+});
+
+test('o GitHub recusa uma vez, ou corta uma leitura: tenta de novo', () => {
+  for (const isIt of [renames('novo.apk', LATEST), renames(LATEST, 'anterior.apk'), (args) => args[1] === 'upload', (args) => args[1] === 'view', (args) => String(args[1]).includes('/ci.yml/')]) {
+    const sim = world();
+    sim.build(101);
+    sim.runs.ci[101] = 'success';
+    sim.refuses = first(1, isIt);
+    sim.prove(101);
+    isAt(sim, 101);
+    isClean(sim);
+    assert.ok(sim.waits.length);
+  }
+});
+
+test('o GitHub recusa sempre: tenta poucas vezes, o anterior volta, e a próxima troca limpa a página', () => {
+  const sim = world();
+  sim.build(101);
+  sim.runs.ci[101] = 'success';
+  let count = 0;
+  sim.refuses = (args) => renames('novo.apk', LATEST)(args) && (count += 1) > 0;
+  assert.throws(() => sim.prove(101), /recusou/);
+  assert.ok(count > 1 && count < 6, `tentou ${count} vezes`);
+  isAt(sim, 100);
+  sim.refuses = () => false;
+  sim.page().promote();
+  isAt(sim, 101);
+  isClean(sim);
+});
+
+test('a lista de trabalhos atrasa: relê antes de dizer que não terminou', () => {
+  for (const late of [[JOB, { ...SEARCH, conclusion: null }, CAMERA], [JOB, CAMERA]]) {
+    const sim = world();
+    sim.build(101);
+    sim.runs.ci[101] = 'success';
+    let reads = 0;
+    sim.listed = (jobs) => ((reads += 1) < 3 ? late : jobs);
+    sim.prove(101);
+    isAt(sim, 101);
+    assert.equal(reads, 3);
+  }
+});
+
+test('a lista atrasou demais, e o arquivo já é o da montagem: a próxima leitura acerta a página', () => {
+  const sim = world();
+  sim.build(101);
+  sim.runs.ci[101] = 'success';
+  sim.listed = () => [JOB, { ...SEARCH, conclusion: null }, CAMERA];
+  sim.prove(101);
+  isAt(sim, 100);
+  assert.match(sim.line(101), /sem resultado\*\*.*não terminou: busca/);
+  misplace(sim, 101);
+  const asked = [];
+  sim.listed = (jobs, path) => asked.push(path) && jobs;
+  sim.page().promote();
+  isAt(sim, 101);
+  assert.match(asked[0], /runs\/7\/attempts\/1\/jobs/);
+});
+
+test('o desencontro não se acerta sem a prova completa, lida da API', () => {
+  const red = { ...CAMERA, conclusion: 'failure', steps: [{ name: 'Câmera', conclusion: 'failure' }] };
+  const cases = [
+    (sim) => { sim.jobs = [JOB, SEARCH, red]; },
+    (sim) => { sim.jobs = [JOB, SEARCH]; },
+    (sim) => { sim.jobs = [JOB, SEARCH, { ...CAMERA, conclusion: null }]; },
+    (sim) => { sim.runs.ci[101] = 'failure'; },
+    (sim) => { sim.runs.ci[101] = 'running'; },
+    (sim) => { sim.runs.app[101] = 'failure'; },
+  ];
+  for (const spoil of cases) {
+    const sim = world();
+    sim.build(101);
+    sim.runs.ci[101] = 'success';
+    sim.listed = () => [JOB, SEARCH];
+    sim.prove(101);
+    misplace(sim, 101);
+    sim.listed = (jobs) => jobs;
+    spoil(sim);
+    assert.throws(() => sim.page().promote(), /nem o de uma montagem aprovada/);
+    assert.equal(sim.top(), 100);
+  }
+});
+
+test('com o texto atrasado, a limpeza da lista não apaga a montagem do arquivo fixo', () => {
+  const sim = world();
+  sim.build(101);
+  sim.runs.ci[101] = 'success';
+  sim.listed = () => [JOB, SEARCH];
+  sim.prove(101);
+  misplace(sim, 101);
+  for (let number = 102; number < 108; number += 1) sim.build(number);
+  assert.ok(sim.files.has(sim.nameOf(101)));
+  sim.listed = (jobs) => jobs;
+  sim.page().promote();
+  isAt(sim, 101);
+});
+
+test('o anterior.apk que sobrou sai, mesmo sem troca', () => {
+  const sim = world();
+  sim.build(101);
+  sim.files.set('anterior.apk', { ...sim.files.get(LATEST), name: 'anterior.apk', apiUrl: 'asset/sobra' });
+  sim.page().promote();
+  isAt(sim, 100);
+  isClean(sim);
 });
