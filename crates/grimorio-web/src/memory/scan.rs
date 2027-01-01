@@ -7,6 +7,7 @@
 //! - `{"leu":1,"proxy":{...}}`: um sinal de proxy à parte da decisão, um `ProxyMark`;
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
+//! - `{"lanterna":true}`, `{"lanterna":false}` ou `{"lanterna":null}`: se ela está acesa, ou se não há;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
 //!
 //! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
@@ -36,6 +37,8 @@
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-lanterna`: o que se pediu dela por último, `true` ou `false`;
+//! - `leitor-sinais`: os avisos pedidos, em ordem, como `Entered:som`, `ToCheck:vibra` ou `Entered:som+vibra`;
 //! - `leitor-lugar`: o último lugar da câmera que ela disse;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leitor-vistas`: as impressões que ele já contou, o resto do índice em que se relê a leva;
@@ -65,7 +68,7 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores, Signal,
     StatusReply, Zoom,
 };
 use leptos::{
@@ -222,6 +225,9 @@ fn parse(text: &str) -> Option<ReaderEvent> {
             choices: choices.iter().filter_map(Value::as_f64).collect(),
         }));
     }
+    if let Some(torch) = event.get("lanterna") {
+        return Some(ReaderEvent::Torch(torch.as_bool()));
+    }
     let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
@@ -364,6 +370,22 @@ impl CardReader for MemoryReader {
     fn focus(&self, at: [f64; 2]) {
         note("focus");
         write("leitor-foco", &to_string(&at).unwrap_or_default());
+    }
+
+    /// Só acende quando o roteiro o diz.
+    fn set_torch(&self, is_on: bool) {
+        write("leitor-lanterna", &is_on.to_string());
+    }
+
+    fn signal(&self, signal: Signal) {
+        let ways = [(signal.has_sound, "som"), (signal.has_vibration, "vibra")];
+        let ways = ways.into_iter().filter(|(is_on, _)| *is_on);
+        let ways: Vec<_> = ways.map(|(_, way)| way).collect();
+        let told = read("leitor-sinais").unwrap_or_default();
+        write(
+            "leitor-sinais",
+            &format!("{told}{:?}:{} ", signal.what, ways.join("+")),
+        );
     }
 
     /// O zoom vale já, com os do S21 FE.

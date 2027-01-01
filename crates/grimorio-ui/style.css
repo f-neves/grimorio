@@ -2581,6 +2581,32 @@ body:has(dialog[open]) .shell-notices {
   max-height: max(80px, 62.5%);
 }
 
+/* O mesmo do outro lado, a contar da moldura para fora. Só o alvo, que não se vê, passa por cima
+   da beira dela: o círculo, não. */
+.scan-alerts {
+  position: absolute;
+  top: 0;
+  right: min(100% - 6px, 50% + 50vw - 48px);
+  display: flex;
+  flex-flow: column wrap-reverse;
+  max-height: max(96px, 62.5%);
+}
+
+.scan-alerts .scan-zoom {
+  width: 48px;
+  height: 48px;
+}
+
+.scan-alerts .scan-zoom span {
+  justify-self: start;
+  margin: 0 0 0 2px;
+}
+
+.scan-alerts svg {
+  width: 20px;
+  height: 20px;
+}
+
 .scan-zoom {
   display: grid;
   place-items: center;
@@ -3337,6 +3363,11 @@ body:has(dialog[open]) .shell-notices {
 
   .scan-zooms {
     left: calc(100% + 8px);
+    max-height: 100%;
+  }
+
+  .scan-alerts {
+    right: calc(100% - 6px);
     max-height: 100%;
   }
 

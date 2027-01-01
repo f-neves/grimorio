@@ -15,8 +15,8 @@ use grimorio_core::scan::{Limits, Outcome, Print};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
-    StatusReply, Zoom,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores, Signal,
+    SignalKind, StatusReply, Zoom,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
@@ -108,6 +108,18 @@ struct Touch {
 #[derive(Serialize)]
 struct Wanted {
     zoom: f64,
+}
+
+#[derive(Serialize)]
+struct Torch {
+    is_on: bool,
+}
+
+#[derive(Serialize)]
+struct Alert {
+    what: heard::SignalKind,
+    has_sound: bool,
+    has_vibration: bool,
 }
 
 #[derive(Serialize)]
@@ -206,6 +218,7 @@ impl Reader {
                 start,
                 choices,
             }),
+            Heard::Torch(is_on) => ReaderEvent::Torch(is_on),
             Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
                 reading: number(reading),
                 mark,
@@ -333,6 +346,23 @@ impl CardReader for Reader {
 
     fn set_zoom(&self, zoom: f64) {
         order("camera_zoom", &args(&Wanted { zoom }));
+    }
+
+    fn set_torch(&self, is_on: bool) {
+        order("camera_torch", &args(&Torch { is_on }));
+    }
+
+    fn signal(&self, signal: Signal) {
+        let what = match signal.what {
+            SignalKind::Entered => heard::SignalKind::Entered,
+            SignalKind::ToCheck => heard::SignalKind::ToCheck,
+        };
+        let alert = Alert {
+            what,
+            has_sound: signal.has_sound,
+            has_vibration: signal.has_vibration,
+        };
+        order("camera_signal", &args(&alert));
     }
 
     fn start(&self, limits: Limits) {

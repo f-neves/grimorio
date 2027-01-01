@@ -24,6 +24,7 @@ use wasm_bindgen_futures::JsFuture;
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderHint, ReaderStatus, Reread, ScanStores, StatusReply, Zoom,
+    alerts::{Alerts, Ring},
     batch::{Answer, Batch, Doubt, Entry, Mark, Stuck, Unsaved, bank},
     catalog::{catalog, clock_note, follow_catalog, missing as lacks},
     check::{answered, check},
@@ -250,6 +251,12 @@ pub(super) struct Desk {
     hint: RwSignal<Option<ReaderHint>>,
     /// O zoom que vale, e os que se oferecem. `None` com a câmera desligada.
     pub(super) zoom: RwSignal<Option<Zoom>>,
+    /// A lanterna está acesa? `None` se não há uma, ou com a câmera desligada.
+    pub(super) torch: RwSignal<Option<bool>>,
+    pub(super) alerts: RwSignal<Alerts>,
+    /// O que um botão sobre a câmera acaba de fazer, e quantas vezes já se disse algo assim.
+    pub(super) note: RwSignal<Option<&'static str>>,
+    pub(super) noted: StoredValue<u32>,
     /// Onde se tocou na imagem, enquanto se mostra.
     pub(super) tapped: RwSignal<Option<Tap>>,
     /// Por que parou, se não foi a pessoa.
@@ -336,6 +343,7 @@ struct Inner {
     gone: u32,
     /// A última que ele contou.
     last: u32,
+    ring: Ring,
     /// Os avisos já ditos a quem ouve, desta carta.
     hinted: Vec<ReaderHint>,
     /// O lugar da câmera que o leitor conhece.
@@ -530,6 +538,8 @@ impl Desk {
         self.has_card.set(false);
         self.show_hint(None);
         self.zoom.set(None);
+        self.torch.set(None);
+        self.note.set(None);
         self.tapped.set(None);
         self.inner.update_value(|inner| inner.hinted.clear());
         self.stopped.set(why);
@@ -607,6 +617,10 @@ impl Desk {
             self.zoom.set(Some(zoom));
             return;
         }
+        if let ReaderEvent::Torch(torch) = event {
+            self.torch.set(torch);
+            return;
+        }
         self.follow_card(&event);
         let is_open = |batch: &Batch| batch.is_loaded() && !batch.is_ending();
         if !self.batch.with_untracked(is_open) {
@@ -631,6 +645,11 @@ impl Desk {
                     batch.hold(held);
                     batch.decide(reading, *decision);
                 });
+                let batch = self.batch.read_untracked();
+                if let Some(entry) = batch.current().filter(|_| batch.is_current(reading)) {
+                    self.inner.update_value(|inner| inner.ring.follow(entry.no));
+                }
+                drop(batch);
                 self.see(reading);
             }
             ReaderEvent::Proxy { reading, mark } => {
@@ -651,7 +670,7 @@ impl Desk {
                 return;
             }
             ReaderEvent::Stopped(why) => self.stop(Some(why)),
-            ReaderEvent::Zoom(_) => {}
+            ReaderEvent::Zoom(_) | ReaderEvent::Torch(_) => {}
         }
         self.save();
     }
@@ -690,6 +709,26 @@ impl Desk {
         }
     }
 
+    /// Avisa, se é a carta da câmera e ainda não se avisou.
+    fn ring(self, no: u32, stores: &ScanStores) {
+        let what = self.batch.try_with_untracked(|batch| {
+            let entry = batch.get(no)?;
+            entry.sign()
+        });
+        let Some(what) = what.flatten() else {
+            return;
+        };
+        let is_due = self.is_running.try_get_untracked() == Some(true)
+            && self
+                .inner
+                .try_update_value(|inner| inner.ring.take(no, what))
+                == Some(true);
+        let sign = self.alerts.try_get_untracked().filter(|_| is_due);
+        if let Some(sign) = sign.and_then(|alerts| alerts.sign(what)) {
+            stores.reader.signal(sign);
+        }
+    }
+
     fn send_one(self, no: u32, stores: ScanStores) {
         let Self {
             access,
@@ -718,6 +757,7 @@ impl Desk {
         };
         let Some(ask) = next() else {
             say();
+            self.ring(no, &stores);
             return;
         };
         spawn_local(async move {
@@ -755,6 +795,7 @@ impl Desk {
                 }
             }
             say();
+            self.ring(no, &stores);
         });
     }
 
@@ -807,7 +848,9 @@ impl Desk {
     fn restart(self) {
         self.reader().close();
         self.zoom.set(None);
+        self.torch.set(None);
         self.inner.update_value(|inner| {
+            inner.ring = Ring::default();
             inner.gone = 0;
             inner.last = 0;
         });
@@ -1688,7 +1731,8 @@ fn reading(desk: Desk) -> AnyView {
         moved();
     });
     show_camera(desk);
-    let advice = move || desk.hint.get().map(advice);
+    // O que a câmera pede vem antes do que um botão fez.
+    let advice = move || desk.hint.get().map(advice).or_else(|| desk.note.get());
     let none = Signal::stored(None);
     view! {
         <div class="scan">
@@ -1711,7 +1755,7 @@ fn reading(desk: Desk) -> AnyView {
                         )}
                     </Show>
                 // Quem ouve já o recebe por `said`.
-                <p class="scan-advice" aria-hidden="true">
+                <p class="scan-advice" class:note=move || desk.hint.read().is_none() aria-hidden="true">
                     {advice}
                 </p>
             </div>
@@ -1830,6 +1874,7 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
             asked: 0,
             gone: 0,
             last: 0,
+            ring: Ring::default(),
             hinted: Vec::new(),
             area: Area::default(),
             camera: NodeRef::new(),
@@ -1842,6 +1887,10 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
         has_card: RwSignal::new(false),
         hint: RwSignal::new(None),
         zoom: RwSignal::new(None),
+        torch: RwSignal::new(None),
+        alerts: RwSignal::new(Alerts::load()),
+        note: RwSignal::new(None),
+        noted: StoredValue::new(0),
         tapped: RwSignal::new(None),
         stopped: RwSignal::new(None),
         said: RwSignal::new(String::new()),

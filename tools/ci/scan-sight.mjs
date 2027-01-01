@@ -167,7 +167,7 @@ const CASES = {
 
   async 'os botões do zoom ficam fora da moldura, e o que vale enche'(open) {
     const at = (now, choices = [1, 1.5, 2, 3]) => ({ zoom: { now, start: 1.5, choices } });
-    const zooms = async () => JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-zoom')].map((one) => [one.textContent, one.ariaPressed]))`));
+    const zooms = async () => JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-zooms .scan-zoom')].map((one) => [one.textContent, one.ariaPressed]))`));
     let t;
     for (const [name, width, height, letter] of [
       ['360', 360, 740, 1], ['360x700', 360, 700, 1], ['360x780', 360, 780, 1], ['360x900', 360, 900, 1], ['390', 390, 844, 1], ['360x640', 360, 640, 1], ['baixa', 360, 560, 1],
@@ -186,7 +186,7 @@ const CASES = {
       await visible(t, name, `zoom-${name}`);
       const wrong = await t.run(`(() => { const box = (one) => one.getBoundingClientRect();
         const [frame, camera] = ['.scan-frame', '.scan-camera'].map((one) => box(document.querySelector(one)));
-        const all = [...document.querySelectorAll('.scan-zoom')];
+        const all = [...document.querySelectorAll('.scan-zooms .scan-zoom')];
         const bad = all.filter((one) => { const [target, circle] = [box(one), box(one.firstElementChild)];
           return target.width < 40 || target.height < 40 || target.right > innerWidth || target.top < camera.top || target.bottom > camera.bottom || circle.left < frame.right + 4 || target.left < frame.right - 2
             || document.elementFromPoint(target.left + 20, target.top + 20)?.closest('button') !== one; });
@@ -209,11 +209,148 @@ const CASES = {
     await look(t, 'zoom-pergunta');
     // Uma lente que só tem um.
     await t.read(at(1, [1]));
-    await t.until('sem o que escolher', `!document.querySelector('.scan-zoom')`);
+    await t.until('sem o que escolher', `!document.querySelector('.scan-zooms')`);
     await t.read(at(1));
     await t.until('de volta', `botao('3×')`);
     await t.tap('Pausar');
-    await t.until('em pausa', `!document.querySelector('.scan-zoom')`);
+    await t.until('em pausa', `!document.querySelector('.scan-zooms')`);
+  },
+
+  async 'a lanterna, o som e a vibração ficam do outro lado da moldura'(open) {
+    let t;
+    const names = async () => JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-alerts button')].map((one) => [one.ariaLabel, one.ariaPressed]))`));
+    const button = (name) => `document.querySelector('.scan-alerts [aria-label="${name}"]')`;
+    const press = async (name) => { await sleep(SETTLED); await t.quick(button(name)); };
+    const note = (text) => t.until(text || 'sem nota', `document.querySelector('.scan-advice').textContent === ${JSON.stringify(text)}`);
+    for (const [name, width, height, letter] of [
+      ['360', 360, 740, 1], ['360x700', 360, 700, 1], ['360x780', 360, 780, 1], ['360x900', 360, 900, 1], ['390', 390, 844, 1], ['360x640', 360, 640, 1], ['baixa', 360, 560, 1],
+      ['letra-2', 360, 740, 2], ['360x780-letra-2', 360, 780, 2], ['deitada', 740, 360, 1], ['deitada-letra-2', 740, 360, 2], ['tablet', 800, 1280, 1],
+    ]) {
+      t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
+      await t.title('Pronto para ler');
+      same(`${name}, antes do Iniciar`, await names(), []);
+      // Com a letra de reserva, "Ensaio" ocupa duas linhas e a câmera fica mais embaixo.
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      const before = await t.place(VIEW);
+      await t.start();
+      await t.read({ zoom: { now: 1.5, start: 1.5, choices: [1, 1.5, 2, 3] } }, { lanterna: false });
+      await t.until('a lanterna', button('Lanterna'));
+      same(name, await names(), [['Som', 'false'], ['Vibração', 'false'], ['Lanterna', 'false']]);
+      same(`${name}, a câmera`, await t.place(VIEW), before);
+      await visible(t, name, `avisos-${name}`);
+      const wrong = await t.run(`(() => { const box = (one) => one.getBoundingClientRect();
+        const [frame, camera] = ['.scan-frame', '.scan-camera'].map((one) => box(document.querySelector(one)));
+        const bad = [...document.querySelectorAll('.scan-alerts button')].filter((one) => { const [target, circle] = [box(one), box(one.firstElementChild)];
+          return target.width < 48 || target.height < 48 || target.left < 0 || target.top < camera.top || target.bottom > camera.bottom || circle.right > frame.left - 4
+            || document.elementFromPoint(target.left + 24, target.top + 24)?.closest('button') !== one; });
+        return bad.map((one) => one.ariaLabel + ' ' + JSON.stringify(box(one)) + ', moldura de ' + frame.left).join('; '); })()`);
+      if (wrong) throw new Error(`${name}, fora do lugar: ${wrong}`);
+      if (['360', 'letra-2', 'deitada-letra-2', '390'].includes(name)) {
+        await press('Vibração');
+        await note('Vibração ligada. Se não vibrar, ligue a resposta ao toque no Android.');
+        await look(t, `avisos-nota-${name}`);
+        // A nota não tira nada do lugar nem cobre os botões de ler.
+        same(`${name}, com a nota`, await t.place(VIEW), before);
+        await press('Vibração');
+        await note('Vibração desligada.');
+      }
+    }
+    await t.run(`localStorage.removeItem('grimorio.camera.avisos')`);
+  },
+
+  async 'som e vibração avisam uma vez por carta, e a escolha fica no aparelho'(open) {
+    let t = await open();
+    const button = (name) => `document.querySelector('.scan-alerts [aria-label="${name}"]')`;
+    const press = async (name) => { await sleep(SETTLED); await t.quick(button(name)); };
+    const on = (name, is) => t.until(`${name} ${is}`, `${button(name)}?.ariaPressed === '${is}'`);
+    const rung = async () => (await t.run(`sessionStorage.getItem('leitor-sinais') ?? ''`)).trim().split(' ').filter(Boolean);
+    await t.start();
+    // Desligados de fábrica: nada avisa.
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') }, { saiu: 1 });
+    await t.says('✓ Entrou. ABC 146');
+    await sleep(200);
+    same('desligados', await rung(), []);
+    // Ligar dá uma amostra só dele.
+    await press('Som');
+    await on('Som', true);
+    same('a amostra', await rung(), ['Entered:som']);
+    same('não é toque na imagem', [(await t.asked()).includes('focus'), await t.run(`!!document.querySelector('.scan-tap')`)], [false, false]);
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.will('a que entrou', rung, ['Entered:som', 'Entered:som']);
+    await t.read({ saiu: 2 }, { leu: 3, decisao: doubt('Guardião da Ponte', '10', '11') });
+    await t.waits(1);
+    await t.will('a dúvida', async () => (await rung()).slice(2), ['ToCheck:som']);
+    // A dúvida que o leitor resolve sozinho avisa que entrou.
+    await t.read({ leu: 3, decisao: enter('Guardião da Ponte', '10') });
+    await t.waits(0);
+    await t.will('resolvida', async () => (await rung()).slice(3), ['Entered:som']);
+    // O toque da pessoa não avisa.
+    await t.tap('Cancelar leitura');
+    await t.tap('Desfazer');
+    await sleep(400);
+    same('os toques', (await rung()).length, 4);
+    await press('Vibração');
+    await on('Vibração', true);
+    same('a amostra da vibração', (await rung()).slice(4), ['Entered:vibra']);
+    await press('Som');
+    await on('Som', false);
+    same('desligar não avisa', (await rung()).length, 5);
+    // Recarregada, a escolha é a mesma.
+    await t.run('location.reload()');
+    await t.title('Guardião da Ponte');
+    await t.start();
+    await on('Vibração', true);
+    await on('Som', false);
+    await press('Vibração');
+    await on('Vibração', false);
+    same('guardada', await t.run(`localStorage.getItem('grimorio.camera.avisos')`), '');
+  },
+
+  async 'a lanterna segue o que o leitor diz'(open) {
+    const t = await open();
+    const light = `document.querySelector('.scan-alerts [aria-label="Lanterna"]')`;
+    const press = async () => { await sleep(SETTLED); await t.quick(light); };
+    await t.start();
+    same('sem lanterna', await t.run(`!!${light}`), false);
+    const sound = await t.place(`document.querySelector('.scan-alerts [aria-label="Som"]')`);
+    await t.read({ lanterna: false });
+    await t.until('a lanterna', light);
+    same('o som não anda', await t.place(`document.querySelector('.scan-alerts [aria-label="Som"]')`), sound);
+    const asked = () => t.run(`sessionStorage.getItem('leitor-lanterna')`);
+    await press();
+    await t.will('o pedido', asked, 'true');
+    // Só acende quando o aparelho diz que acendeu.
+    same('ainda apagada', await t.run(`${light}.ariaPressed`), 'false');
+    await t.read({ lanterna: true });
+    await t.until('acesa', `${light}.ariaPressed === 'true'`);
+    await look(t, 'lanterna-acesa');
+    await press();
+    await t.will('o outro pedido', asked, 'false');
+    // O sistema também a apaga.
+    await t.read({ lanterna: false });
+    await t.until('apagada', `${light}.ariaPressed === 'false'`);
+    await t.read({ lanterna: true });
+    await t.until('acesa de novo', `${light}.ariaPressed === 'true'`);
+    await t.tap('Pausar');
+    await t.until('em pausa', `!${light}`);
+    await t.read({ lanterna: false });
+    await t.tap('Iniciar');
+    await t.until('lendo', `botao('Pausar')`);
+    // A pausa a apagou, e ela não volta acesa.
+    await t.until('apagada depois da pausa', `${light}?.ariaPressed === 'false'`);
+    // O Android parou a câmera, com a lanterna acesa: nada diz que ela se apagou.
+    await t.read({ lanterna: true });
+    await t.until('acesa outra vez', `${light}.ariaPressed === 'true'`);
+    await t.read({ parou: 'A câmera parou.' });
+    await t.until('parada', `botao('Iniciar') && !${light}`);
+    await t.tap('Iniciar');
+    await t.until('lendo de novo', `botao('Pausar')`);
+    await sleep(300);
+    same('não volta acesa', await t.run(`${light}?.ariaPressed ?? 'sem'`) === 'true', false);
+    await t.read({ lanterna: false });
+    await t.until('a câmera ligou', `${light}?.ariaPressed === 'false'`);
+    await t.read({ lanterna: null });
+    await t.until('câmera sem lanterna', `!${light}`);
   },
 
   async 'o toque na imagem foca ali, e só com a câmera à vista'(open) {
