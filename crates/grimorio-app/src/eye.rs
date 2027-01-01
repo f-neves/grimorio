@@ -1091,7 +1091,7 @@ mod tests {
             let _ = send.send(left);
         });
         let left = answer.recv_timeout(Duration::from_secs(5)).ok();
-        assert_eq!(left.map(|left| left.count), Some(0));
+        assert_eq!(left.map(|left| (left.corrected, left.doubts)), Some((0, 0)));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

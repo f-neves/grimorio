@@ -442,10 +442,15 @@ impl CardReader for MemoryReader {
     }
 
     fn kept_images(&self) -> Reply<KeptImages> {
-        let count = u32::try_from(images().len()).unwrap_or(u32::MAX);
+        let (doubts, corrected): (Vec<_>, Vec<_>) = images()
+            .into_iter()
+            .partition(|(_, note)| note.get("why").and_then(Value::as_str) == Some("Doubt"));
+        let [corrected, doubts] =
+            [corrected, doubts].map(|all| u32::try_from(all.len()).unwrap_or(u32::MAX));
         Box::pin(ready(Ok(KeptImages {
-            count,
-            bytes: u64::from(count) * 450_000,
+            corrected,
+            doubts,
+            bytes: u64::from(corrected + doubts) * 450_000,
             limit: 100_000_000,
         })))
     }

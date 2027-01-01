@@ -201,7 +201,9 @@ pub enum ImageKept {
 /// As imagens guardadas no aparelho.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeptImages {
-    pub count: u32,
+    /// As corrigidas e as relidas.
+    pub corrected: u32,
+    pub doubts: u32,
     pub bytes: u64,
     pub limit: u64,
 }
