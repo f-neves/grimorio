@@ -16,7 +16,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar, as linhas que não viraram carta (`ignored`) e se há uma parte separada só por linha em branco (`has_loose_part`) ou se tudo ficou no bloco "About" (`is_only_about`). `has_quantity` diz se a linha traz quantidade |
 | `csv` | `csv_text`: os bytes do arquivo em texto. `parse_collection_csv`: o texto em `ParsedCollection`, com as linhas, as condições que não se reconheceu e entraram como NM, os acabamentos que não se reconheceu e entraram como comuns, as células de proxy que não se reconheceu e entraram como cartas reais, e as linhas que não entraram. `CsvSearch`, a busca das edições, e `csv_cards` levam as linhas a `CollectionImport::import_csv`. `write_collection_csv` e `write_collection_text`: a exportação |
-| `card_filter` | `CardFilter`, o filtro da tela do deck; `CollectionFilter` e `CollectionIndex`, o da coleção |
+| `card_filter` | `CardFilter`, o filtro da tela do deck; `CollectionFilter` e `CollectionIndex`, o da coleção. `sets` e `langs` restringem pela edição e pelo idioma da impressão; a carta sem a ficha vai em `unsure` |
 | `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
 | `batch` | `BatchStore`, a leva da câmera: as cartas que passaram por ela, na ordem, e o que cada uma pôs na coleção |
 | `account` | `AccountStore`, a entrada do que se leu da conta do site antigo, com a pergunta e a resposta dela |
