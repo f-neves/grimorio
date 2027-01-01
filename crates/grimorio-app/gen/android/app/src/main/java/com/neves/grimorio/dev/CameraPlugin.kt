@@ -65,6 +65,7 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
+import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -124,8 +125,8 @@ class TouchArgs {
 }
 
 /**
- * A câmera, atrás da página, e os quadros para o leitor. Nenhuma imagem sai do processo: o quadro vai
- * ao Rust pela memória e é largado em seguida.
+ * A câmera, atrás da página, e os quadros para o leitor. Daqui nenhuma imagem sai do processo: o quadro
+ * vai ao Rust pela memória e é largado em seguida. O que se guarda no aparelho é do `album.rs`.
  */
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = CameraPlugin.CAMERA)])
 class CameraPlugin(activity: Activity) : Plugin(activity) {
@@ -442,6 +443,13 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
       close()
       invoke.resolve()
     }
+  }
+
+  /** Onde ficam as imagens guardadas, fora de qualquer cópia do Android, e quanto há livre ali. */
+  @Command
+  fun images(invoke: Invoke) {
+    val own = screen.noBackupFilesDir
+    invoke.resolve(JSObject().put("folder", File(own, "leituras").path).put("free", own.usableSpace))
   }
 
   /** O calor, como o Android o conta: de 0 (nenhum aperto) a 6, e a bateria em graus. */

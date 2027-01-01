@@ -41,6 +41,7 @@ use std::{pin::Pin, rc::Rc};
 use grimorio_core::{
     batch::BatchStore,
     collection::LocationId,
+    csv::CardFinish,
     print_index::PrintIndex,
     scan::{Decision, Limits, Print, ProxyMark},
     storage::Reply,
@@ -84,6 +85,10 @@ pub enum ReaderEvent {
         name: String,
         title: Option<String>,
     },
+    /// O número desta abertura da câmera, antes de qualquer leitura. Não se repete, nem com o aplicativo
+    /// fechado. Guarde-o com cada carta lida: [`CardReader::keep_image`] o pede de volta. A câmera que
+    /// parou sozinha e volta tem o mesmo.
+    Opened(u64),
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
     Unbroken { reading: u32, from: u32 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).
@@ -157,6 +162,48 @@ pub struct Reread {
     pub report: String,
 }
 
+/// Por que se guarda a imagem de uma leitura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepWhy {
+    /// A pessoa disse que era outra coisa.
+    Corrected,
+    /// A pessoa a mandou ler de novo.
+    Reread,
+    /// Foi para "Para conferir", respondida ou não.
+    Doubt,
+}
+
+/// O que a pessoa disse que a carta é. O que ela não disse fica vazio.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RightCard {
+    /// O nome em inglês.
+    pub name: String,
+    /// A edição e o número no Scryfall.
+    pub print: Option<(String, String)>,
+    pub lang: Option<String>,
+    pub finish: Option<CardFinish>,
+    pub is_proxy: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageKept {
+    Saved,
+    /// O leitor já não tem o quadro. Não é defeito, e a tela não precisa dizer.
+    NoFrame,
+    /// O limite encheu só com corrigidas e relidas: nada se guarda até a pessoa apagar.
+    Full,
+    /// O aparelho está com pouco espaço livre.
+    NoSpace,
+}
+
+/// As imagens guardadas no aparelho.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptImages {
+    pub count: u32,
+    pub bytes: u64,
+    pub limit: u64,
+}
+
 /// Quem lê as cartas.
 pub trait CardReader {
     fn status(&self) -> StatusReply;
@@ -185,6 +232,22 @@ pub trait CardReader {
     /// não entra mais sozinha: se sair de novo, é pergunta. Tirar a carta da leva é de quem chama.
     /// Pedir de novo a mesma leitura dá a mesma resposta e não mexe na nova.
     fn reread(&self, reading: u32) -> Reply<Reread>;
+    /// Guarda no aparelho a imagem desta leitura, a do melhor quadro. A mesma leitura outra vez troca o
+    /// porquê e a resposta: diga sempre como a carta ficou, também depois de um Desfazer. `opening` é
+    /// a de quando a carta foi lida ([`ReaderEvent::Opened`]): se não é a de agora, a resposta é
+    /// `NoFrame`, e nada muda. Não atrapalha a leitura, nem quando falha.
+    fn keep_image(
+        &self,
+        opening: u64,
+        reading: u32,
+        why: KeepWhy,
+        right: Option<RightCard>,
+    ) -> Reply<ImageKept>;
+    /// Apaga do aparelho a imagem desta leitura: a dúvida se resolveu sozinha, ou a correção se desfez.
+    fn forget_image(&self, opening: u64, reading: u32) -> Reply<()>;
+    fn kept_images(&self) -> Reply<KeptImages>;
+    /// Apaga todas, e diz o que sobrou. Quem confirma com a pessoa é a tela.
+    fn delete_images(&self) -> Reply<KeptImages>;
     fn pause(&self);
     /// Larga a câmera. Depois disto nada mais chega a quem ouvia.
     fn close(&self);

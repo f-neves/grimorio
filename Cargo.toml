@@ -26,6 +26,8 @@ grimorio-supabase = { path = "crates/grimorio-supabase" }
 grimorio-ui = { path = "crates/grimorio-ui" }
 # A do Tauri.
 jni = "=0.21.1"
+# A imagem das leituras que a pessoa vai querer rever.
+jpeg-encoder = "=0.7.1"
 js-sys = "=0.3.107"
 leptos = { version = "=0.8.23", features = ["csr"] }
 leptos_router = "=0.8.17"
