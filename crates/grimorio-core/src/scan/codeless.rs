@@ -306,7 +306,7 @@ pub(super) fn ask(
     list.add(events);
     list.add([print.clone()]);
     list.add(doubts);
-    list.add(reading.by_kind_and_age(all.to_vec()));
+    list.add(reading.by_clue_and_kind(all.to_vec()));
     list.ask(why, is_first_likely, true)
 }
 
