@@ -13,11 +13,11 @@ const NAMED: [&str; 2] = ["en", "pt"];
 impl CardReading {
     /// O idioma da carta ou, se não dá para saber, os que ela pode ter. `footers` são os idiomas
     /// lidos no rodapé e quantas vezes cada um; `prints`, as impressões da resposta, e `is_all` diz
-    /// que a carta é uma delas.
+    /// que a carta é uma delas. `is_shared`: a portuguesa de alguma traz o nome em inglês.
     pub(super) fn spoken(
         &self,
         card_read: Option<(CardNo, bool)>,
-        (prints, is_all): (&[Print], bool),
+        (prints, is_all, is_shared): (&[Print], bool, bool),
         footers: &BTreeMap<&'static str, usize>,
         names: &NameBook,
     ) -> (Option<ReadLang>, Vec<String>) {
@@ -42,7 +42,7 @@ impl CardReading {
             if has(most) && !keys.is_empty() && card.is_some_and(is_denied) {
                 found.extend(by_name);
             }
-        } else if let Some(lang) = by_name {
+        } else if let Some(lang) = by_name.filter(|lang| *lang != "en" || !is_shared) {
             found.insert(lang);
         } else if card.is_some() || !prints.is_empty() {
             found.extend(NAMED);

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{LANGS, PrintLook};
+use grimorio_core::text::name_key;
 use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
 
@@ -34,6 +35,9 @@ pub fn old_sets(prints: &Path) -> Result<u32, IndexError> {
     )?;
     Ok(count)
 }
+
+/// Daqui em diante o rodapé traz o idioma.
+const WITH_LANG: &str = "2014-07-01";
 
 /// Coleções em que a carta pode trazer o rodapé de outra. Quando o número no Scryfall não diz
 /// de qual, a impressão conta como possível em todo rodapé da carta.
@@ -91,6 +95,8 @@ struct Row {
     names: BTreeSet<String>,
     /// Os nomes que só ela traz.
     titles: BTreeSet<String>,
+    /// Os impressos neste idioma.
+    printed_names: BTreeSet<String>,
 }
 
 /// As impressões lidas até agora.
@@ -129,6 +135,7 @@ impl Prints {
                 .map(str::to_owned)
                 .collect(),
             titles: card.titles.clone(),
+            printed_names: card.printed_names.clone(),
             finishes: card.finishes.iter().map(|finish| finish_bit(*finish)).sum(),
             look: look_bits(&card.look),
             promo: card.look.promo.clone(),
@@ -158,6 +165,22 @@ impl Prints {
                 self.tokens.contains(&key)
             })
         })
+    }
+
+    /// Os nomes que só uma impressão traz, em inglês ou em português: o `oracle_id` da carta, se são
+    /// da portuguesa, e o nome. Os das inglesas vêm antes. Não traz o nome em inglês, nem o das duas
+    /// faces juntas, que a câmera não lê.
+    pub(crate) fn titles(&self) -> impl Iterator<Item = (&str, bool, &String)> {
+        let of = |(lang, is_pt): (&'static str, bool)| {
+            let rows = self.rows.values().filter_map(move |langs| langs.get(lang));
+            rows.flat_map(move |row| {
+                let is_new =
+                    |title: &&String| !row.names.contains(*title) && !title.contains(" // ");
+                let titles = row.titles.iter().filter(is_new);
+                titles.map(move |title| (&*row.oracle_id, is_pt, title))
+            })
+        };
+        [("en", false), ("pt", true)].into_iter().flat_map(of)
     }
 
     pub(crate) fn strange_looks(&self) -> &BTreeMap<String, usize> {
@@ -193,6 +216,7 @@ impl Prints {
         tx.execute("INSERT INTO about VALUES (?1)", [updated_at])?;
         let cards = self.write_cards(&tx, names)?;
         self.write_rows(&tx, &cards)?;
+        self.write_name_langs(&tx, names)?;
         tx.commit()?;
         conn.execute_batch("VACUUM")?;
         Ok(())
@@ -297,6 +321,49 @@ impl Prints {
                 main.look,
                 main.promo,
             ])?;
+        }
+        Ok(())
+    }
+
+    /// As antigas que trazem noutro idioma o nome em inglês ou o português da carta.
+    fn write_name_langs(&self, tx: &Transaction<'_>, names: &Names<'_>) -> Result<(), IndexError> {
+        let mut insert =
+            tx.prepare("INSERT INTO name_langs SELECT id, ?2, ?3, ?4 FROM sets WHERE code = ?1")?;
+        for ((code, number), langs) in &self.rows {
+            let is_old = |row: &Row| !row.released_at.is_empty() && *row.released_at < *WITH_LANG;
+            if !langs.values().all(is_old) {
+                continue;
+            }
+            // O nome em inglês, o português e os bits de cada um.
+            let mut bits = [0_i64; 2];
+            for (lang, row) in langs.iter().filter(|(lang, _)| *lang != "en") {
+                let others = names.get(&*row.oracle_id).into_iter().flatten();
+                let keys = |is_pt| {
+                    let own = others.clone().filter(move |(own, _)| *own == is_pt);
+                    own.map(|(_, name)| name_key(name))
+                };
+                let english: BTreeSet<_> = row.names.iter().map(|name| name_key(name)).collect();
+                let english: BTreeSet<_> = english.into_iter().chain(keys(false)).collect();
+                let portuguese: BTreeSet<_> =
+                    keys(true).filter(|key| !english.contains(key)).collect();
+                let has = |known: &BTreeSet<String>| {
+                    let mut own = row.printed_names.iter().map(|name| name_key(name));
+                    own.any(|key| known.contains(&key))
+                };
+                let at = LANGS.iter().position(|known| known == lang);
+                let bit = 1 << at.ok_or_else(|| IndexError::Lang(lang.clone()))?;
+                if has(&english) {
+                    bits[0] |= bit;
+                }
+                if lang != "pt" && has(&portuguese) {
+                    bits[1] |= bit;
+                }
+            }
+            for (is_pt, bits) in [false, true].into_iter().zip(bits) {
+                if bits != 0 {
+                    insert.execute(params![code, number, is_pt, bits])?;
+                }
+            }
         }
         Ok(())
     }
