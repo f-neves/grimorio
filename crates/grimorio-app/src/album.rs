@@ -60,6 +60,8 @@ struct Wanted {
     id: String,
     why: KeepWhy,
     right: Option<RightCard>,
+    /// A imagem já não muda: a pessoa disse o que a carta é, e um quadro de depois pode ser de outra.
+    is_settled: bool,
 }
 
 /// O que se escreve ao lado da imagem.
@@ -76,6 +78,8 @@ pub struct Album<P> {
     /// O número desta abertura da câmera, que não se repete nem com o aplicativo fechado. Zero sem nenhuma.
     opening: u64,
     best: Option<Best<P>>,
+    /// A última leitura que já não recebe quadro.
+    sealed: u32,
     past: VecDeque<Past>,
     wanted: BTreeMap<u32, Wanted>,
     drawer: Option<Drawer>,
@@ -86,6 +90,7 @@ impl<P> Default for Album<P> {
         Self {
             opening: 0,
             best: None,
+            sealed: 0,
             past: VecDeque::new(),
             wanted: BTreeMap::new(),
             drawer: None,
@@ -115,10 +120,17 @@ impl<P: Photo> Album<P> {
         photo: P,
         text: impl FnOnce(u32) -> String,
     ) {
-        match &self.best {
-            Some(best) if best.reading == reading && best.score >= score => return,
-            Some(best) if best.reading != reading => self.turn(text),
-            _ => {}
+        if self
+            .best
+            .as_ref()
+            .is_some_and(|best| best.reading != reading)
+        {
+            self.turn(text);
+        }
+        let is_settled = self.wanted.get(&reading).is_some_and(|own| own.is_settled);
+        let is_worse = self.best.as_ref().is_some_and(|best| best.score >= score);
+        if reading <= self.sealed || is_settled || is_worse {
+            return;
         }
         self.best = Some(Best {
             reading,
@@ -127,29 +139,50 @@ impl<P: Photo> Album<P> {
         });
     }
 
-    /// A leitura de agora acabou: a imagem dela vira JPEG e, se a tela já a pediu, vai para o lugar da
-    /// que se guardou no meio.
-    pub fn turn(&mut self, text: impl FnOnce(u32) -> String) {
+    /// Nenhum quadro entra mais até esta leitura. Na pausa a pessoa pode trocar a carta por outra de
+    /// mesmo nome, e a leitura segue a mesma.
+    pub fn seal(&mut self, reading: u32, text: impl FnOnce(u32) -> String) {
+        self.turn(text);
+        self.sealed = self.sealed.max(reading);
+    }
+
+    /// A leitura de agora acabou: a imagem dela vira JPEG e, se a tela já a pediu e ainda não sabe que
+    /// carta é, vai para o lugar da que se guardou no meio.
+    fn turn(&mut self, text: impl FnOnce(u32) -> String) {
         let Some(best) = self.best.take() else {
             return;
         };
-        let Some(jpeg) = best.photo.jpeg() else {
-            return;
-        };
-        let text = text(best.reading);
-        self.past.retain(|one| one.reading != best.reading);
-        self.past.push_back(Past {
-            reading: best.reading,
-            jpeg,
-            text,
-        });
+        self.remember(best.reading, &best.photo, text);
         if let Some(wanted) = self.wanted.get(&best.reading).cloned() {
-            let _ = self.write(best.reading, &wanted);
+            self.write(best.reading, wanted);
         }
         while self.past.len() > 1
             && self.past.iter().map(|one| one.jpeg.len()).sum::<usize>() > MEMORY
         {
             self.past.pop_front();
+        }
+    }
+
+    /// Em JPEG, no lugar da que já houver desta leitura.
+    fn remember(&mut self, reading: u32, photo: &P, text: impl FnOnce(u32) -> String) {
+        let Some(jpeg) = photo.jpeg() else {
+            return;
+        };
+        self.past.retain(|one| one.reading != reading);
+        self.past.push_back(Past {
+            reading,
+            jpeg,
+            text: text(reading),
+        });
+    }
+
+    /// O texto desta leitura mudou depois de ela virar JPEG: a última palavra pode vir só na saída.
+    pub fn said(&mut self, reading: u32, text: &str) {
+        if let Some(past) = self.past.iter_mut().find(|one| one.reading == reading) {
+            text.clone_into(&mut past.text);
+        }
+        if let Some(wanted) = self.wanted.get(&reading).cloned() {
+            self.write_note(reading, wanted, text.to_owned());
         }
     }
 
@@ -167,56 +200,52 @@ impl<P: Photo> Album<P> {
             return ImageKept::NoFrame;
         }
         self.drawer(home);
-        if self
-            .best
-            .as_ref()
-            .is_some_and(|best| best.reading == reading)
-        {
-            self.now(text);
+        // A de agora em JPEG, sem deixar de procurar um quadro melhor.
+        if let Some(best) = self.best.take_if(|best| best.reading == reading) {
+            self.remember(reading, &best.photo, text);
+            self.best = Some(best);
         }
-        let id = self.wanted.get(&reading).map(|own| own.id.clone());
+        let was_settled = self.wanted.get(&reading).is_some_and(|own| own.is_settled);
         let wanted = Wanted {
-            id: id.unwrap_or_else(|| new_id(reading)),
+            id: id_of(opening, reading),
+            is_settled: was_settled || right.is_some() || why != KeepWhy::Doubt,
             why,
             right,
         };
-        let kept = self.write(reading, &wanted);
-        if kept == ImageKept::Saved {
-            self.wanted.insert(reading, wanted);
-        }
-        kept
+        self.write(reading, wanted)
     }
 
-    /// A de agora em JPEG, sem deixar de procurar um quadro melhor.
-    fn now(&mut self, text: impl FnOnce(u32) -> String) {
-        let Some(best) = &self.best else {
-            return;
-        };
-        let Some(jpeg) = best.photo.jpeg() else {
-            return;
-        };
-        let reading = best.reading;
-        self.past.retain(|one| one.reading != reading);
-        self.past.push_back(Past {
-            reading,
-            jpeg,
-            text: text(reading),
-        });
-    }
-
-    fn write(&mut self, reading: u32, wanted: &Wanted) -> ImageKept {
-        let past = self.past.iter().find(|one| one.reading == reading);
+    /// A imagem só troca enquanto a leitura é uma dúvida sem resposta. Por isso, se o aplicativo morre
+    /// entre a imagem nova e a nota, a nota de antes ainda serve.
+    fn write(&mut self, reading: u32, wanted: Wanted) -> ImageKept {
         let Some(drawer) = &mut self.drawer else {
             return ImageKept::NoFrame;
         };
+        let was_settled = self.wanted.get(&reading).is_some_and(|own| own.is_settled);
+        let past = self.past.iter().find(|one| one.reading == reading);
         let text = past.map(|past| past.text.clone());
         let text = text.or_else(|| drawer.text(&wanted.id)).unwrap_or_default();
-        let note = Note {
-            why: wanted.why,
-            right: wanted.right.clone(),
-            text,
-        };
-        drawer.put(&wanted.id, past.map(|past| &*past.jpeg), &note)
+        let jpeg = past.map(|past| &*past.jpeg);
+        let jpeg = jpeg.filter(|_| !was_settled || !drawer.has(&wanted.id));
+        let kept = drawer.put(&wanted.id, jpeg, &wanted.note(text));
+        self.settle(reading, wanted, kept)
+    }
+
+    fn write_note(&mut self, reading: u32, wanted: Wanted, text: String) {
+        if let Some(drawer) = &mut self.drawer {
+            let kept = drawer.put(&wanted.id, None, &wanted.note(text));
+            self.settle(reading, wanted, kept);
+        }
+    }
+
+    /// Só se lembra do que está mesmo no aparelho.
+    fn settle(&mut self, reading: u32, wanted: Wanted, kept: ImageKept) -> ImageKept {
+        if kept == ImageKept::Saved {
+            self.wanted.insert(reading, wanted);
+        } else {
+            self.wanted.remove(&reading);
+        }
+        kept
     }
 
     /// Apaga a desta leitura desta abertura. A da memória fica: a pessoa ainda pode corrigir a carta.
@@ -244,7 +273,7 @@ impl<P: Photo> Album<P> {
 
     /// A tela fechou: nada fica na memória.
     pub fn close(&mut self) {
-        self.best = None;
+        (self.best, self.sealed) = (None, 0);
         self.past.clear();
         self.wanted.clear();
     }
@@ -256,9 +285,19 @@ impl<P: Photo> Album<P> {
     }
 }
 
-/// O nome da imagem no aparelho. O número da leitura recomeça a cada abertura, e a hora não.
-fn new_id(reading: u32) -> String {
-    format!("{:013}-{reading}", now_ms())
+impl Wanted {
+    fn note(&self, text: String) -> Note {
+        Note {
+            why: self.why,
+            right: self.right.clone(),
+            text,
+        }
+    }
+}
+
+/// O nome da imagem no aparelho: em ordem, e sem se repetir de uma abertura para outra.
+fn id_of(opening: u64, reading: u32) -> String {
+    format!("{opening:013}-{reading:06}")
 }
 
 fn now_ms() -> u64 {
@@ -317,63 +356,72 @@ impl Drawer {
         Some(note_of(&self.file(id, "json"))?.text)
     }
 
-    /// Sem `jpeg`, só a nota muda.
+    fn has(&self, id: &str) -> bool {
+        self.items.iter().any(|item| item.id == id)
+    }
+
+    /// Sem `jpeg`, ou sem lugar para ele, só a nota da que já está guardada muda.
     fn put(&mut self, id: &str, jpeg: Option<&[u8]>, note: &Note) -> ImageKept {
-        let has_own = self.items.iter().any(|item| item.id == id);
-        if jpeg.is_none() && !has_own {
-            return ImageKept::NoFrame;
-        }
+        let has_own = self.has(id);
         let Ok(text) = serde_json::to_vec(note) else {
             return ImageKept::NoFrame;
         };
-        if let Some(jpeg) = jpeg {
-            let need = size(jpeg.len() + text.len());
-            if self.free < MIN_FREE + need {
-                return ImageKept::NoSpace;
-            }
-            if !self.make_room(id, need) {
-                return ImageKept::Full;
-            }
+        let image = match jpeg {
+            Some(jpeg) => self.put_image(id, jpeg, size(text.len())),
+            None => ImageKept::NoFrame,
+        };
+        if image != ImageKept::Saved && !has_own {
+            return image;
         }
         // A nota por último: imagem sem nota é sobra, e sai na próxima abertura.
-        let image = jpeg.map_or(Ok(()), |jpeg| replace(&self.file(id, "jpg"), jpeg));
-        let wrote = image.and_then(|()| replace(&self.file(id, "json"), &text));
+        let wrote = replace(&self.file(id, "json"), &text);
         self.items.retain(|item| item.id != id);
-        let Some(item) = item_of(&self.folder, id) else {
+        let item = item_of(&self.folder, id).filter(|_| wrote.is_ok());
+        let Some(item) = item else {
+            // Com a nota de antes, ela diria outra carta: melhor nenhuma.
             self.drop_files(id);
             return ImageKept::NoSpace;
         };
         self.items.push(item);
         self.items.sort_by(|a, b| a.id.cmp(&b.id));
-        if wrote.is_ok() {
-            ImageKept::Saved
-        } else {
-            ImageKept::NoSpace
+        ImageKept::Saved
+    }
+
+    fn put_image(&mut self, id: &str, jpeg: &[u8], note: u64) -> ImageKept {
+        let need = size(jpeg.len()) + note;
+        if self.free < MIN_FREE + need {
+            return ImageKept::NoSpace;
         }
+        if !self.make_room(id, need) {
+            return ImageKept::Full;
+        }
+        let wrote = replace(&self.file(id, "jpg"), jpeg);
+        wrote.map_or(ImageKept::NoSpace, |()| ImageKept::Saved)
     }
 
     /// Abre lugar para tantos bytes, tirando as dúvidas mais antigas. Se nem sem elas cabe, não tira
     /// nenhuma.
     fn make_room(&mut self, own: &str, need: u64) -> bool {
         let others = || self.items.iter().filter(|item| item.id != own);
-        let used: u64 = others().map(|item| item.bytes).sum();
-        let mut over = (used + need).saturating_sub(self.limit);
-        let doubts = others().filter(|item| item.why == KeepWhy::Doubt);
-        let mut out = Vec::new();
-        for item in doubts {
-            if over == 0 {
-                break;
-            }
-            over = over.saturating_sub(item.bytes);
-            out.push(item.id.clone());
-        }
-        if over > 0 {
+        let fixed = others().filter(|item| item.why != KeepWhy::Doubt);
+        if fixed.map(|item| item.bytes).sum::<u64>() + need > self.limit {
             return false;
         }
-        for id in out {
+        let doubts = others().filter(|item| item.why == KeepWhy::Doubt);
+        let doubts: Vec<String> = doubts.map(|item| item.id.clone()).collect();
+        for id in doubts {
+            if self.used_without(own) + need <= self.limit {
+                break;
+            }
             self.remove(&id);
         }
-        true
+        // A que não saiu do aparelho ainda ocupa.
+        self.used_without(own) + need <= self.limit
+    }
+
+    fn used_without(&self, own: &str) -> u64 {
+        let others = self.items.iter().filter(|item| item.id != own);
+        others.map(|item| item.bytes).sum()
     }
 
     fn remove(&mut self, id: &str) {
@@ -390,11 +438,24 @@ impl Drawer {
         }
     }
 
+    /// Tudo o que há na pasta, conhecido ou não. O que não saiu segue na conta.
     fn clear(&mut self) {
-        let ids: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
-        for id in ids {
-            self.remove(&id);
+        let mut left = BTreeMap::new();
+        let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        for path in files.map(|file| file.path()) {
+            if fs::remove_file(&path).is_err()
+                && let Some(id) = path.file_stem().and_then(|name| name.to_str())
+            {
+                *left.entry(id.to_owned()).or_insert(0) +=
+                    fs::metadata(&path).map_or(0, |file| file.len());
+            }
         }
+        let item = |(id, bytes): (String, u64)| Item {
+            why: note_of(&self.file(&id, "json")).map_or(KeepWhy::Doubt, |note| note.why),
+            id,
+            bytes,
+        };
+        self.items = left.into_iter().map(item).collect();
     }
 
     fn count(&self) -> KeptImages {
@@ -682,5 +743,113 @@ mod tests {
             Some(note.right?.name)
         });
         assert_eq!(names.collect::<Vec<_>>(), ["Lobo", "Gato"]);
+    }
+
+    #[test]
+    fn a_paused_or_answered_reading_takes_no_other_frame() {
+        let folder = Folder::new("pausa");
+        let mut album = Album::default();
+        let keep = |album: &mut Album<Fake>, reading, right| {
+            album.keep((0, reading), Doubt, right, folder.place(), text)
+        };
+        album.offer(1, BAD, Fake(1), text);
+        keep(&mut album, 1, None);
+        album.seal(1, text);
+        // Outra, de mesmo nome, posta na pausa.
+        album.offer(1, GOOD, Fake(9), text);
+        keep(&mut album, 1, Some(right("Lobo")));
+        album.offer(2, BAD, Fake(2), text);
+        assert_eq!(folder.kept(), [(1, Doubt)]);
+        // Sem pausa, a que já tem resposta também não muda, nem se ela se desfaz.
+        keep(&mut album, 2, Some(right("Urso")));
+        album.offer(2, GOOD, Fake(9), text);
+        keep(&mut album, 2, None);
+        album.offer(2, GOOD, Fake(9), text);
+        album.offer(3, GOOD, Fake(3), text);
+        assert_eq!(folder.kept(), [(1, Doubt), (2, Doubt)]);
+        // Pausada antes de ter quadro bom.
+        album.seal(4, text);
+        album.offer(4, GOOD, Fake(9), text);
+        assert_eq!(keep(&mut album, 4, None), ImageKept::NoFrame);
+    }
+
+    /// As respostas que estão no aparelho.
+    fn names(folder: &Folder) -> Vec<String> {
+        let drawer = Drawer::open(folder.0.clone());
+        let notes = drawer.items.iter();
+        let notes = notes.filter_map(|item| note_of(&drawer.file(&item.id, "json"))?.right);
+        notes.map(|right| right.name).collect()
+    }
+
+    #[test]
+    fn without_room_the_answer_still_changes_or_the_image_goes() {
+        let folder = Folder::new("resposta");
+        let mut album = Album::default();
+        album.offer(1, GOOD, Fake(1), text);
+        let keep = |album: &mut Album<Fake>, name, free| {
+            let place = Place {
+                free,
+                ..folder.place()
+            };
+            album.keep((0, 1), Corrected, Some(right(name)), place, text)
+        };
+        assert_eq!(keep(&mut album, "Lobo", u64::MAX), ImageKept::Saved);
+        assert_eq!(keep(&mut album, "Urso", 0), ImageKept::Saved);
+        assert_eq!(names(&folder), ["Urso"]);
+        // Cheio, e com uma dúvida sem resposta que ganharia imagem melhor.
+        album.offer(2, BAD, Fake(2), text);
+        album.keep((0, 2), Doubt, None, folder.place(), text);
+        album.offer(2, GOOD, Fake(3), text);
+        if let Some(drawer) = album.drawer.as_mut() {
+            drawer.limit = 100;
+        }
+        let kept = album.keep((0, 2), Doubt, Some(right("Gato")), folder.place(), text);
+        assert_eq!(kept, ImageKept::Saved);
+        assert_eq!(names(&folder), ["Urso", "Gato"]);
+        assert_eq!(folder.kept(), [(1, Corrected), (2, Doubt)]);
+        // Nem a nota entra.
+        let stuck = folder.0.join(id_of(0, 1)).with_extension("novo");
+        fs::create_dir_all(stuck).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(keep(&mut album, "Peixe", u64::MAX), ImageKept::NoSpace);
+        assert_eq!(names(&folder), ["Gato"]);
+    }
+
+    #[test]
+    fn what_does_not_leave_the_device_still_counts() {
+        let folder = Folder::new("presa");
+        let mut album = Album::default();
+        for reading in 1..3 {
+            album.offer(reading, GOOD, Fake(1), text);
+            album.keep((0, reading), Doubt, None, folder.place(), text);
+        }
+        // Uma pasta no lugar da imagem não se apaga como arquivo.
+        let stuck = folder.0.join(id_of(0, 1)).with_extension("jpg");
+        let done = fs::remove_file(&stuck).and_then(|()| fs::create_dir_all(&stuck));
+        done.unwrap_or_else(|error| panic!("{error}"));
+        album.offer(3, GOOD, Fake(3), text);
+        if let Some(drawer) = album.drawer.as_mut() {
+            drawer.limit = 2_500;
+        }
+        // A primeira não sai, e a segunda sai por ela.
+        album.keep((0, 3), Doubt, None, folder.place(), text);
+        let count = album.count(folder.place());
+        assert_eq!(count.doubts, 2);
+        fs::write(folder.0.join("solta.jpg"), "x").unwrap_or_else(|error| panic!("{error}"));
+        let left = album.delete(folder.place());
+        assert_eq!((left.corrected, left.doubts), (0, 1));
+        assert_eq!(fs::read_dir(&folder.0).map_or(0, Iterator::count), 1);
+    }
+
+    #[test]
+    fn the_last_word_reaches_the_note_of_a_reading_that_is_over() {
+        let folder = Folder::new("palavra");
+        let mut album = Album::default();
+        album.offer(1, GOOD, Fake(1), text);
+        album.keep((0, 1), Doubt, None, folder.place(), text);
+        album.seal(1, text);
+        album.said(1, "a pergunta da saída");
+        let drawer = Drawer::open(folder.0.clone());
+        let note = drawer.text(&id_of(0, 1));
+        assert_eq!(note.as_deref(), Some("a pergunta da saída"));
     }
 }

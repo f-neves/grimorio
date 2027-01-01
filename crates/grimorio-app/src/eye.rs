@@ -248,6 +248,8 @@ struct Visit {
     /// A leitura em curso, e quando o primeiro quadro dela chegou.
     began: Option<(u64, Instant)>,
     notes: Notes,
+    /// As leituras que tiveram resposta neste passo.
+    answered: Vec<u64>,
     /// A última recusada, e o que se respondeu.
     reread: Option<(u64, Reread)>,
 }
@@ -255,7 +257,14 @@ struct Visit {
 /// O que se leu nas últimas leituras, em texto, para a pessoa copiar quando o leitor erra. Só na
 /// memória.
 #[derive(Default)]
-struct Notes(VecDeque<(u64, Vec<String>)>);
+struct Notes(VecDeque<Note>);
+
+/// Uma leitura, linha por linha, e a última palavra sobre ela.
+struct Note {
+    reading: u64,
+    lines: Vec<String>,
+    last: Option<String>,
+}
 
 impl Notes {
     /// Quantas leituras se guardam, e quantas linhas de cada uma.
@@ -263,22 +272,41 @@ impl Notes {
     const LINES: usize = 60;
 
     fn add(&mut self, reading: u64, line: impl FnOnce() -> String) {
-        if self.0.back().is_none_or(|(last, _)| *last != reading) {
+        if self.0.back().is_none_or(|last| last.reading != reading) {
             if self.0.len() >= Self::KEPT {
                 self.0.pop_front();
             }
-            self.0.push_back((reading, Vec::new()));
+            self.0.push_back(Note {
+                reading,
+                lines: Vec::new(),
+                last: None,
+            });
         }
-        if let Some((_, lines)) = self.0.back_mut()
-            && lines.len() < Self::LINES
+        if let Some(note) = self.0.back_mut()
+            && note.lines.len() < Self::LINES
         {
-            lines.push(line());
+            note.lines.push(line());
+        }
+    }
+
+    /// Pode vir depois de a leitura seguinte começar, e vale a mais nova.
+    fn close(&mut self, reading: u64, answer: &str) {
+        if let Some(note) = self.0.iter_mut().find(|note| note.reading == reading) {
+            note.last = Some(format!("última palavra -> {answer}"));
         }
     }
 
     fn of(&self, reading: u64) -> String {
-        let own = self.0.iter().find(|(own, _)| *own == reading);
-        own.map_or_else(String::new, |(_, lines)| lines.join("\n"))
+        let Some(own) = self.0.iter().find(|note| note.reading == reading) else {
+            return String::new();
+        };
+        let lines: Vec<&str> = own
+            .lines
+            .iter()
+            .chain(&own.last)
+            .map(|line| &**line)
+            .collect();
+        lines.join("\n")
     }
 }
 
@@ -401,7 +429,7 @@ fn attend<S: Sight>(
         if let Err(why) = done {
             // O índice ainda serve para a última palavra: as redes é que podem ter ficado pela metade.
             if let Some(visit) = visit.take() {
-                visit.end(index_of(tools.as_ref()), Some(why));
+                visit.end(index_of(tools.as_ref()), Some(why), &mut album);
             }
             tools = None;
         }
@@ -449,8 +477,7 @@ fn step<S: Sight>(
             // Sem um porquê, foi a tela que fechou.
             let is_last = why.is_none();
             if let Some(visit) = visit.take() {
-                album.turn(|reading| visit.text(reading));
-                visit.end(index_of(tools.as_ref()), why);
+                visit.end(index_of(tools.as_ref()), why, album);
             }
             if is_last {
                 album.close();
@@ -472,11 +499,14 @@ fn step<S: Sight>(
             if let Some(visit) = visit {
                 visit.limits = None;
                 visit.clock.stop();
+                visit.seal(album);
             }
         }
         Some(Job::Frame(frame)) => {
             if let (Some(visit), Some((sight, index))) = (visit, tools) {
-                visit.frame(&frame, sight, &**index, album)?;
+                let done = visit.frame(&frame, sight, &**index, album);
+                visit.relay(album);
+                done?;
             }
         }
         Some(Job::Reread {
@@ -511,10 +541,12 @@ fn step<S: Sight>(
         }
         None => {
             if let (Some(own), Some((_, index))) = (visit.as_mut(), tools.as_ref()) {
-                own.tick(&**index)?;
+                let done = own.tick(&**index);
+                own.relay(album);
+                done?;
             }
             if let Some(own) = visit.take_if(|own| own.heard_from.elapsed() > SILENCE) {
-                own.end(index_of(tools.as_ref()), Some(SILENT.to_owned()));
+                own.end(index_of(tools.as_ref()), Some(SILENT.to_owned()), album);
             }
         }
     }
@@ -558,6 +590,7 @@ impl Visit {
             heard_from: Instant::now(),
             began: None,
             notes: Notes::default(),
+            answered: Vec::new(),
             reread: None,
         }
     }
@@ -566,6 +599,20 @@ impl Visit {
     fn text(&self, reading: u32) -> String {
         let own = reading.saturating_sub(self.before);
         self.notes.of(own.into())
+    }
+
+    /// Depois disto, nenhum quadro é imagem da leitura de agora.
+    fn seal<P: Photo>(&self, album: &mut Album<P>) {
+        let reading = self.before.saturating_add(number(self.session.reading()));
+        album.seal(reading, |reading| self.text(reading));
+    }
+
+    /// Passa adiante o texto das leituras que tiveram resposta agora.
+    fn relay<P: Photo>(&mut self, album: &mut Album<P>) {
+        for reading in std::mem::take(&mut self.answered) {
+            let reading = self.before.saturating_add(number(reading));
+            album.said(reading, &self.text(reading));
+        }
     }
 
     /// Larga esta leitura, se é a de agora. Se já há outra carta na câmera, a dela segue.
@@ -591,7 +638,12 @@ impl Visit {
 
     /// A última palavra sobre a carta que estava na câmera e, se há um porquê, por que parou. Nunca
     /// falha nem cai: quem fecha espera a resposta. Sem o índice, a carta sai sem a pergunta.
-    fn end(mut self, index: Option<&dyn ScanIndex>, why: Option<String>) {
+    fn end<P: Photo>(
+        mut self,
+        index: Option<&dyn ScanIndex>,
+        why: Option<String>,
+        album: &mut Album<P>,
+    ) {
         let last = AssertUnwindSafe(|| {
             if let Some(index) = index {
                 let news = self.teller.leave(index).unwrap_or_default();
@@ -599,6 +651,11 @@ impl Visit {
             }
         });
         let _ = catch_unwind(last);
+        let images = AssertUnwindSafe(|| {
+            self.seal(album);
+            self.relay(album);
+        });
+        let _ = catch_unwind(images);
         let stop = AssertUnwindSafe(|| {
             if let Some(why) = why {
                 (self.tell)(Heard::Stopped(why));
@@ -636,11 +693,12 @@ impl Visit {
             !shot.foot.is_empty(),
             measure.sharpness.unwrap_or_default(),
         );
+        let has_two = shot.has_two;
         let step = self.session.push(shot, index, limits, &today());
         let step: Step = step.map_err(|_| INDEX_FAILED)?;
         let reading = step.reading;
         // O que pode ser de outra carta não é imagem desta.
-        let is_own = !matches!(step.change, Change::Unsure | Change::Gone);
+        let is_own = !has_two && !matches!(step.change, Change::Unsure | Change::Gone);
         self.notes.add(reading, || {
             let answer = step.decision.as_ref().map(answer_of);
             let answer = answer.map_or_else(String::new, |answer| format!(" -> {answer}"));
@@ -700,6 +758,10 @@ impl Visit {
             _ => None,
         });
         for one in news {
+            if let News::Decision { reading, decision } = &one {
+                self.notes.close(*reading, &answer_of(decision));
+                self.answered.push(*reading);
+            }
             let mut answered = None;
             match one {
                 News::Unbroken { reading, .. } => self.began = arrived.map(|at| (reading, at)),
@@ -838,16 +900,17 @@ mod tests {
     /// legível, 2 um quadro que não bate, 3 um erro e 4 um pânico.
     struct Fake;
 
-    impl Photo for () {
+    /// O número do quadro, no lugar da imagem.
+    impl Photo for u8 {
         fn jpeg(&self) -> Option<Vec<u8>> {
-            Some(vec![1; 10])
+            Some(vec![*self; 10])
         }
     }
 
     impl Sight for Fake {
-        type Kept = ();
+        type Kept = u8;
 
-        fn see(&mut self, frame: &RawFrame, _: &mut Measure) -> Fallible<Option<(Shot, ())>> {
+        fn see(&mut self, frame: &RawFrame, _: &mut Measure) -> Fallible<Option<(Shot, u8)>> {
             match frame.width {
                 2 => return Ok(None),
                 5 => thread::sleep(Duration::from_millis(100)),
@@ -855,7 +918,13 @@ mod tests {
                 4 => panic!("caiu"),
                 _ => {}
             }
-            let has_card = [1, 5].contains(&frame.width);
+            // O 6 e o 7 têm rodapé, e o 7, duas cartas.
+            let has_card = [1, 5, 6, 7].contains(&frame.width);
+            let foot = TextLine {
+                text: "Ilus. Fulano".to_owned(),
+                area: [0.1, 0.94, 0.6, 0.96],
+                confidence: None,
+            };
             let line = TextLine {
                 text: "Xyzzy Qwfp".to_owned(),
                 area: [0.1, 0.05, 0.6, 0.09],
@@ -865,12 +934,14 @@ mod tests {
                 found: has_card,
                 height: 900.0,
                 name: vec![line; usize::from(has_card)],
+                foot: vec![foot; usize::from(frame.width > 5)],
+                has_two: frame.width == 7,
                 ..Shot::default()
             };
-            Ok(Some((shot, ())))
+            Ok(Some((shot, u8::try_from(frame.width).unwrap_or(0))))
         }
 
-        fn maker(&mut self, (): &()) -> Fallible<Option<TextLine>> {
+        fn maker(&mut self, _: &u8) -> Fallible<Option<TextLine>> {
             Ok(None)
         }
     }
@@ -1092,6 +1163,71 @@ mod tests {
         });
         let left = answer.recv_timeout(Duration::from_secs(5)).ok();
         assert_eq!(left.map(|left| (left.corrected, left.doubts)), Some((0, 0)));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_image_is_of_the_card_before_the_pause_and_has_the_last_word() {
+        let folder =
+            std::env::temp_dir().join(format!("grimorio-olho-pausa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (camera, _) = ready();
+        // Os quadros antes da pausa, os de depois, e o que se guarda.
+        for (before, after, kept) in [(&[1, 7][..], &[6][..], 1), (&[1, 7, 6], &[1], 6)] {
+            let log = Log::default();
+            let heard = Arc::clone(&log);
+            let (send, opening) = channel();
+            let (send_answer, answer) = channel();
+            let tell = move |event| match event {
+                Heard::Opened(opening) => drop(send.send(opening)),
+                Heard::Unbroken { .. } => {
+                    if let Ok(mut log) = heard.lock() {
+                        log.push("começou".to_owned());
+                    }
+                }
+                Heard::Decision { .. } => {
+                    let _ = send_answer.send(());
+                }
+                _ => {}
+            };
+            camera.open(tell, false, 0);
+            camera.read(limits(400));
+            for width in before {
+                show(&camera, *width);
+            }
+            assert!(wait(|| camera.is_free() && said(&log) == ["começou"]));
+            let opening = opening.recv_timeout(Duration::from_secs(5)).unwrap_or(0);
+            let place = Place {
+                folder: folder.clone(),
+                free: u64::MAX,
+            };
+            camera.keep_image(place.clone(), (opening, 1), KeepWhy::Doubt, None, |_| ());
+            camera.pause();
+            camera.read(limits(400));
+            for width in after {
+                show(&camera, *width);
+            }
+            // O prazo, que só corre com a câmera lendo, traz a resposta depois da pausa.
+            assert!(answer.recv_timeout(Duration::from_secs(5)).is_ok());
+            let (send, ended) = channel();
+            camera.end(None, move || {
+                let _ = send.send(());
+            });
+            assert!(ended.recv_timeout(Duration::from_secs(5)).is_ok());
+            assert_eq!(said(&log), ["começou"], "é a mesma leitura");
+            let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            let (mut image, mut note) = (Vec::new(), String::new());
+            for path in files.map(|file| file.path()) {
+                if path.extension().is_some_and(|kind| kind == "jpg") {
+                    image = std::fs::read(path).unwrap_or_default();
+                } else {
+                    note = std::fs::read_to_string(path).unwrap_or_default();
+                }
+            }
+            assert_eq!(image.first(), Some(&kept));
+            assert!(note.contains("última palavra -> "), "{note}");
+            camera.delete_images(place, |_| ());
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 
