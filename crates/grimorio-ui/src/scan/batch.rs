@@ -344,6 +344,50 @@ impl Entry {
         is_of_reader && is_new
     }
 
+    /// Junta um sinal de proxy que veio depois da resposta. Ele desmente a foil, e quem a tira é
+    /// [`Self::drop_foil`]: até lá, ela e o sinal ficam juntos no que se leu.
+    fn see_proxy(&mut self, mark: ProxyMark) {
+        let was_foil = self.read.told.is_foil;
+        self.read.told.add_proxy(mark);
+        self.read.told.is_foil = was_foil;
+    }
+
+    /// O leitor a deu como foil, e depois viu nela um sinal de proxy: a cópia impressa traz a estrela
+    /// da original. Ela volta ao que seria sem a estrela, e quase sempre é pergunta. O resto que a
+    /// pessoa mudou continua. Diz se mudou.
+    fn drop_foil(&mut self) -> bool {
+        let told = &self.read.told;
+        if !told.is_foil || told.proxies().is_empty() || !self.is_quiet() {
+            return false;
+        }
+        let entered = match &self.state {
+            // A cancelada não volta a perguntar. Se voltar à leva, sim.
+            Some(CardState::In(entered)) if self.copies > 0 => entered,
+            Some(CardState::Twin(entered)) => entered,
+            _ => return false,
+        };
+        let mut entered = (**entered).clone();
+        self.read.told.is_foil = false;
+        if is_sure(&entered.print, &self.defaults, self.read.told.maybe_foil) {
+            entered.finish = likely(&entered.print, &self.defaults);
+            if let Some(own) = self.state.as_mut().and_then(CardState::entered_mut) {
+                *own = entered;
+            }
+            return true;
+        }
+        self.defaults.condition = entered.condition;
+        self.defaults.location = entered.location;
+        if self.is_proxy_chosen {
+            self.defaults.proxy = entered.proxy;
+        }
+        self.is_auto = false;
+        self.state = Some(CardState::Ask(Question {
+            lang: entered.lang,
+            ..question(AskWhat::Finish, vec![entered.print])
+        }));
+        true
+    }
+
     /// Pode ser também uma que não está entre as opções.
     pub(super) fn has_more(&self) -> bool {
         self.read.has_more()
@@ -463,7 +507,8 @@ impl Entry {
         if is_doubt {
             return CardState::Ask(proxy_question(entered));
         }
-        self.copies = 1;
+        // A que entrou e voltou a ser pergunta guarda as cópias que a pessoa disse.
+        self.copies = self.copies.max(1);
         CardState::In(Box::new(entered))
     }
 
@@ -1013,6 +1058,13 @@ impl Batch {
             defaults: Defaults {
                 no_promos: false,
                 set: None,
+                // O "Comuns" de antes do automático não era escolha de ninguém.
+                is_finish_auto: self.defaults.finish == Some(CardFinish::Nonfoil)
+                    || self.defaults.is_finish_auto,
+                finish: self
+                    .defaults
+                    .finish
+                    .filter(|one| *one != CardFinish::Nonfoil),
                 ..self.defaults.clone()
             },
             ..Self::default()
@@ -1119,6 +1171,11 @@ impl Batch {
                 entry.same_as = None;
                 let no = entry.no;
                 self.touch(no);
+            }
+        }
+        for at in 0..self.entries.len() {
+            if self.entries[at].drop_foil() {
+                self.touch(self.entries[at].no);
             }
         }
         let doubts = doubt::doubts(&self.entries, &self.refused);
@@ -1722,8 +1779,13 @@ impl Batch {
             entry.stage = before.stage;
             entry.is_auto = before.is_auto;
             if let Some(card) = before.card.clone() {
+                // O que o leitor viu depois do gesto continua valendo.
+                let marks = entry.read.told.proxies();
                 entry.show(card);
                 entry.title.clone_from(&before.title);
+                for mark in marks {
+                    entry.see_proxy(mark);
+                }
             } else {
                 // Esperava o leitor, que pode já não responder: fica com o que se leu.
                 entry.state = None;
@@ -1885,7 +1947,7 @@ impl Batch {
         {
             entered.proxy = true;
         }
-        entry.read.told.add_proxy(mark);
+        entry.see_proxy(mark);
         // O que falhou, ou espera a pessoa, só se manda de novo quando ela disser.
         if entry.is_quiet() {
             let no = entry.no;
@@ -1977,6 +2039,8 @@ impl Batch {
         };
         let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.told.maybe_foil);
         let open = entry.open_langs(&entered.print);
+        // O acabamento passa a ser o que a pessoa disse, e a estrela já não o muda.
+        entry.read.told.is_foil = false;
         entry.stage = Stage::Told;
         entry.is_auto = false;
         entry.name = Some(entered.print.name.clone());
@@ -2367,18 +2431,25 @@ fn open_langs(read: &ReadMarks, print: &Print) -> Vec<String> {
     maybe.into_iter().map(str::to_owned).collect()
 }
 
-/// Os padrões de quem nunca escolheu: sem local, comum e nova. O idioma que não se lê, pergunta-se.
+/// Os padrões de quem nunca escolheu: sem local, nova, e o acabamento automático. O idioma que não se
+/// lê, pergunta-se.
 fn first_defaults() -> Defaults {
     Defaults {
-        finish: Some(CardFinish::Nonfoil),
+        is_finish_auto: true,
         ..Defaults::default()
     }
+}
+
+/// O acabamento da leva, se ela tem um. No automático, sem a estrela, é a comum.
+fn wanted_finish(defaults: &Defaults) -> Option<CardFinish> {
+    let auto = defaults.is_finish_auto.then_some(CardFinish::Nonfoil);
+    defaults.finish.or(auto)
 }
 
 /// O acabamento, para quem não perguntar: o da leva, se a impressão saiu nele.
 fn likely(print: &Print, defaults: &Defaults) -> CardFinish {
     let finishes = finishes(print);
-    let wanted = defaults.finish.unwrap_or(CardFinish::Nonfoil);
+    let wanted = wanted_finish(defaults).unwrap_or(CardFinish::Nonfoil);
     if finishes.contains(&wanted) {
         wanted
     } else {
@@ -2390,12 +2461,24 @@ fn likely(print: &Print, defaults: &Defaults) -> CardFinish {
 /// brilhantes ela é.
 fn is_sure(print: &Print, defaults: &Defaults, maybe_foil: bool) -> bool {
     let finishes = finishes(print);
-    let is_wanted = defaults.finish.is_some_and(|wanted| {
+    let is_wanted = wanted_finish(defaults).is_some_and(|wanted| {
         let shiny = finishes.iter().filter(|one| **one != CardFinish::Nonfoil);
         let is_clear = !maybe_foil || wanted != CardFinish::Nonfoil && shiny.count() == 1;
         finishes.contains(&wanted) && is_clear
     });
     finishes.len() == 1 || is_wanted
+}
+
+/// O acabamento que o leitor provou pela estrela: o único brilhante da impressão. "Comuns" é escolha da
+/// pessoa, e a proxy traz a estrela da original.
+fn star_finish(read: &ReadMarks, print: &Print, defaults: &Defaults) -> Option<CardFinish> {
+    let is_denied = defaults.proxy || defaults.finish == Some(CardFinish::Nonfoil);
+    if !read.told.is_foil || is_denied {
+        return None;
+    }
+    let shiny = finishes(print).into_iter();
+    let mut shiny = shiny.filter(|one| *one != CardFinish::Nonfoil);
+    shiny.next().filter(|_| shiny.next().is_none())
 }
 
 /// O que entrou é a carta deste nome?
@@ -2485,12 +2568,13 @@ fn judge(
                     lang = open.pop();
                 }
             }
+            let star = star_finish(read, &print, defaults);
             let state = if maybe_token {
                 ask(AskWhat::Token, vec![*print])
             } else if is_other_lang(read, &print) {
                 // O da leva não responde por ele, e nada entra calado noutro idioma.
                 ask(AskWhat::Edition, vec![*print])
-            } else if !is_sure(&print, defaults, maybe_foil) {
+            } else if star.is_none() && !is_sure(&print, defaults, maybe_foil) {
                 ask(AskWhat::Finish, vec![*print])
             } else if lang
                 .as_ref()
@@ -2501,6 +2585,7 @@ fn judge(
             } else {
                 let question = Question {
                     lang: lang.clone(),
+                    finish: star,
                     ..question(AskWhat::Edition, vec![*print])
                 };
                 let print = &question.prints[0];

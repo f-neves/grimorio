@@ -370,7 +370,7 @@ async function race(t, seed) {
       if (key(entered.print) !== read.key && !acts(no, 'Pick')) throw new Error(`a edição da ${no} mudou sem ninguém escolher`);
       // A faixa dizia para onde ela ia quando passou, e corrigir não muda isso.
       const words = [PLACES[entered.location] ?? 'sem local', CODES[entered.condition]].filter(Boolean).join(' · ');
-      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^(comum|proxies$|inglês$|português$)/.test(part)).join(' · '));
+      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^(comum|foil|proxies$|inglês$|português$)/.test(part)).join(' · '));
       const isPlaced = acts(no, 'Condition', 'Volta') ? terms.some((one) => one.startsWith(PLACES[entered.location] ?? 'sem local')) : terms.includes(words);
       if (!isPlaced) throw new Error(`a ${no} entrou em "${words}", e a faixa dizia "${read.strips.join('" ou "')}"`);
       // A marca de proxy é a da faixa, ou uma que a pessoa pôs só nela.

@@ -6,8 +6,8 @@ use grimorio_core::{
     collection::{CollectionCard, CollectionCardId, LocationId},
     csv::{CardCondition, CardFinish},
     scan::{
-        CardNo, Decision, ModernFooter, Outcome, Print, PrintKind, PrintLang, PrintLook, ReadLang,
-        Why,
+        CardNo, Decision, ModernFooter, Outcome, Print, PrintKind, PrintLang, PrintLook, ProxyClue,
+        ProxyMark, ProxySign, ReadLang, Why,
     },
     storage::StoreError,
 };
@@ -281,6 +281,11 @@ fn same(batch: &Batch, no: u32) -> Option<u32> {
 
 fn is_in(batch: &Batch, no: u32) -> bool {
     batch.get(no).is_some_and(|entry| entry.entered().is_some())
+}
+
+/// "Misturadas": toda carta pergunta o acabamento.
+fn mixed(defaults: &mut Defaults) {
+    (defaults.finish, defaults.is_finish_auto) = (None, false);
 }
 
 fn pick(batch: &mut Batch, no: u32, at: usize) {
@@ -927,7 +932,7 @@ fn the_defaults_fill_what_the_reader_does_not_know() {
 
 #[test]
 fn a_mixed_batch_asks_every_finish() {
-    let mut batch = with(|defaults| defaults.finish = None);
+    let mut batch = with(mixed);
     batch.decide(1, enter("Raposa", "146"));
     assert_eq!(asked(&batch, 1), Some(&AskWhat::Finish));
     batch.decide(2, doubt("Coruja"));
@@ -1242,7 +1247,7 @@ fn the_card_found_by_name_asks_the_finish_too() {
         batch.decide(1, decision(Outcome::NoAnswer));
         batch
     };
-    let mut batch = unread(with(|defaults| defaults.finish = None));
+    let mut batch = unread(with(mixed));
     let found = chosen(&batch, 1, print("Raposa", "146"));
     batch.pick(1, found, false);
     assert_eq!(asked(&batch, 1), Some(&AskWhat::Finish));
@@ -1261,7 +1266,7 @@ fn the_card_found_by_name_asks_the_finish_too() {
 
 #[test]
 fn the_finish_of_the_old_card_says_nothing_of_another() {
-    let mut batch = with(|defaults| defaults.finish = None);
+    let mut batch = with(mixed);
     batch.decide(1, enter("Raposa", "146"));
     pick(&mut batch, 1, 1);
     let old = batch.get(1).and_then(|entry| entry.entered());
@@ -1680,7 +1685,7 @@ fn what_was_read_of_an_unknown_card_stays_with_it() {
 
 #[test]
 fn the_same_card_with_two_finish_questions_asks_the_copies() {
-    let mut batch = with(|defaults| defaults.finish = None);
+    let mut batch = with(mixed);
     for reading in [1, 2] {
         batch.decide(reading, enter("Raposa", "146"));
         assert_eq!(asked(&batch, reading), Some(&AskWhat::Finish));
@@ -3215,4 +3220,264 @@ fn a_language_read_later_reaches_the_question_of_one_option() {
     });
     batch.decide(1, other);
     assert_eq!(asked(&batch).0, japanese);
+}
+
+/// A que o leitor provou foil pela estrela, com estes acabamentos.
+fn starred(name: &str, finishes: &[CardFinish]) -> Decision {
+    let mut decision = in_lang(enter(name, "146"), "en");
+    if let Outcome::Enter(print) = &mut decision.outcome {
+        print.finishes = finishes.to_vec();
+    }
+    Decision {
+        is_foil: true,
+        maybe_foil: true,
+        ..decision
+    }
+}
+
+const BOTH: [CardFinish; 2] = [CardFinish::Nonfoil, CardFinish::Foil];
+
+/// Uma leva com este acabamento, e a estrela lida na primeira.
+fn with_star(finish: Option<CardFinish>, finishes: &[CardFinish]) -> Batch {
+    let mut batch = opened();
+    batch.set_defaults(&Defaults {
+        finish,
+        is_finish_auto: false,
+        ..first_defaults()
+    });
+    batch.decide(1, starred("Raposa", finishes));
+    batch
+}
+
+fn finish_in(batch: &Batch, no: u32) -> Option<CardFinish> {
+    Some(batch.get(no)?.entered()?.finish)
+}
+
+fn sign_of(batch: &Batch, no: u32, sign: ProxySign) -> ProxyMark {
+    let read = &batch.get(no).expect("a carta").read;
+    ProxyMark {
+        set: read.prints[0].set.clone(),
+        number: read.prints[0].number.clone(),
+        clue: ProxyClue::Printed,
+        sign,
+    }
+}
+
+#[test]
+fn the_star_enters_with_the_only_shiny_finish() {
+    use CardFinish::{Etched, Foil, Nonfoil};
+    for (batch_finish, finishes, expected) in [
+        (None, &[Nonfoil, Foil][..], Some(Foil)),
+        (None, &[Nonfoil, Etched], Some(Etched)),
+        // Vale mais que o da leva.
+        (Some(Foil), &[Nonfoil, Etched], Some(Etched)),
+        (Some(Etched), &[Nonfoil, Foil], Some(Foil)),
+        // "Comuns" é a pessoa que diz, e entre dois brilhantes não se sabe.
+        (Some(Nonfoil), &[Nonfoil, Foil], None),
+        (None, &[Nonfoil, Foil, Etched], None),
+    ] {
+        let mut batch = with_star(batch_finish, finishes);
+        assert_eq!(
+            finish_in(&batch, 1),
+            expected,
+            "{batch_finish:?} {finishes:?}"
+        );
+        let sent = save(&mut batch, 1);
+        assert_eq!(sent, [u32::from(expected.is_some())]);
+        assert_eq!(finish_in(&reopened(&batch), 1), expected);
+    }
+    // Sem a prova, a estrela continua perguntando.
+    let mut batch = opened();
+    batch.set_defaults(&Defaults {
+        finish: None,
+        is_finish_auto: false,
+        ..first_defaults()
+    });
+    let is_foil = false;
+    batch.decide(
+        1,
+        Decision {
+            is_foil,
+            ..starred("Raposa", &BOTH)
+        },
+    );
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+    // E a resposta seguinte, com ela, responde à pergunta.
+    batch.decide(1, starred("Raposa", &BOTH));
+    assert_eq!(finish_in(&batch, 1), Some(Foil));
+}
+
+#[test]
+fn the_star_says_nothing_in_a_batch_of_proxies() {
+    let mut batch = opened();
+    batch.set_defaults(&Defaults {
+        finish: None,
+        is_finish_auto: false,
+        proxy: true,
+        ..first_defaults()
+    });
+    batch.decide(1, starred("Raposa", &BOTH));
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+}
+
+/// A pessoa diz o acabamento, e nem outra resposta, nem um sinal, nem reabrir a leva o mudam.
+#[test]
+fn what_the_person_says_beats_the_star() {
+    for finish in BOTH {
+        let mut batch = with_star(None, &BOTH);
+        save(&mut batch, 1);
+        let entered = batch.get(1).and_then(|entry| entry.entered().cloned());
+        let entered = entered.expect("entrou");
+        batch.pick(1, Entered { finish, ..entered }, true);
+        save(&mut batch, 1);
+        for mut batch in [reopened(&batch), batch] {
+            batch.decide(1, starred("Raposa", &BOTH));
+            assert_eq!(finish_in(&batch, 1), Some(finish));
+            batch.marked(1, sign_of(&batch, 1, ProxySign::Doubt));
+            assert_eq!(finish_in(&batch, 1), Some(finish));
+        }
+    }
+}
+
+#[test]
+fn a_sign_of_proxy_takes_the_star_back() {
+    for sign in [ProxySign::Doubt, ProxySign::Certain] {
+        let mut batch = with_star(None, &BOTH);
+        batch.set_condition(1, CardCondition::SlightlyPlayed);
+        batch.add_one(1);
+        assert_eq!(save(&mut batch, 1), [2]);
+        batch.marked(1, sign_of(&batch, 1, sign));
+        // Sai da coleção, e pergunta.
+        assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+        assert_eq!(save(&mut batch, 1), [0]);
+        assert_eq!(reopened(&batch).waiting(), [(Doubt::Finish, 1)]);
+        let common = batch.finish_choice(1, CardFinish::Nonfoil);
+        batch.pick(1, common.expect("a comum"), true);
+        let entered = batch
+            .get(1)
+            .and_then(super::Entry::entered)
+            .expect("entrou");
+        assert_eq!(entered.finish, CardFinish::Nonfoil);
+        assert_eq!(entered.condition, CardCondition::SlightlyPlayed);
+        assert_eq!(batch.get(1).map(|entry| entry.copies), Some(2));
+    }
+    // Com a leva de foils, ela seria foil do mesmo jeito. Antes da resposta, nem chega a valer.
+    let mut batch = with_star(Some(CardFinish::Foil), &BOTH);
+    batch.marked(1, sign_of(&batch, 1, ProxySign::Doubt));
+    assert_eq!(finish_in(&batch, 1), Some(CardFinish::Foil));
+    let mark = sign_of(&batch, 1, ProxySign::Doubt);
+    let mut batch = opened();
+    batch.set_defaults(&Defaults {
+        finish: None,
+        is_finish_auto: false,
+        ..first_defaults()
+    });
+    batch.marked(1, mark);
+    batch.decide(1, starred("Raposa", &BOTH));
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+}
+
+/// Com o pedido falho, a carta não muda debaixo do "Tentar". Gravada, muda.
+#[test]
+fn the_star_waits_for_what_failed() {
+    let mut batch = with_star(None, &BOTH);
+    batch.next_write(1).expect("o pedido");
+    wrote(&mut batch, 1, Err(StoreError::NoSpace));
+    batch.marked(1, sign_of(&batch, 1, ProxySign::Doubt));
+    assert_eq!(finish_in(&batch, 1), Some(CardFinish::Foil));
+    batch.retry(1);
+    assert_eq!(save(&mut batch, 1), [1, 0]);
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+}
+
+/// A cancelada não vira pergunta: só se voltar à leva. O "Desfazer" não esconde o sinal.
+#[test]
+fn the_sign_counts_after_cancel_and_undo() {
+    let mut batch = with_star(None, &BOTH);
+    save(&mut batch, 1);
+    batch.undo(1);
+    batch.marked(1, sign_of(&batch, 1, ProxySign::Doubt));
+    assert_eq!(batch.waiting(), []);
+    batch.redo(1);
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+    let mut batch = with_star(None, &BOTH);
+    let entered = batch.get(1).and_then(|entry| entry.entered().cloned());
+    let finish = CardFinish::Nonfoil;
+    let common = Entered {
+        finish,
+        ..entered.expect("entrou")
+    };
+    batch.gesture(|batch| batch.pick(1, common, true));
+    batch.marked(1, sign_of(&batch, 1, ProxySign::Doubt));
+    assert_eq!(finish_in(&batch, 1), Some(finish));
+    assert_eq!(batch.undo_last(), 1);
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+}
+
+/// O padrão de quem nunca escolheu: só a dúvida pergunta.
+#[test]
+fn the_automatic_finish_asks_only_in_doubt() {
+    for (is_foil, maybe_foil, expected) in [
+        (true, true, Some(CardFinish::Foil)),
+        (false, true, None),
+        (false, false, Some(CardFinish::Nonfoil)),
+    ] {
+        let mut batch = opened();
+        assert!(batch.defaults().is_finish_auto && batch.defaults().finish.is_none());
+        let decision = Decision {
+            is_foil,
+            maybe_foil,
+            ..starred("Raposa", &BOTH)
+        };
+        batch.decide(1, decision);
+        assert_eq!(finish_in(&batch, 1), expected, "{is_foil} {maybe_foil}");
+        save(&mut batch, 1);
+        assert_eq!(finish_in(&reopened(&batch), 1), expected);
+    }
+}
+
+/// O "Comuns" de uma leva não passa para a seguinte. O resto passa.
+#[test]
+fn the_next_batch_is_automatic_again() {
+    for (finish, is_finish_auto, expected) in [
+        (None, true, (None, true)),
+        (Some(CardFinish::Nonfoil), false, (None, true)),
+        (
+            Some(CardFinish::Foil),
+            false,
+            (Some(CardFinish::Foil), false),
+        ),
+        (None, false, (None, false)),
+    ] {
+        let mut batch = opened();
+        batch.set_defaults(&Defaults {
+            finish,
+            is_finish_auto,
+            ..first_defaults()
+        });
+        let next = batch.following();
+        let next = next.defaults();
+        assert_eq!((next.finish, next.is_finish_auto), expected);
+    }
+}
+
+/// Depois de o sinal a tirar, responder e desfazer volta à pergunta, e a outra linha não muda.
+#[test]
+fn undo_after_the_sign_brings_the_question_back() {
+    let mut batch = with_star(None, &BOTH);
+    batch.decide(2, starred("Coruja", &BOTH));
+    batch.add_one(2);
+    save(&mut batch, 1);
+    save(&mut batch, 2);
+    let other = batch.get(2).cloned();
+    batch.marked(1, sign_of(&batch, 1, ProxySign::Doubt));
+    let asked = batch.get(1).and_then(super::Entry::wanted);
+    batch.gesture(|batch| pick(batch, 1, 0));
+    assert_eq!(finish_in(&batch, 1), Some(CardFinish::Nonfoil));
+    assert_eq!(batch.undo_last(), 1);
+    assert_eq!(batch.get(1).and_then(super::Entry::wanted), asked);
+    assert_eq!(batch.waiting(), [(Doubt::Finish, 1)]);
+    assert_eq!(save(&mut batch, 1), [0]);
+    assert_eq!(batch.get(2).cloned(), other);
+    assert_eq!(save(&mut batch, 2), [0; 0]);
 }

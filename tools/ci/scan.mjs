@@ -434,15 +434,17 @@ const CASES = {
       one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     const tick = (label) => t.run(`[...document.querySelectorAll('.scan-terms label')].find((one) => one.textContent.includes(${JSON.stringify(label)})).querySelector('input').click()`);
     const limits = async () => JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`));
-    await t.until('a faixa', `texto('.scan-strip') === 'sem local · comum · NM'`);
+    await t.until('a faixa', `texto('.scan-strip') === 'sem local · foil automática · NM'`);
     await t.start();
-    same('os limites', [(await limits()).set, (await limits()).finish], [null, 'Nonfoil']);
+    same('os limites', [(await limits()).set, (await limits()).finish], [null, null]);
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('✓ Entrou.');
     await t.tap('Pausar');
     await openTerms();
     same('a câmera parou', (await t.asked()).at(-1), 'pause');
     await choose('Local', 'Caixa da estante');
+    same('de fábrica', await t.run(`[...document.querySelectorAll('.scan-terms select')].map((one) => one.selectedOptions[0].textContent).find((one) => one.startsWith('Auto'))`), 'Automático: pergunto só na dúvida');
+    await shoot(t, 'padroes-automatico');
     await choose('Condição', 'SP');
     await choose('Acabamento', 'Misturadas');
     await tick('São proxies');
@@ -2058,6 +2060,50 @@ const CASES = {
       same('uma, e proxy', [(await t.card(1)).copies, (await t.card(1)).state.In.proxy], [1, true]);
       await shoot(t, `de-volta-${letter}`);
     }
+  },
+
+  async 'a foil provada pela estrela entra sozinha, e a pessoa a corrige'(open) {
+    const t = await open();
+    const starred = (name, number, more = {}) => ({ ...enter(name, number), is_foil: true, maybe_foil: true, ...more });
+    const finish = async (no) => (await t.card(no)).state.In?.finish;
+    await t.start();
+    // A leva de quem nunca escolheu: só a dúvida pergunta.
+    await t.read({ leu: 1, decisao: starred('Raposa do Vale', '146') });
+    await t.says('✓ Entrou. ABC 146 · 2009 · inglês · foil');
+    await shoot(t, 'foil-automatica');
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou. ABC 12 · 2009 · inglês · comum');
+    const etched = print('Lobo da Neblina', '88', { finishes: ['Nonfoil', 'Etched'] });
+    await t.read({ leu: 3, decisao: { ...decision({ Enter: etched }), is_foil: true, maybe_foil: true } });
+    await t.says('✓ Entrou. ABC 88 · 2009 · inglês · etched');
+    await t.read({ leu: 4, decisao: starred('Ponte Antiga', '201', { is_foil: false }) });
+    await t.says('Ficou para conferir:');
+    await t.waits(1);
+    // Um toque a corrige, e a resposta que chega depois não a muda.
+    await t.read({ leu: 5, decisao: starred('Garça do Brejo', '7') });
+    await t.says('✓ Entrou. ABC 7 · 2009 · inglês · foil');
+    await t.more();
+    await t.tap('Comum');
+    await t.will('comum', () => finish(5), 'Nonfoil');
+    await t.resume();
+    await t.read({ leu: 5, decisao: starred('Garça do Brejo', '7') });
+    await sleep(300);
+    same('a pessoa manda', await finish(5), 'Nonfoil');
+    await t.list();
+    await t.says('Raposa do Vale', '.scan-list');
+    await shoot(t, 'foil-automatica-lista');
+    await t.reload();
+    same('reaberta', [await finish(1), await finish(3), await finish(5)], ['Foil', 'Etched', 'Nonfoil']);
+    // Um sinal de proxy a desmente: sai da coleção e pergunta.
+    await t.start();
+    await t.read({ leu: 1, decisao: starred('Lontra Calma', '30') });
+    await t.says('✓ Entrou. ABC 30 · 2009 · inglês · foil');
+    await t.read({ leu: 1, proxy: sign('30', 'Doubt', 'Printed') });
+    await t.waits(2);
+    await t.will('nenhuma cópia', async () => (await t.card(6)).copies, 0);
+    await t.answer('Lontra Calma', 'Comum');
+    await t.will('comum', () => finish(6), 'Nonfoil');
+    await shoot(t, 'foil-desmentida');
   },
 
   async 'a proxy que o leitor reconhece entra marcada, com o motivo'(open) {

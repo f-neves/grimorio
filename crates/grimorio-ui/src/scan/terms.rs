@@ -19,10 +19,12 @@ use crate::{
     parts::{Button, ButtonKind},
 };
 
-const FINISHES: [(Option<CardFinish>, &str); 3] = [
-    (Some(CardFinish::Nonfoil), "Comuns"),
-    (Some(CardFinish::Foil), "Foil"),
-    (None, "Misturadas: pergunto em cada uma"),
+/// O acabamento, e se é o automático.
+const FINISHES: [((Option<CardFinish>, bool), &str); 4] = [
+    ((None, true), "Automático: pergunto só na dúvida"),
+    ((Some(CardFinish::Nonfoil), false), "Comuns"),
+    ((Some(CardFinish::Foil), false), "Foil"),
+    ((None, false), "Misturadas: pergunto em cada uma"),
 ];
 
 /// "Só MH2 · Caixa A · comum · NM". O que muda a leitura vem primeiro.
@@ -47,10 +49,12 @@ pub(super) fn summary(desk: Desk) -> String {
         set.map(|set| format!("só {}", set.to_uppercase())),
         Some(place),
         Some(
-            defaults
-                .finish
-                .map_or("comum ou foil", finish_name)
-                .to_owned(),
+            match defaults.finish {
+                Some(finish) => finish_name(finish),
+                None if defaults.is_finish_auto => "foil automática",
+                None => "comum ou foil",
+            }
+            .to_owned(),
         ),
         Some(defaults.condition.code().to_owned()),
         defaults
@@ -249,7 +253,13 @@ pub(super) fn terms(desk: Desk) -> AnyView {
             </p>
             {place(desk, draft)}
             {choose("Condição", conditions.into(), |now| now.condition, |now, to| now.condition = to, draft)}
-            {choose("Acabamento", finishes.into(), |now| now.finish, |now, to| now.finish = to, draft)}
+            {choose(
+                "Acabamento",
+                finishes.into(),
+                |now| (now.finish, now.is_finish_auto && now.finish.is_none()),
+                |now, to| (now.finish, now.is_finish_auto) = to,
+                draft,
+            )}
             {choose(
                 "Idioma, quando não dá para ler na carta",
                 langs,
