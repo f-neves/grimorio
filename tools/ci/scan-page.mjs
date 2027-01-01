@@ -26,7 +26,7 @@ const unsaid = ({ Enter, AskProxy, AskPrint }) => {
 };
 export const decision = (outcome, { lang, maybe_langs, ...more } = {}) => ({
   outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, is_first_likely: false, lang: null, maybe_langs: [], title: null,
-  maybe_foil: false, maybe_token: false, name_distance: 0, proxies: [], ...more,
+  maybe_foil: false, is_foil: false, maybe_token: false, name_distance: 0, proxies: [], ...more,
   ...(lang ? { lang } : maybe_langs ? { maybe_langs } : unsaid(outcome)),
 });
 export const enter = (name, number) => decision({ Enter: print(name, number) });

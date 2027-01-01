@@ -72,6 +72,7 @@ fn decision(outcome: Outcome) -> Decision {
         maybe_langs,
         title: None,
         maybe_foil: false,
+        is_foil: false,
         maybe_token: false,
         name_distance: Some(0),
         card: None,

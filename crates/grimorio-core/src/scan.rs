@@ -5,6 +5,7 @@
 //! não traz o código, até julho de 2014, em `codeless`. Imagem nunca chega aqui.
 
 mod codeless;
+mod foil;
 mod footer;
 mod names;
 mod parts;
@@ -20,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub use codeless::is_clock_behind;
-pub use footer::{Field, FooterReading, read_footers};
+pub use footer::{Field, FooterReading, Sign, read_footers};
 pub use names::{NameBook, NameMatch};
 pub use proxy::{
     MODERN_FOOTER, ModernFooter, ProxyClue, ProxyMark, ProxySign, marks_from, marks_text,
@@ -437,6 +438,9 @@ pub struct Decision {
     pub title: Option<String>,
     /// Leu-se a estrela. A pessoa confirma.
     pub maybe_foil: bool,
+    /// A carta tem o único acabamento brilhante desta impressão, que pode ser o etched. Vale mais que
+    /// `maybe_foil`, e só vem no [`Outcome::Enter`]. Falso não diz que a carta é comum.
+    pub is_foil: bool,
     /// O rodapé pode ser de ficha. A tela põe "é uma ficha" entre as respostas, porque o índice
     /// só tem cartas.
     pub maybe_token: bool,
@@ -1209,7 +1213,11 @@ impl CardReading {
         let (mut stars, mut total) = (0, 0);
         for (footer, crops) in self.footers.iter().filter(|(footer, _)| is_its(footer)) {
             total += crops.len();
-            stars += if footer.has_star { crops.len() } else { 0 };
+            stars += if footer.sign == Some(Sign::Star) {
+                crops.len()
+            } else {
+                0
+            };
             if let Some(lang) = footer.lang {
                 *langs.entry(lang).or_insert(0) += crops.len();
             }
@@ -1227,6 +1235,7 @@ impl CardReading {
             maybe_langs,
             title,
             maybe_foil: stars * 2 > total,
+            is_foil: false,
             maybe_token: answer.is_ask()
                 && (self.has_token() || matches!(answer.why, Why::TokenFooter | Why::TotalDiffers)),
             name_distance: card.and_then(|card| self.distance(card)),
@@ -1234,7 +1243,10 @@ impl CardReading {
             outcome: answer.outcome,
             proxies: Vec::new(),
         };
-        self.look_for_proxy(whole.unwrap_or(self), decision, index, limits, now)
+        let whole = whole.unwrap_or(self);
+        let mut decision = self.look_for_proxy(whole, decision, index, limits, now)?;
+        decision.is_foil = self.is_foil(whole, &decision, index, limits)?;
+        Ok(decision)
     }
 
     /// O idioma da carta da resposta, ou os que ela pode ter. `named` é a carta, e se o nome lido foi

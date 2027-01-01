@@ -447,6 +447,8 @@ impl Session {
                 if is_sure_proxy(&own) && proxies.is_none_or(|times| *times < CLEAN) {
                     own = doubtful(own);
                 }
+                // Com tão poucos pontos, a estrela de dois quadros ainda não basta.
+                own.is_foil = false;
                 (decision, is_proved) = (own, true);
             }
         }
@@ -576,7 +578,7 @@ fn doubtful(mut decision: Decision) -> Decision {
     decision.doubt_proxies();
     decision.outcome = match decision.outcome {
         Outcome::Enter(print) => {
-            decision.is_final = false;
+            (decision.is_final, decision.is_foil) = (false, false);
             Outcome::AskProxy(print)
         }
         outcome => outcome,
@@ -628,5 +630,6 @@ pub(crate) fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Dec
     decision.why = Why::NeedsAnotherFrame;
     decision.by_choice = false;
     decision.is_first_likely = is_one;
+    decision.is_foil = false;
     Ok(decision)
 }

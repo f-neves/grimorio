@@ -3397,3 +3397,171 @@ mod order {
         assert_eq!((is_likely, why), (false, Why::TwinPrintings));
     }
 }
+
+/// A estrela que basta para dizer que a carta é foil.
+mod foil {
+    use super::*;
+
+    const NAME: &str = "Quiet Harbor";
+    const STAR: &str = "U 0034\nSOA ★ EN";
+    const DOT: &str = "U 0034\nSOA • EN";
+
+    /// A `soa 34` com estes acabamentos, os mesmos em cada idioma, e a `clb 77`, também foil.
+    fn with(finishes: &[CardFinish]) -> Fake {
+        let shiny = |mut print: Print, finishes: &[CardFinish]| {
+            for lang in &mut print.langs {
+                lang.finishes = finishes.to_vec();
+            }
+            print.finishes = finishes.to_vec();
+            print
+        };
+        let mut index = index();
+        let other = in_portuguese(print(2, "clb", "77", 2025));
+        let both = [CardFinish::Nonfoil, CardFinish::Foil];
+        index.prints.extend([
+            shiny(print(2, "soa", "34", 2026), finishes),
+            shiny(other, &both),
+        ]);
+        index
+    }
+
+    fn usual() -> Fake {
+        with(&[CardFinish::Nonfoil, CardFinish::Foil])
+    }
+
+    fn read(index: &Fake, footers: &[&str], limits: &Limits) -> Decision {
+        let frames: Vec<_> = footers.iter().map(|footer| (NAME, *footer)).collect();
+        let reading = reading_of(index, &frames);
+        reading.decide(at(1_500), index, limits, &[]).unwrap()
+    }
+
+    /// Entrou como a `soa 34`, e é foil?
+    fn is_foil(index: &Fake, footers: &[&str]) -> bool {
+        let decision = read(index, footers, &limits());
+        assert!(has_entered(&decision), "{footers:?}: {decision:?}");
+        assert_eq!(prints(&decision), ["soa 34"]);
+        decision.is_foil
+    }
+
+    #[test]
+    fn two_stars_are_foil() {
+        let decision = read(&usual(), &[STAR, STAR], &limits());
+        assert!(decision.is_foil && decision.maybe_foil);
+        let mut reading = BatchReading::of(&decision);
+        assert!(reading.is_foil);
+        // A linha da direita disse depois que é proxy.
+        reading.add_proxy(ProxyMark {
+            set: "soa".to_owned(),
+            number: "34".to_owned(),
+            clue: ProxyClue::Printed,
+            sign: ProxySign::Doubt,
+        });
+        assert!(!reading.is_foil);
+    }
+
+    #[test]
+    fn one_star_is_not_enough() {
+        assert!(!is_foil(&usual(), &[STAR, "U 0034\nSOA EN"]));
+        assert!(!is_foil(&usual(), &["U 0034\nSOA EN"; 2]));
+        assert!(!is_foil(&usual(), &[DOT, DOT]));
+    }
+
+    #[test]
+    fn any_dot_denies() {
+        assert!(!is_foil(&usual(), &[STAR, STAR, STAR, DOT]));
+        // Sem o número também.
+        assert!(!is_foil(&usual(), &[STAR, STAR, "SOA • EN"]));
+        let index = usual();
+        let mut reading = reading_of(&index, &[(NAME, STAR)]);
+        let denied = FrameText {
+            only_denies: true,
+            ..frame(5, NAME, DOT)
+        };
+        reading.push(&denied, &index);
+        let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+        assert!(has_entered(&decision) && !decision.is_foil);
+    }
+
+    /// A foil de baixo, na pilha, mostra a estrela dela.
+    #[test]
+    fn the_star_of_another_print_is_not_its() {
+        let decision = read(&usual(), &[DOT, DOT, "R 0077\nCLB ★ PT"], &limits());
+        assert!(!decision.is_foil, "{decision:?}");
+        let no_sign = "U 0034\nSOA EN";
+        let under = [no_sign, no_sign, "R 0077\nCLB ★ PT", "R 0077\nCLB ★ PT"];
+        let decision = read(&usual(), &under, &limits());
+        assert!(!decision.is_foil, "{decision:?}");
+    }
+
+    #[test]
+    fn the_print_has_one_shiny_finish() {
+        use CardFinish::{Etched, Foil, Nonfoil};
+        for (finishes, expected) in [
+            (&[Nonfoil, Foil][..], true),
+            (&[Foil], true),
+            (&[Nonfoil, Etched], true),
+            (&[Nonfoil, Foil, Etched], false),
+            (&[Nonfoil], false),
+            (&[], false),
+        ] {
+            assert_eq!(
+                is_foil(&with(finishes), &[STAR; 2]),
+                expected,
+                "{finishes:?}"
+            );
+        }
+        // Saiu em foil, mas não neste idioma.
+        let mut index = usual();
+        for print in &mut index.prints {
+            if print.number == "34" {
+                print.langs[0].finishes = vec![Nonfoil];
+            }
+        }
+        assert!(!is_foil(&index, &[STAR; 2]));
+    }
+
+    #[test]
+    fn the_language_is_read_and_sure() {
+        // Sem o idioma no rodapé, ele sai do nome.
+        let decision = read(&usual(), &["U 0034\nSOA ★ "; 2], &limits());
+        assert!(!decision.is_foil, "{decision:?}");
+        let decision = read(&usual(), &[STAR, STAR, "U 0034\nSOA ★ JP"], &limits());
+        assert!(!decision.is_foil, "{decision:?}");
+    }
+
+    #[test]
+    fn a_batch_of_nonfoils_keeps_its_choice() {
+        for (finish, expected) in [
+            (Some(CardFinish::Nonfoil), false),
+            (Some(CardFinish::Foil), true),
+            (None, true),
+        ] {
+            let limits = Limits { finish, ..limits() };
+            let decision = read(&usual(), &[STAR; 2], &limits);
+            assert_eq!(decision.is_foil, expected, "{finish:?}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_is_never_foil() {
+        for footer in [ModernFooter::Never, ModernFooter::Maybe, ModernFooter::Yes] {
+            let mut index = usual();
+            for print in &mut index.prints {
+                if print.number == "34" {
+                    print.modern_footer = footer;
+                }
+            }
+            let decision = read(&index, &[STAR; 2], &limits());
+            assert_eq!(prints_of(&decision), Some("34"));
+            assert_eq!(decision.is_foil, decision.proxies.is_empty());
+            assert_eq!(decision.is_foil, footer == ModernFooter::Yes);
+        }
+    }
+
+    fn prints_of(decision: &Decision) -> Option<&str> {
+        match &decision.outcome {
+            Outcome::Enter(print) | Outcome::AskProxy(print) => Some(&print.number),
+            _ => None,
+        }
+    }
+}

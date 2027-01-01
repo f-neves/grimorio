@@ -156,6 +156,9 @@ pub struct BatchReading {
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_first_likely: bool,
     pub maybe_foil: bool,
+    /// O de [`Decision::is_foil`]. Falso na leva de antes dele.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_foil: bool,
     pub maybe_token: bool,
     /// As impressões da resposta, na ordem: edição e número no Scryfall. São as da pergunta, a
     /// comum e a foil se só falta o acabamento, ou a que entrou. Não mudam quando a pessoa corrige.
@@ -213,6 +216,7 @@ impl BatchReading {
             maybe_langs: decision.maybe_langs.clone(),
             is_first_likely: decision.is_first_likely,
             maybe_foil: decision.maybe_foil,
+            is_foil: decision.is_foil,
             maybe_token: decision.maybe_token,
             options: options.collect(),
             has_more,
@@ -230,13 +234,15 @@ impl BatchReading {
         self.proxy.as_deref().map_or_default(marks_from)
     }
 
-    /// Junta um sinal que veio depois. O que já estava fica, para a conta dos erros do leitor.
+    /// Junta um sinal que veio depois. O que já estava fica, para a conta dos erros do leitor. A estrela
+    /// deixa de valer: a cópia impressa traz a da original.
     pub fn add_proxy(&mut self, mark: ProxyMark) {
         let mut marks = self.proxies();
         if !marks.contains(&mark) {
             marks.push(mark);
         }
         self.proxy = marks_text(&marks);
+        self.is_foil = false;
     }
 
     fn has_certain_proxy(&self) -> bool {
@@ -563,6 +569,7 @@ mod tests {
             maybe_langs: Vec::new(),
             title: None,
             maybe_foil: false,
+            is_foil: false,
             maybe_token: true,
             name_distance: None,
             card: None,
