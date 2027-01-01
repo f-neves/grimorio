@@ -3,13 +3,13 @@
 use leptos::prelude::*;
 
 use super::{
-    CardState, Out,
+    CardState,
     batch::Entry,
     card::printed_name,
-    steady::{Act, aim, aim_at, steady_button},
-    view::{Desk, alias, code, name_of, proxy, told},
+    steady::{Act, aim, aim_at, moved, steady_button},
+    view::{Desk, alias, code, header, name_of, told},
 };
-use crate::{collection_list::counted, shell::ScreenHeader};
+use crate::collection_list::counted;
 
 /// Os três grupos, na ordem em que aparecem.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,34 +39,19 @@ impl Group {
     }
 }
 
-/// O que dá para fazer com a carta.
-fn acts(entry: &Entry) -> [Option<Act>; 4] {
-    if entry.asks() {
-        return [
-            Some(Act::Answer),
-            entry.error.is_some().then_some(Act::Retry),
-            None,
-            None,
-        ];
-    }
-    let is_failed = entry.error.is_some();
+/// O que dá para fazer com a carta. O resto está em "Mais opções".
+fn acts(entry: &Entry) -> [Option<Act>; 3] {
+    let retry = entry.error.is_some().then_some(Act::Retry);
     match &entry.state {
-        Some(CardState::In(_)) if is_failed => [
-            Some(Act::Retry),
-            (entry.copies > 0).then_some(Act::Undo),
-            None,
-            None,
-        ],
-        Some(CardState::In(_)) if entry.copies == 0 => [Some(Act::Redo), None, None, None],
+        _ if entry.asks() => [Some(Act::Answer), retry, None],
+        Some(CardState::In(_)) if entry.copies == 0 => [retry.or(Some(Act::Redo)), None, None],
         Some(CardState::In(_)) => [
-            Some(Act::AddOne),
-            Some(Act::Undo),
-            Some(Act::Fix),
-            proxy(entry),
+            retry.or(Some(Act::AddOne)),
+            Some(Act::Cancel),
+            Some(Act::More),
         ],
-        _ if is_failed => [Some(Act::Retry), None, None, None],
-        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None, None],
-        _ => [None, None, None, None],
+        Some(CardState::Unread) => [retry.or(Some(Act::Hunt)), Some(Act::Cancel), None],
+        _ => [retry, None, None],
     }
 }
 
@@ -82,15 +67,16 @@ fn line(desk: Desk, no: u32) -> impl IntoView {
         batch.place(no).map(|(place, _)| format!("{place}ª · "))
     };
     let button = |at: usize| {
+        // O que não serve a esta carta não guarda lugar.
         let offer = Memo::new(move |_| {
             if desk.batch.read().is_ending() {
                 return None;
             }
             let entry = entry.read();
             let entry = entry.as_ref()?;
-            acts(entry)[at].clone().map(|act| aim_at(entry, act))
+            let act = acts(entry).into_iter().nth(at)?;
+            act.map(|act| aim_at(entry, act))
         });
-        // O que não serve a esta carta não guarda lugar.
         let is_here = Memo::new(move |_| offer.read().is_some());
         move || {
             is_here
@@ -105,7 +91,7 @@ fn line(desk: Desk, no: u32) -> impl IntoView {
                 {move || entry.read().as_ref().and_then(alias).map(|alias| view! { <p>{alias}</p> })}
                 <p>{place} {text}</p>
             </div>
-            <div class="scan-acts">{button(0)} {button(1)} {button(2)} {button(3)}</div>
+            <div class="scan-acts">{[0, 1, 2].map(button)}</div>
         </li>
     }
 }
@@ -116,6 +102,11 @@ fn group(desk: Desk, group: Group) -> impl IntoView {
         let cards = batch.entries().iter().rev();
         let cards = cards.filter(|entry| Group::of(entry) == Some(group));
         cards.map(|entry| entry.no).collect::<Vec<_>>()
+    });
+    Effect::new(move |_| {
+        // A que muda de grupo sai, e a de baixo sobe para o lugar dela.
+        cards.track();
+        moved();
     });
     let is_empty = Memo::new(move |_| cards.read().is_empty());
     move || {
@@ -142,9 +133,22 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         let count = batch.read().count();
         format!("Leva · {}", counted(count.into(), "cópia", "cópias"))
     });
+    // O que falta conferir não segura o fim: a tela avisa quantas ficam de fora.
+    let waiting = Memo::new(move |_| batch.read().waiting().len());
     let finish = Memo::new(move |_| {
-        let can = batch.read().can_finish() && !batch.read().is_ending();
-        can.then(|| aim(0, Act::Finish))
+        let batch = batch.read();
+        if batch.is_ending() || desk.is_leaving.get() {
+            return None;
+        }
+        if waiting.get() > 0 {
+            let can = batch.problem_count() == 0 && !batch.is_writing();
+            return can.then(|| aim(0, Act::FinishAnyway));
+        }
+        batch.can_finish().then(|| aim(0, Act::Finish))
+    });
+    let check = Memo::new(move |_| {
+        let is_open = waiting.get() > 0 && !desk.is_leaving.get();
+        is_open.then(|| aim(0, Act::OpenCheck))
     });
     // Só informa: a mesma carta com outras no meio entra sem perguntar.
     let many = move || {
@@ -173,14 +177,19 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             } else {
                 "As cartas ficam na coleção, e a próxima leva começa vazia.".to_owned()
             }
-        } else if batch.is_writing() {
+        } else if batch.is_writing() || desk.is_leaving.get() {
             "Gravando…".to_owned()
+        } else if waiting.get() > 0 && batch.problem_count() == 0 {
+            let count = u64::try_from(waiting.get()).unwrap_or_default();
+            let end = "por conferir não entra se terminar agora. O que já entrou fica.";
+            let ends = "por conferir não entram se terminar agora. O que já entrou fica.";
+            counted(count, &format!("carta {end}"), &format!("cartas {ends}"))
         } else {
             "Para terminar, resolva o que falta.".to_owned()
         }
     };
     view! {
-        <ScreenHeader title parent="/menus"/>
+        {header(title)}
         <div class="scan-list">
             <p class="unseen scan-title" tabindex="-1">
                 {title}
@@ -188,8 +197,9 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             {many}
             {group(desk, Group::Open)} {group(desk, Group::In)} {group(desk, Group::Out)}
         </div>
-        <div class="scan-foot scan-end">
+        <div class="scan-foot scan-end" class:offering=move || check.read().is_some()>
             <p role="status">{why}</p>
+            {steady_button("button outline", check, Signal::stored(None), desk.run())}
             {steady_button("button primary", finish, Signal::stored(None), desk.run())}
         </div>
     }

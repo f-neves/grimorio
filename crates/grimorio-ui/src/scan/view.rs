@@ -11,15 +11,25 @@ use grimorio_core::{
     scan::{Limits, PATIENCE_MS, Print, ScanMode},
     storage::StoreError,
 };
-use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
+use js_sys::{Function, Promise, Reflect};
+use leptos::{
+    ev, html,
+    prelude::*,
+    task::spawn_local,
+    wasm_bindgen::{JsCast, JsValue},
+    web_sys,
+};
+use wasm_bindgen_futures::JsFuture;
 
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
-    ReaderHint, ReaderStatus, ScanStores, StatusReply, Zoom,
-    batch::{Batch, Entry, Mark, Stuck, Unsaved, bank},
-    catalog::{catalog, clock_note, follow_catalog, missing},
+    ReaderHint, ReaderStatus, Reread, ScanStores, StatusReply, Zoom,
+    batch::{Answer, Batch, Doubt, Entry, Mark, Stuck, Unsaved, bank},
+    catalog::{catalog, clock_note, follow_catalog, missing as lacks},
+    check::{answered, check},
     list::list,
-    question::{Wide, question, shown},
+    more::more,
+    question::{Shown, Wide, question, shown},
     screen::SharedBatch,
     sight::{Tap, advice, follow_area, show_camera, sight},
     steady::{Act, Offer, Run, aim, aim_at, keep_focus, moved, steady, steady_button},
@@ -74,38 +84,35 @@ pub(super) fn detail(entered: &Entered) -> String {
     parts.collect::<Vec<_>>().join(" · ")
 }
 
-/// Marcar como proxy a que tem cópia na coleção, ou desmarcar.
-pub(super) fn proxy(entry: &Entry) -> Option<Act> {
-    entry.has_copy().then(|| Act::Proxy(!entry.is_proxy()))
-}
-
-/// Os quatro botões da carta da câmera.
-fn offers(entry: &Entry) -> [Option<Act>; 4] {
+/// Os botões da carta da câmera, menos o "Desfazer", que é do último gesto.
+fn offers(desk: Desk, batch: &Batch, entry: &Entry) -> [Option<Act>; 3] {
     let is_failed = entry.error.is_some();
-    match entry.state {
-        // O de pôr de volta não fica onde estava o de desfazer.
-        Some(CardState::In(_)) if entry.copies == 0 && !is_failed => {
-            [Some(Act::Redo), None, None, None]
-        }
-        Some(CardState::In(_)) => {
-            let first = if is_failed { Act::Retry } else { Act::AddOne };
-            let undo = (entry.copies > 0).then_some(Act::Undo);
-            let fix = (!is_failed).then_some(Act::Fix);
-            [Some(first), undo, fix, proxy(entry).filter(|_| !is_failed)]
-        }
-        Some(_) if is_failed => [Some(Act::Retry), None, None, None],
-        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None, None],
-        _ => [None, None, None, None],
-    }
+    let has_copy = entry.entered().is_none() || entry.copies > 0;
+    let is_out = matches!(entry.state, Some(CardState::Out(_) | CardState::Same(_)));
+    let again = desk.again.read();
+    let again = again.as_ref().filter(|again| again.no == entry.no);
+    let first = if is_failed {
+        Some(Act::Retry)
+    } else {
+        let has_failed = again.is_some_and(|again| matches!(again.answer, Some(Err(_))));
+        let can = batch.can_reread(entry.no) || has_failed;
+        can.then_some(Act::Reread)
+    };
+    let has_report = again.is_some_and(|again| again.report().is_some());
+    let last = if has_report { Act::Copy } else { Act::More };
+    [
+        first,
+        (has_copy && !is_out).then_some(Act::Cancel),
+        (has_report || entry.state.is_some()).then_some(last),
+    ]
 }
 
 /// O botão de uma carta que já passou.
 fn line_offer(entry: &Entry) -> Option<Act> {
     match entry.state {
         _ if entry.error.is_some() => Some(Act::Retry),
-        Some(CardState::In(_)) if entry.copies > 0 => Some(Act::Undo),
-        Some(CardState::In(_)) => Some(Act::Redo),
-        Some(CardState::Unread) => Some(Act::Drop(Out::Dropped)),
+        Some(CardState::In(_)) if entry.copies == 0 => Some(Act::Redo),
+        Some(CardState::In(_)) => Some(Act::More),
         _ => None,
     }
 }
@@ -118,6 +125,13 @@ pub(super) fn failed(entry: &Entry, access: Access) -> Option<String> {
     } else {
         format!("{} {}", entry.trouble(), access.explain(error))
     })
+}
+
+/// O que falta dizer dela, numa frase.
+fn missing(entry: &Entry) -> String {
+    let text = entry.missing().map_or_default(Doubt::text);
+    let end = if text.ends_with('?') { "" } else { "." };
+    format!("{text}{end}")
 }
 
 /// O que houve com a carta. `is_here` é a que está na câmera.
@@ -135,22 +149,23 @@ pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
         .to_owned();
     };
     let text = match state {
-        _ if entry.block.is_some() => "Espera a sua resposta.".to_owned(),
-        CardState::Ask(_) | CardState::Twin(_) => "Espera a sua resposta.".to_owned(),
-        CardState::In(_) if entry.asks() => "Entrou, e espera a sua resposta.".to_owned(),
-        CardState::In(_) if entry.has_no_line() => "Não está mais na coleção.".to_owned(),
         CardState::Unread if is_here => {
             "Continuo tentando. Incline um pouco a carta ou aproxime.".to_owned()
         }
-        CardState::Unread => "Não entrou.".to_owned(),
+        CardState::In(_) if entry.asks() && entry.block.is_none() => {
+            format!("Entrou, e ficou para conferir: {}", missing(entry))
+        }
+        _ if entry.missing().is_some() => format!("Ficou para conferir: {}", missing(entry)),
+        CardState::In(_) if entry.has_no_line() => "Não está mais na coleção.".to_owned(),
+        CardState::Ask(_) | CardState::Twin(_) | CardState::Unread => "Não entrou.".to_owned(),
         CardState::Same(_) => "Era a mesma carta. Não somei.".to_owned(),
         CardState::Out(Out::Token) => "É uma ficha. Não entra na coleção.".to_owned(),
-        CardState::Out(Out::Dropped) => "Ficou de fora.".to_owned(),
-        CardState::In(_) if !entry.is_settled() && entry.copies == 0 => "Desfazendo…".to_owned(),
+        CardState::Out(Out::Dropped) => "Cancelada. Ficou de fora.".to_owned(),
+        CardState::In(_) if !entry.is_settled() && entry.copies == 0 => "Tirando…".to_owned(),
         CardState::In(_) if !entry.is_settled() => "Gravando…".to_owned(),
         CardState::In(entered) => match entry.copies {
             // É assim que ela volta.
-            0 => format!("Desfeita. {}", detail(entered)),
+            0 => format!("Cancelada. {}", detail(entered)),
             1 => format!("✓ Entrou. {}", detail(entered)),
             copies => format!("✓ Entrou. {} · {copies} cópias", detail(entered)),
         },
@@ -193,12 +208,21 @@ fn spoken(entry: &Entry, access: Access) -> String {
         }
         Some(CardState::In(entered)) if is_plain && entry.copies == 1 => {
             let note = entry.proxy_note().map_or_default(|note| format!(" {note}"));
-            format!("{name}, {}, entrou.{note}", code(&entered.print))
+            let lang = entered.lang.as_deref().map_or_default(lang_name);
+            let code = code(&entered.print);
+            format!("{name}, {code}, {lang}, entrou.{note}")
         }
         Some(CardState::In(_)) if is_plain && entry.copies > 1 => {
             format!("{name}: {} cópias.", entry.copies)
         }
         _ => format!("{name}: {}", told(entry, true, access)),
+    }
+}
+
+/// Um toque que mudou várias de uma vez, para o mesmo roteiro.
+fn tell_group(nos: &[u32]) {
+    for no in nos {
+        tell_test(*no, || "Volta".to_owned());
     }
 }
 
@@ -241,6 +265,20 @@ pub(super) struct Desk {
     pub(super) terms: Modal,
     /// Os locais da coleção, para os padrões. `None` enquanto não chegam.
     pub(super) places: RwSignal<Option<Places>>,
+    /// As que esperam a pessoa, por cima da câmera ou da leva.
+    check: Modal,
+    /// O que se acaba de responder ali.
+    pub(super) answered: RwSignal<Option<String>>,
+    /// A carta cuja pergunta a pessoa abriu.
+    pub(super) asked: RwSignal<Option<u32>>,
+    ask_mode: Modal,
+    /// A carta de "Mais opções".
+    pub(super) more: RwSignal<Option<u32>>,
+    more_mode: Modal,
+    /// A que se mandou ler de novo por último.
+    again: RwSignal<Option<Again>>,
+    /// A leva termina assim que o banco tiver o que ficou de fora.
+    pub(super) is_leaving: RwSignal<bool>,
     /// A carta que se busca pelo nome, e o que se escreveu.
     pub(super) hunting: RwSignal<Option<u32>>,
     pub(super) hunted: RwSignal<String>,
@@ -251,6 +289,41 @@ pub(super) struct Desk {
     opened: RwSignal<Option<(u32, Mark)>>,
     /// Para a coleção que está na tela, se a pessoa foi a ela com a gravação a caminho.
     collection: Option<CollectionCode>,
+}
+
+/// Uma leitura recusada.
+#[derive(Clone, Debug, PartialEq)]
+struct Again {
+    no: u32,
+    /// O que o leitor respondeu. O erro já vem escrito.
+    answer: Option<Result<Reread, String>>,
+    /// Se deu para copiar o que se leu, depois do toque.
+    copied: Option<bool>,
+}
+
+impl Again {
+    /// O que se leu dela, se há o que copiar.
+    fn report(&self) -> Option<&str> {
+        let answer = self.answer.as_ref()?.as_ref().ok()?;
+        Some(&*answer.report).filter(|report| !report.is_empty())
+    }
+
+    fn text(&self, is_running: bool) -> String {
+        match (self.copied, &self.answer) {
+            (Some(true), _) => "Copiei. Cole na conversa.".to_owned(),
+            (Some(false), _) => "Não consegui copiar.".to_owned(),
+            (_, Some(Err(why))) => format!("Não consegui ler de novo. {why}"),
+            (_, Some(Ok(answer))) if !answer.is_here => {
+                let first = if is_running {
+                    "Ponha"
+                } else {
+                    "Toque em Iniciar e ponha"
+                };
+                format!("{first} a carta de novo na moldura.")
+            }
+            _ => "Lendo de novo…".to_owned(),
+        }
+    }
 }
 
 type Places = Result<Vec<(LocationId, String)>, StoreError>;
@@ -320,7 +393,7 @@ impl Desk {
 
     /// Falta o catálogo: nem a câmera abre, nem a leva se relê, porque as edições estão nele.
     fn lacks_catalog(self) -> bool {
-        missing(self.index.read().as_ref()).is_some()
+        lacks(self.index.read().as_ref()).is_some()
     }
 
     pub(super) fn run(self) -> Run {
@@ -553,7 +626,11 @@ impl Desk {
                 self.batch.update(|batch| batch.unbroken(reading, from));
             }
             ReaderEvent::Decision { reading, decision } => {
-                self.batch.update(|batch| batch.decide(reading, *decision));
+                let held = untrack(|| self.held());
+                self.batch.update(|batch| {
+                    batch.hold(held);
+                    batch.decide(reading, *decision);
+                });
                 self.see(reading);
             }
             ReaderEvent::Proxy { reading, mark } => {
@@ -577,6 +654,13 @@ impl Desk {
             ReaderEvent::Zoom(_) => {}
         }
         self.save();
+    }
+
+    /// A carta que a pessoa tem aberta: o que ela escolhe não some debaixo do dedo.
+    fn held(self) -> Option<u32> {
+        let wide = self.wide.read().as_ref().map(|wide| wide.no);
+        let over = wide.or(self.hunting.get());
+        over.or(self.asked.get())
     }
 
     /// Há carta na câmera, se a leitura é a última e ela ainda não saiu.
@@ -730,13 +814,11 @@ impl Desk {
         self.stopped.set(None);
         self.has_card.set(false);
         let open = move || self.check(|reader| reader.status());
-        if untrack(|| self.list.is_open()) {
-            self.list.close_then(open);
-        } else {
-            // Sem câmera não há "Iniciar".
-            self.status.set(None);
-            open();
-        }
+        self.again.set(None);
+        self.is_leaving.set(false);
+        // Sem câmera não há "Iniciar".
+        self.status.set(None);
+        self.close_all(open);
     }
 
     /// A leva já tinha terminado: começa outra, com o que não se gravou já dito.
@@ -754,13 +836,7 @@ impl Desk {
         moved();
         // A tela troca inteira, e quem ouve precisa saber.
         self.said.set(stuck_title(why).to_owned());
-        self.close_over(move || {
-            for open in [self.list, self.terms] {
-                if untrack(|| open.is_open()) {
-                    open.close();
-                }
-            }
-        });
+        self.close_all(|| ());
     }
 
     fn start(self) {
@@ -780,7 +856,8 @@ impl Desk {
         self.reader().start(Limits {
             mode: ScanMode::Printing,
             set: defaults.set,
-            no_promos: defaults.no_promos,
+            // A promo e a comum podem ter o mesmo rodapé: quem as separa é a pessoa, na pergunta.
+            no_promos: false,
             finish: defaults.finish,
             patience_ms: PATIENCE_MS,
         });
@@ -797,30 +874,111 @@ impl Desk {
     fn close_over(self, then: impl FnOnce() + 'static) {
         self.wide.set(None);
         self.hunting.set(None);
-        let close_hunt = move || {
-            if untrack(|| self.hunt_mode.is_open()) {
-                self.hunt_mode.close_then(then);
-            } else {
-                then();
-            }
-        };
-        if untrack(|| self.wide_mode.is_open()) {
-            self.wide_mode.close_then(close_hunt);
-        } else {
-            close_hunt();
-        }
+        close_each(&[self.wide_mode, self.hunt_mode], Box::new(then));
     }
 
-    /// Roda depois de a lista fechar, se ela está aberta.
-    fn after_list(self, action: impl FnOnce() + 'static) {
-        if untrack(|| self.list.is_open()) {
-            self.list.close_then(move || {
-                action();
-                request_animation_frame(keep_focus);
-            });
-        } else {
-            action();
+    /// Fecha tudo o que está por cima da câmera, e segue.
+    fn close_all(self, then: impl FnOnce() + 'static) {
+        self.wide.set(None);
+        self.hunting.set(None);
+        self.asked.set(None);
+        self.more.set(None);
+        let over = [
+            self.wide_mode,
+            self.hunt_mode,
+            self.terms,
+            self.ask_mode,
+            self.more_mode,
+            self.check,
+            self.list,
+        ];
+        close_each(&over, Box::new(then));
+    }
+
+    /// Para de ler enquanto se vê outra coisa. O que não se leu fica para conferir.
+    fn look_away(self, why: &str) {
+        self.pause(why);
+        self.leave();
+    }
+
+    /// Muda a leva por um gesto da pessoa, que o "Desfazer" volta.
+    fn gesture(self, change: impl FnOnce(&mut Batch)) {
+        if untrack(|| self.batch.read().is_ending()) {
+            return;
         }
+        self.batch.update(|batch| batch.gesture(change));
+        self.answered.set(None);
+        self.save();
+    }
+
+    /// Volta o último gesto.
+    fn undo_last(self) {
+        if untrack(|| self.batch.read().is_ending()) {
+            return;
+        }
+        tell_group(&untrack(|| self.batch.read().last_nos()));
+        self.batch.update(|batch| {
+            batch.undo_last();
+        });
+        self.again.set(None);
+        self.answered.set(None);
+        self.save();
+    }
+
+    /// Nada além de "Mais opções" está por cima da câmera?
+    pub(super) fn is_over_camera(self) -> bool {
+        !self.check.is_open() && !self.list.is_open()
+    }
+
+    /// A leitura desta não vale: ela sai da leva, e o leitor a lê outra vez.
+    fn reread(self, no: u32) {
+        let Some(reading) = self.batch.read_untracked().reading_of(no) else {
+            return;
+        };
+        self.again.set(Some(Again {
+            no,
+            answer: None,
+            copied: None,
+        }));
+        self.gesture(|batch| batch.refuse(no));
+        let answer = self.reader().reread(reading);
+        let access = self.access;
+        spawn_local(async move {
+            let answer = answer.await.map_err(|error| access.explain(&error));
+            let is_waited = |again: &Option<Again>| {
+                let again = again.as_ref();
+                again.is_some_and(|again| again.no == no && again.answer.is_none())
+            };
+            if self.again.try_with_untracked(is_waited) != Some(true) {
+                return;
+            }
+            self.again.update(|again| {
+                if let Some(again) = again {
+                    again.answer = Some(answer);
+                    let is_running = self.is_running.get_untracked();
+                    self.said.set(again.text(is_running));
+                }
+            });
+        });
+    }
+
+    /// Copia o que o leitor contou da recusada, para a pessoa colar onde quiser.
+    fn copy_report(self) {
+        let report = self
+            .again
+            .with_untracked(|again| again.as_ref()?.report().map(str::to_owned));
+        let Some(report) = report else {
+            return;
+        };
+        spawn_local(async move {
+            let is_done = copy(&report).await;
+            self.again.try_update(|again| {
+                if let Some(again) = again {
+                    again.copied = Some(is_done);
+                    self.said.set(again.text(true));
+                }
+            });
+        });
     }
 
     /// A edição escolhida, ou o acabamento.
@@ -831,22 +989,11 @@ impl Desk {
             _ => return,
         };
         self.close_over(|| ());
-        if untrack(|| self.batch.read().is_ending()) {
-            return;
-        }
-        self.batch
-            .update(|batch| batch.pick(no, *entered, is_finish));
-        self.save();
+        self.gesture(|batch| batch.pick(no, *entered, is_finish));
     }
 
     fn act(self, no: u32, act: Act) {
-        let change = |change: &dyn Fn(&mut Batch)| {
-            if untrack(|| self.batch.read().is_ending()) {
-                return;
-            }
-            self.batch.update(|batch| change(batch));
-            self.save();
-        };
+        let change = |change: &dyn Fn(&mut Batch)| self.gesture(|batch| change(batch));
         match act {
             Act::Start => self.start(),
             Act::Pause => {
@@ -859,19 +1006,47 @@ impl Desk {
                     prints.download();
                 }
             }
-            Act::OpenList => {
-                self.pause("Parei enquanto você via a leva.");
-                self.leave();
-                self.batch.update(Batch::forget_end_error);
-                // O que se corrigia fica para trás: a leva pode terminar ali.
-                self.close_over(move || self.list.enter());
-            }
             Act::Finish | Act::Close => self.finish(),
+            Act::FinishAnyway => {
+                self.is_leaving.set(true);
+                let waiting = untrack(|| self.batch.read().waiting());
+                let waiting: Vec<_> = waiting.into_iter().map(|(_, no)| no).collect();
+                self.batch.update(Batch::leave_waiting);
+                tell_group(&waiting);
+                self.save();
+            }
             Act::AddOne => change(&|batch| batch.add_one(no)),
-            Act::Undo => change(&|batch| batch.undo(no)),
+            Act::RemoveOne => change(&|batch| batch.remove_one(no)),
+            Act::Cancel => change(&|batch| batch.cancel(no)),
+            Act::Reread => self.reread(no),
+            Act::Copy => self.copy_report(),
             Act::Redo => change(&|batch| batch.redo(no)),
+            Act::UndoLast => self.undo_last(),
+            Act::Condition(condition) => change(&|batch| batch.set_condition(no, condition)),
             Act::Proxy(is_proxy) => change(&|batch| batch.set_proxy(no, is_proxy)),
-            Act::IsProxy(is_proxy) => change(&|batch| batch.answer_proxy(no, is_proxy)),
+            Act::IsProxy(is_proxy) => change(&|batch| {
+                if batch.get(no).is_some_and(|entry| entry.entered().is_some()) {
+                    batch.set_proxy(no, is_proxy);
+                } else {
+                    batch.answer_proxy(no, is_proxy);
+                }
+            }),
+            Act::Lang(lang) => change(&|batch| batch.set_lang(no, &lang)),
+            Act::IsLang(lang) => change(&|batch| batch.answer_lang(no, &lang)),
+            Act::AnswerAll(nos, answer) => {
+                if answer == Answer::Copies {
+                    for no in &nos {
+                        let seen = untrack(|| self.batch.read().seen(*no));
+                        let count = u32::try_from(seen.len()).unwrap_or(u32::MAX);
+                        tell_test(*no, || format!("{:?}", Act::Copies(seen, count)));
+                    }
+                }
+                self.gesture(|batch| batch.answer_all(&nos, &answer));
+                tell_group(&nos);
+                let text = answered(nos.len());
+                self.said.set(text.clone());
+                self.answered.set(Some(text));
+            }
             Act::Retry => change(&|batch| batch.retry(no)),
             Act::Pick(entered)
                 if untrack(|| self.wide.read().is_some())
@@ -885,16 +1060,49 @@ impl Desk {
                 });
             }
             Act::Pick(_) | Act::PickFinish(_) => self.pick(no, act),
-            Act::Copies(seen, copies) => change(&|batch| batch.count_copies(&seen, copies)),
+            Act::Copies(seen, copies) => {
+                self.gesture(|batch| batch.count_copies(&seen, copies));
+            }
             Act::Drop(why) => change(&|batch| batch.drop_card(no, why)),
             Act::TakeAnyway(seen) => change(&|batch| batch.unblock(no, Some(&seen))),
             Act::LeaveIt => change(&|batch| batch.unblock(no, None)),
-            Act::Later => self.batch.update(|batch| batch.put_off(no)),
-            Act::Back if untrack(|| self.wide_mode.is_open()) => self.wide_mode.close(),
-            Act::Back => self.hunt_mode.close(),
+            act => self.open(no, act),
+        }
+    }
+
+    /// O que abre, troca ou fecha uma tela, sem mexer na leva.
+    fn open(self, no: u32, act: Act) {
+        match act {
+            Act::OpenList => {
+                self.look_away("Parei enquanto você via a leva.");
+                self.batch.update(Batch::forget_end_error);
+                self.list.enter();
+            }
+            Act::OpenCheck => {
+                self.look_away("Parei enquanto você conferia.");
+                self.answered.set(None);
+                self.check.enter();
+            }
+            Act::More => {
+                self.look_away("Parei enquanto você via a carta.");
+                self.more.set(Some(no));
+                self.more_mode.enter();
+            }
+            Act::Resume => self.close_all(move || self.start()),
+            Act::Back => {
+                let over = [
+                    self.wide_mode,
+                    self.hunt_mode,
+                    self.ask_mode,
+                    self.more_mode,
+                ];
+                if let Some(top) = over.into_iter().find(|mode| mode.is_top()) {
+                    top.close();
+                }
+            }
             Act::OpenTerms => self.open_terms(),
             Act::Named(name) => self.widen(no, name),
-            Act::Widen | Act::Fix => {
+            Act::Widen => {
                 // A que já está aberta tenta de novo com o mesmo nome.
                 let name = self.wide.with_untracked(|wide| {
                     let wide = wide.as_ref().filter(|wide| wide.no == no);
@@ -905,7 +1113,7 @@ impl Desk {
                     batch.get(no)?.name.clone()
                 });
                 if let Some(name) = name {
-                    self.after_list(move || self.widen(no, name));
+                    self.widen(no, name);
                 }
             }
             Act::Hunt => {
@@ -915,19 +1123,46 @@ impl Desk {
                     self.hunting.set(Some(no));
                     self.hunt_mode.enter();
                 };
-                if untrack(|| self.wide_mode.is_open()) {
-                    // Das edições, a busca toma o lugar delas.
-                    self.wide.set(None);
-                    self.wide_mode.close_then(open);
-                } else {
-                    self.after_list(open);
-                }
+                // Das edições, a busca toma o lugar delas.
+                self.wide.set(None);
+                close_each(&[self.wide_mode], Box::new(open));
             }
             Act::Answer => {
-                self.batch.update(|batch| batch.bring(no));
-                self.after_list(|| ());
+                self.asked.set(Some(no));
+                self.ask_mode.enter();
             }
+            _ => {}
         }
+    }
+}
+
+/// Fecha destas as que estão abertas, a de cima primeiro, e depois roda `then`.
+fn close_each(modals: &[Modal], then: Box<dyn FnOnce()>) {
+    let Some(top) = modals.iter().find(|modal| modal.is_top()) else {
+        then();
+        return;
+    };
+    let rest: Vec<_> = modals
+        .iter()
+        .copied()
+        .filter(|modal| modal != top)
+        .collect();
+    top.close_then(move || close_each(&rest, then));
+}
+
+/// Põe o texto na área de transferência. Diz se deu: a página pode não ter licença.
+async fn copy(text: &str) -> bool {
+    let get = |from: &JsValue, name: &str| Reflect::get(from, &name.into()).ok();
+    let write = || {
+        let navigator = get(&window(), "navigator")?;
+        let clipboard = get(&navigator, "clipboard").filter(|one| !one.is_undefined())?;
+        let write: Function = get(&clipboard, "writeText")?.dyn_into().ok()?;
+        let promise = write.call1(&clipboard, &text.into()).ok()?;
+        promise.dyn_into::<Promise>().ok()
+    };
+    match write() {
+        Some(promise) => JsFuture::from(promise).await.is_ok(),
+        None => false,
     }
 }
 
@@ -1156,10 +1391,35 @@ pub(super) fn whose(desk: Desk, no: Option<u32>) -> impl IntoView {
     }
 }
 
+/// O que se diz da carta de agora, ou da leva.
+fn current_text(desk: Desk) -> String {
+    if let Some(error) = desk.load_error.get() {
+        return format!(
+            "Não consegui ler a leva guardada. {}",
+            desk.access.explain(&error)
+        );
+    }
+    let batch = desk.batch.read();
+    if batch.is_ending() {
+        return "Terminando a leva…".to_owned();
+    }
+    if let Some(error) = batch.end_error() {
+        return format!("A leva não terminou. {}", desk.access.explain(error));
+    }
+    let again = desk.again.read();
+    match batch.current() {
+        Some(entry) if entry.error.is_none() => match again.as_ref() {
+            Some(again) if again.no == entry.no => again.text(desk.is_running.get()),
+            _ => told(entry, desk.has_card.get(), desk.access),
+        },
+        Some(entry) => told(entry, desk.has_card.get(), desk.access),
+        None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
+    }
+}
+
 /// A carta da câmera, com os botões dela.
 fn current_card(desk: Desk) -> AnyView {
     let Desk {
-        access,
         batch,
         has_card,
         is_running,
@@ -1172,25 +1432,7 @@ fn current_card(desk: Desk) -> AnyView {
         None if is_running.get() => "Ponha a carta na moldura".to_owned(),
         None => "Pronto para ler".to_owned(),
     };
-    let text = move || {
-        if let Some(error) = desk.load_error.get() {
-            return format!(
-                "Não consegui ler a leva guardada. {}",
-                access.explain(&error)
-            );
-        }
-        let batch = batch.read();
-        if batch.is_ending() {
-            return "Terminando a leva…".to_owned();
-        }
-        if let Some(error) = batch.end_error() {
-            return format!("A leva não terminou. {}", access.explain(error));
-        }
-        match batch.current() {
-            Some(entry) => told(entry, has_card.get(), access),
-            None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
-        }
-    };
+    let text = move || current_text(desk);
     let has_entered = move || {
         let batch = batch.read();
         let is_open = !batch.is_ending() && batch.end_error().is_none();
@@ -1221,12 +1463,18 @@ fn current_card(desk: Desk) -> AnyView {
                 return None;
             }
             let entry = batch.current()?;
-            let act = offers(entry).into_iter().nth(which)??;
+            let act = offers(desk, &batch, entry).into_iter().nth(which)??;
             Some(aim_at(entry, act))
         })
     };
+    // Antes da primeira, o lugar dos botões é da faixa do que vale para a leva.
+    let is_first = Memo::new(move |_| batch.read().current().is_none());
+    Effect::new(move |_| {
+        is_first.track();
+        moved();
+    });
     let owner = Signal::derive(move || batch.read().current().map(name_of));
-    let button = |which| steady_button("button outline", offer(which), owner, desk.run());
+    let button = |class, which| steady_button(class, offer(which), owner, desk.run());
     view! {
         <div class="scan-card">
             {whose(desk, None)}
@@ -1243,14 +1491,33 @@ fn current_card(desk: Desk) -> AnyView {
                 {text}
             </p>
         </div>
-        <div class="scan-acts">
-            {button(0)} {button(1)} {button(2)} {button(3)}
+        <div class="scan-acts" class:first=is_first>
+            {button("button outline scan-main", 0)} {button("button outline scan-main", 1)}
+            {undo_button(desk)} {button("button outline", 2)}
         </div>
         <p class="scan-why">
             {move || batch.read().current().filter(|entry| entry.entered().is_some())?.proxy_note()}
         </p>
     }
     .into_any()
+}
+
+/// O "Desfazer" do último gesto. Sem gesto, ele fica apagado, no lugar dele.
+pub(super) fn undo_button(desk: Desk) -> AnyView {
+    let offer = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        let can = batch.can_undo() && !batch.is_ending();
+        can.then(|| aim(0, Act::UndoLast))
+    });
+    let label = Act::UndoLast.label();
+    let spoken = Signal::stored(Some("Desfazer o último toque".to_owned()));
+    steady(
+        "button outline scan-undo",
+        offer,
+        spoken,
+        desk.run(),
+        label.into_any(),
+    )
 }
 
 /// As outras cartas: as que falharam e as últimas que passaram.
@@ -1294,18 +1561,6 @@ fn other_cards(desk: Desk, shown: Signal<Option<u32>>) -> impl IntoView {
     }
 }
 
-/// O que falta a pessoa resolver: "2 perguntas · 1 pendente".
-fn left(batch: &Batch) -> Option<String> {
-    let count = |count: usize, one, many| {
-        let count = u64::try_from(count).unwrap_or_default();
-        (count > 0).then(|| counted(count, one, many))
-    };
-    let questions = count(batch.question_count(), "pergunta", "perguntas");
-    let problems = count(batch.problem_count(), "pendente", "pendentes");
-    let left: Vec<_> = questions.into_iter().chain(problems).collect();
-    (!left.is_empty()).then(|| left.join(" · "))
-}
-
 /// O pé: a lista da leva e o "Iniciar".
 fn foot(desk: Desk) -> impl IntoView {
     let Desk {
@@ -1329,21 +1584,40 @@ fn foot(desk: Desk) -> impl IntoView {
         let can = act == Act::Pause || batch.read().can_start();
         (is_ready && can).then(|| aim(0, act))
     });
-    let open = Memo::new(move |_| batch.read().is_loaded().then(|| aim(0, Act::OpenList)));
-    let left = move || left(&batch.read());
-    let count = move || format!("Leva · {}", batch.read().count());
+    let open = |act: Act| Memo::new(move |_| batch.read().is_loaded().then(|| aim(0, act.clone())));
+    let waiting = Memo::new(move |_| batch.read().waiting().len());
+    let to_check = view! {
+        <span>"Para conferir"</span>
+        <span class="scan-open">{waiting}</span>
+    };
+    let check_spoken = Signal::derive(move || Some(format!("Para conferir: {}", waiting.get())));
+    let copies = move || batch.read().count();
+    let failed = move || {
+        let count = u64::try_from(batch.read().problem_count()).unwrap_or_default();
+        (count > 0).then(|| counted(count, "pendente", "pendentes"))
+    };
     let spoken = Signal::derive(move || {
-        let copies = counted(batch.read().count().into(), "cópia", "cópias");
-        let left = left().map(|left| format!(", {left}"));
-        Some(format!("Ver a leva: {copies}{}", left.unwrap_or_default()))
+        let copies = counted(copies().into(), "cópia", "cópias");
+        let failed = failed().map(|failed| format!(", {failed}"));
+        Some(format!(
+            "Ver a leva: {copies}{}",
+            failed.unwrap_or_default()
+        ))
     });
     let inside = view! {
-        <span>{count}</span>
-        <span class="scan-open">{left}</span>
+        <span>{move || format!("Leva · {}", copies())}</span>
+        <span class="scan-open">{failed}</span>
     };
+    let class = "button outline scan-count";
     view! {
-        <div class="scan-foot" class:running=is_running>
-            {steady("button outline scan-count", open, spoken, desk.run(), inside.into_any())}
+        <div class="scan-foot scan-three" class:running=is_running>
+            {steady(
+                "button outline scan-tocheck",
+                open(Act::OpenCheck),
+                check_spoken,
+                desk.run(),
+                to_check.into_any(),
+            )} {steady(class, open(Act::OpenList), spoken, desk.run(), inside.into_any())}
             {steady_button("button primary", main, Signal::stored(None), desk.run())}
         </div>
     }
@@ -1370,40 +1644,82 @@ fn reading(desk: Desk) -> AnyView {
         stopped,
         ..
     } = desk;
-    let shown = shown(desk);
     let hint = move || {
-        if !is_running.get() {
-            if batch.read().is_saving_defaults() {
-                return "Gravando o que vale para esta leva…".to_owned();
-            }
-            if batch.read().is_unsure_of_defaults() {
-                return "Não sei se gravei o que vale para esta leva. Relendo…".to_owned();
-            }
-            let text = stopped.get();
-            let paused = "Pausada. Nada é lido até você tocar em Iniciar.";
-            return text.unwrap_or_else(|| clock_note(desk).unwrap_or(paused).to_owned());
+        if is_running.get() {
+            return String::new();
         }
-        // Com uma pergunta por cima da imagem, é aqui que se vê o que a câmera lê.
-        let batch = batch.read();
-        let current = batch.current().filter(|entry| {
-            let shown = shown.read();
-            shown.as_ref().is_some_and(|shown| shown.no != entry.no)
-        });
-        match current {
-            Some(entry) if entry.entered().is_some() && entry.is_settled() => {
-                format!("✓ {}", name_of(entry))
-            }
-            Some(entry) if entry.name.is_some() => format!("Lendo: {}", name_of(entry)),
-            _ if shown.read().is_some() => "Sigo lendo. Responda quando quiser.".to_owned(),
-            _ => String::new(),
+        if batch.read().is_saving_defaults() {
+            return "Gravando o que vale para esta leva…".to_owned();
         }
+        if batch.read().is_unsure_of_defaults() {
+            return "Não sei se gravei o que vale para esta leva. Relendo…".to_owned();
+        }
+        let paused = "Pausada. Nada é lido até você tocar em Iniciar.";
+        let text = stopped.get();
+        text.unwrap_or_else(|| clock_note(desk).unwrap_or(paused).to_owned())
     };
-    let below = Signal::derive(move || match &*shown.read() {
-        Some(shown) => Some(shown.no),
-        None => batch.read().current().map(|entry| entry.no),
+    let below = Signal::derive(move || batch.read().current().map(|entry| entry.no));
+    // Parada, oferece-se o que espera a pessoa. Lendo, só o número do pé muda.
+    let check = Memo::new(move |_| {
+        let is_open = !is_running.get() && !batch.read().waiting().is_empty();
+        is_open.then(|| aim(0, Act::OpenCheck))
     });
+    let label = move || {
+        let count = u64::try_from(batch.read().waiting().len()).unwrap_or_default();
+        format!("Conferir {}", counted(count, "carta", "cartas"))
+    };
+    // Lendo, a faixa e as que passaram dão o lugar à carta.
+    let has_card_now = Memo::new(move |_| is_running.get() && batch.read().current().is_some());
+    Effect::new(move |_| {
+        has_card_now.track();
+        check.track();
+        moved();
+    });
+    show_camera(desk);
+    let advice = move || desk.hint.get().map(advice);
+    let none = Signal::stored(None);
+    view! {
+        <div class="scan">
+            <div
+                class="scan-camera"
+                class:paused=move || !is_running.get()
+                class:offering=move || check.read().is_some()
+            >
+                <div class="scan-sight">
+                    {sight(desk, has_card.into())}
+                </div>
+                <p class="scan-hint">{hint}</p>
+                <Show when=move || check.read().is_some()>
+                        {steady(
+                            "button primary scan-offer",
+                            check,
+                            none,
+                            desk.run(),
+                            label.into_any(),
+                        )}
+                    </Show>
+                // Quem ouve já o recebe por `said`.
+                <p class="scan-advice" aria-hidden="true">
+                    {advice}
+                </p>
+            </div>
+            <section class="scan-panel" aria-label="Cartas lidas">
+                <div class="scan-body">
+                    {current_card(desk)}
+                    <Show when=move || !has_card_now.get()>
+                        {strip(desk)} {other_cards(desk, below)}
+                    </Show>
+                </div>
+                {foot(desk)}
+            </section>
+        </div>
+    }
+    .into_any()
+}
+
+/// A pergunta que a pessoa abriu, na tela toda.
+fn asked(desk: Desk, shown: Memo<Option<Shown>>) -> AnyView {
     let body = NodeRef::<html::Div>::new();
-    let has_question = Memo::new(move |_| shown.read().is_some());
     Effect::new(move |_| {
         shown.track();
         moved();
@@ -1412,41 +1728,79 @@ fn reading(desk: Desk) -> AnyView {
             body.set_scroll_top(0);
         }
         // A que se respondeu some com o botão que tinha o foco.
-        request_animation_frame(|| {
-            if document()
-                .active_element()
-                .is_some_and(|active| active.tag_name() != "BODY")
-            {
-                keep_focus();
-            }
-        });
+        request_animation_frame(keep_focus);
     });
-    show_camera(desk);
-    let advice = move || desk.hint.get().map(advice);
     view! {
-        <div class="scan" class:asking=has_question>
-            <div class="scan-camera" class:paused=move || !is_running.get()>
-                <div class="scan-sight">
-                    {sight(desk, has_card.into())}
-                </div>
-                <p class="scan-hint">{hint}</p>
-                // Quem ouve já o recebe por `said`.
-                <p class="scan-advice" aria-hidden="true">
-                    {advice}
-                </p>
-            </div>
-            <section class="scan-panel" aria-label="Cartas lidas">
-                <div class="scan-body" node_ref=body>
-                    {move || match shown.get() {
-                        Some(shown) => question(desk, shown),
-                        None => current_card(desk),
-                    }} {strip(desk)} {other_cards(desk, below)}
-                </div>
-                {foot(desk)}
-            </section>
+        {header("Conferir a carta")}
+        <div class="scan-list" node_ref=body>
+            {move || shown.get().map(|shown| question(desk, shown))}
         </div>
     }
     .into_any()
+}
+
+/// O que a tela mostra. Cada uma fica por cima das seguintes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Stuck(Stuck),
+    Terms,
+    Asked,
+    More,
+    Check,
+    List,
+    Catalog,
+    Camera,
+}
+
+fn screen(desk: Desk, shown: Memo<Option<Shown>>, lacks_catalog: Memo<bool>) -> Memo<Screen> {
+    Memo::new(move |_| {
+        if let Some(why) = desk.batch.read().stuck() {
+            Screen::Stuck(why)
+        } else if desk.terms.is_open() {
+            Screen::Terms
+        } else if shown.read().is_some() {
+            Screen::Asked
+        } else if desk.more_mode.is_open() {
+            Screen::More
+        } else if desk.check.is_open() {
+            Screen::Check
+        } else if desk.list.is_open() {
+            Screen::List
+        } else if lacks_catalog.get() {
+            Screen::Catalog
+        } else {
+            Screen::Camera
+        }
+    })
+}
+
+/// Fecha a pergunta que se respondeu, e termina a leva que só esperava o banco.
+fn follow_answers(desk: Desk) {
+    let batch = desk.batch;
+    Effect::new(move |_| {
+        // Uma por vez: as edições e a busca fecham antes.
+        let is_under = desk.wide_mode.is_open() || desk.hunt_mode.is_open();
+        let no = desk.asked.get();
+        let is_done = no.is_some_and(|no| !batch.read().get(no).is_some_and(Entry::asks));
+        if is_done && !is_under && desk.ask_mode.is_open() {
+            desk.ask_mode.close();
+        }
+    });
+    Effect::new(move |_| {
+        if !desk.is_leaving.get() {
+            return;
+        }
+        let (can, has_failed) = {
+            let batch = batch.read();
+            (batch.can_finish(), batch.problem_count() > 0)
+        };
+        if can {
+            desk.finish();
+        }
+        if can || has_failed {
+            desk.is_leaving.set(false);
+        }
+    });
 }
 
 /// O aviso de que a leva é só um ensaio, por cima de tudo o que a tela mostrar.
@@ -1483,6 +1837,14 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
         list: Modal::new(),
         wide: RwSignal::new(None),
         terms: Modal::new(),
+        check: Modal::new(),
+        answered: RwSignal::new(None),
+        asked: RwSignal::new(None),
+        ask_mode: Modal::new(),
+        more: RwSignal::new(None),
+        more_mode: Modal::new(),
+        again: RwSignal::new(None),
+        is_leaving: RwSignal::new(false),
         places: RwSignal::new(None),
         hunting: RwSignal::new(None),
         hunted: RwSignal::new(String::new()),
@@ -1493,17 +1855,20 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
     }
 }
 
+/// O cabeçalho das telas daqui, de um tipo só: em cada uma, ele se repetiria inteiro no pedaço.
+pub(super) fn header(title: impl Into<Signal<String>>) -> AnyView {
+    let title = title.into();
+    view! { <ScreenHeader title parent="/menus"/> }.into_any()
+}
+
 pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     let desk = new_desk(stores, batch);
     // O voltar do aparelho fecha uma por vez.
     desk.wide_mode.on_closed(move || desk.wide.set(None));
     desk.hunt_mode.on_closed(move || desk.hunting.set(None));
-    Effect::new(move |_| {
-        // Por baixo de uma tela que fecha, o dedo que sobra não acerta nada.
-        desk.list.is_open();
-        desk.terms.is_open();
-        moved();
-    });
+    desk.ask_mode.on_closed(move || desk.asked.set(None));
+    desk.more_mode.on_closed(move || desk.more.set(None));
+    follow_answers(desk);
     batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
@@ -1537,44 +1902,41 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         let status = desk.status.get();
         status.filter(|status| *status != ReaderStatus::Ready)
     });
+    let shown = shown(desk);
+    let screen = screen(desk, shown, lacks_catalog);
+    Effect::new(move |_| {
+        // Por baixo de uma tela que fecha, o dedo que sobra não acerta nada.
+        screen.track();
+        moved();
+    });
+    let header = || header("Ler cartas");
+    let camera = move || {
+        let inside = move || match is_out.get() {
+            Some(status) => cannot(desk, status),
+            None => reading(desk),
+        };
+        view! {
+            {header()}
+            {inside}
+            <Show when=move || desk.status.read().is_none()>
+                <div class="scan-wait">
+                    <Loading/>
+                </div>
+            </Show>
+        }
+    };
     view! {
         <div class="scan-page">
             {rehearsal(desk)}
-            {move || {
-                if let Some(why) = stuck_why.get() {
-                    return view! {
-                        <ScreenHeader title="Ler cartas" parent="/menus"/>
-                        {stuck(desk, why)}
-                    }
-                        .into_any();
-                }
-                if desk.list.is_open() {
-                    return list(desk).into_any();
-                }
-                if desk.terms.is_open() {
-                    return terms(desk);
-                }
-                if lacks_catalog.get() {
-                    return view! {
-                        <ScreenHeader title="Ler cartas" parent="/menus"/>
-                        {catalog(desk)}
-                    }
-                        .into_any();
-                }
-                let inside = match is_out.get() {
-                    Some(status) => cannot(desk, status),
-                    None => reading(desk),
-                };
-                view! {
-                    <ScreenHeader title="Ler cartas" parent="/menus"/>
-                    {inside}
-                    <Show when=move || desk.status.read().is_none()>
-                        <div class="scan-wait">
-                            <Loading/>
-                        </div>
-                    </Show>
-                }
-                    .into_any()
+            {move || match screen.get() {
+                Screen::Stuck(why) => view! { {header()} {stuck(desk, why)} }.into_any(),
+                Screen::Terms => terms(desk),
+                Screen::Asked => asked(desk, shown),
+                Screen::More => more(desk).into_any(),
+                Screen::Check => check(desk).into_any(),
+                Screen::List => list(desk).into_any(),
+                Screen::Catalog => view! { {header()} {catalog(desk)} }.into_any(),
+                Screen::Camera => camera().into_any(),
             }} <p class="unseen" role="status">
                 {desk.said}
             </p>
