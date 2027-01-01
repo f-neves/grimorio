@@ -3351,8 +3351,9 @@ mod order {
         let total = [(name, "/302")];
         let (list, is_likely, _) = read(&index(), &total, &limits());
         assert_eq!((&*list[0], is_likely), ("neo 135", true));
-        // Outro quadro leu o número, ou o código, de outra impressão da carta: podem ser duas.
-        for other in ["0919", "E1X • EN"] {
+        // Outro quadro leu o número, ou o código, de outra impressão da carta: podem ser duas. O total
+        // sem a barra e o algarismo só são pedaços de um rodapé cortado.
+        for other in ["0919", "E1X • EN", "302 R", "7 R"] {
             let frames = [(name, "/302"), (name, other)];
             let (_, is_likely, _) = read(&index(), &frames, &limits());
             assert!(!is_likely, "{other}");

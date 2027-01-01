@@ -933,9 +933,8 @@ impl CardReading {
             let set = footer.set.literal.as_ref();
             let is_bare = footer.set.is_empty() && footer.total.is_none();
             footer.number.literal.as_ref().is_some_and(|read| {
-                (is_bare && read.len() == 1)
-                    || (is_bare && all.iter().any(|print| has_total(print, read)))
-                    || is_other(&|print| print.printed_number == *read)
+                let is_cut = read.len() == 1 || all.iter().any(|print| has_total(print, read));
+                (is_bare && is_cut) || is_other(&|print| print.printed_number == *read)
             }) || set.is_some_and(|read| is_other(&|print| print.printed_set == *read))
         };
         let mut read = self.footers.iter().chain(&self.loose);
