@@ -2774,7 +2774,7 @@ fn a_card_that_says_another_language_does_not_enter() {
             other.maybe_langs = maybe.into_iter().map(str::to_owned).collect();
             batch.decide(1, other);
             assert_eq!(batch.waiting(), [(Doubt::Edition, 1)]);
-            assert!(batch.get(1).is_some_and(|entry| !entry.is_first_likely()));
+            assert!(!is_likely(&batch));
             pick(&mut batch, 1, 0);
             let lang = batch.get(1).and_then(|entry| entry.entered()?.lang.clone());
             assert_eq!(lang.as_deref(), Some("en"));
@@ -2782,22 +2782,70 @@ fn a_card_that_says_another_language_does_not_enter() {
     }
 }
 
+/// A primeira das opções da pergunta se destaca?
+fn is_likely(batch: &Batch) -> bool {
+    let entry = batch.get(1).expect("a carta");
+    let choices = entry.question().map(|asked| entry.choices(asked));
+    entry.is_first_likely(&choices.unwrap_or_default())
+}
+
 #[test]
-fn only_a_single_edition_of_a_name_read_comes_marked() {
-    let is_marked = |mut decision: Decision| {
-        decision.lang = Some(ReadLang {
+fn the_first_edition_stands_out_only_if_the_reader_says_so() {
+    let likely = |numbers: &[&str], is_first_likely| Decision {
+        is_first_likely,
+        lang: Some(ReadLang {
             lang: "en".to_owned(),
             is_known: false,
-        });
-        let mut batch = opened();
-        batch.decide(1, decision);
-        batch.get(1).is_some_and(super::Entry::is_first_likely)
+        }),
+        ..some_prints(numbers)
     };
-    assert!(is_marked(some_prints(&["146"])));
-    assert!(!is_marked(some_prints(&["146", "149"])));
-    let mut unread = some_prints(&["146"]);
-    unread.why = Why::NameNotRead;
-    assert!(!is_marked(unread));
+    for numbers in [&["146"][..], &["146", "149"]] {
+        for is_first_likely in [true, false] {
+            let mut batch = opened();
+            batch.decide(1, likely(numbers, is_first_likely));
+            assert_eq!(is_likely(&batch), is_first_likely);
+            save(&mut batch, 1);
+            assert_eq!(is_likely(&reopened(&batch)), is_first_likely);
+        }
+    }
+    // A resposta nova não troca a lista, e tira o destaque.
+    let mut batch = opened();
+    batch.decide(1, likely(&["146", "149"], true));
+    batch.decide(1, likely(&["146", "149"], false));
+    assert!(!is_likely(&batch));
+    save(&mut batch, 1);
+    assert!(!is_likely(&reopened(&batch)));
+    // Noutra ordem, ou sem a primeira, a que se vê não é a que o leitor apontou.
+    batch.decide(1, likely(&["146", "149"], true));
+    let entry = batch.get(1).expect("a carta");
+    let mut choices = entry.choices(entry.question().expect("a pergunta"));
+    assert!(entry.is_first_likely(&choices));
+    choices.reverse();
+    assert!(!entry.is_first_likely(&choices));
+    assert!(!entry.is_first_likely(&choices[..1]));
+    assert!(!entry.is_first_likely(&[]));
+    // Em inglês ou português, a que só saiu em inglês serve. Em português, não.
+    let in_english = |maybe: &[&str]| Decision {
+        lang: None,
+        maybe_langs: maybe.iter().map(|lang| (*lang).to_owned()).collect(),
+        ..likely(&["146", "149"], true)
+    };
+    for (maybe, is_kept) in [(&["en", "pt"][..], true), (&["ja"], false), (&[], false)] {
+        let mut batch = opened();
+        batch.decide(1, in_english(maybe));
+        assert_eq!(is_likely(&batch), is_kept, "{maybe:?}");
+    }
+    // Sem o nome, pode não ser nenhuma.
+    let mut batch = opened();
+    let why = Why::NameNotRead;
+    batch.decide(
+        1,
+        Decision {
+            why,
+            ..likely(&["146"], true)
+        },
+    );
+    assert!(!is_likely(&batch));
 }
 
 #[test]
