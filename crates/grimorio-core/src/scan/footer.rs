@@ -599,6 +599,33 @@ pub(super) fn totals(text: &str) -> impl Iterator<Item = u32> {
     digits.filter_map(|digits| digits.parse().ok())
 }
 
+/// O código sozinho numa linha: o que sobra de "NEC • EN" quando o resto não se lê. Pode ser uma
+/// palavra da carta, e por isso só põe a lista em ordem.
+pub(super) fn lone_code(line: &str) -> Option<String> {
+    let [word] = &words(line)[..] else {
+        return None;
+    };
+    (word.text.len() > 2 && is_code(word.text)).then(|| word.text.to_ascii_lowercase())
+}
+
+/// O ano da linha legal: o maior, de "1993-2010 Wizards of the Coast". Sem outra palavra nem o "&",
+/// quatro algarismos podem ser o número da carta.
+pub(super) fn year(line: &str) -> Option<u32> {
+    let mut parts = line.split(|c: char| !c.is_alphabetic());
+    if !line.contains(['&', '©']) && !parts.any(|part| part.chars().count() > 3) {
+        return None;
+    }
+    let digits = line.split(|c: char| !c.is_ascii_digit());
+    // "19932010" perdeu o traço.
+    let years = digits.flat_map(|digits| match digits.len() {
+        4 => [Some(digits), None],
+        8 => [digits.get(..4), digits.get(4..)],
+        _ => [None, None],
+    });
+    let years = years.flatten().filter(|digits| is_date(digits));
+    years.filter_map(|digits| digits.parse().ok()).max()
+}
+
 /// O código da linha de código e idioma, ainda que o índice não o conheça. "XYZ EN" sem o ponto
 /// não dá edição, mas diz que a carta traz uma.
 pub(super) fn code_line(text: &str) -> Option<String> {
@@ -891,6 +918,39 @@ mod tests {
         }
         // Um sinal que não é nem ponto nem estrela não separa nada.
         assert_eq!(literal("0057 R\nNEO ± EN")[0], "");
+    }
+
+    #[test]
+    fn a_code_alone_in_its_line() {
+        for (line, code) in [
+            ("NEC", Some("nec")),
+            (" C18. ", Some("c18")),
+            ("NEC LEN", None),
+            ("Nec", None),
+            ("EN", None),
+            ("128", None),
+            ("", None),
+        ] {
+            assert_eq!(lone_code(line).as_deref(), code, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_year_of_the_legal_line() {
+        for (line, expected) in [
+            ("& 1993-2010 Wizards of the Coast LLC 171/249", Some(2010)),
+            ("1996Wi ds of the Coast, Inc.", Some(1996)),
+            ("© 2022", Some(2022)),
+            ("19932010 Wizards of the Coast", Some(2010)),
+            ("&1993-201 Wizards", Some(1993)),
+            // O número da carta, e o que não é ano.
+            ("R 2010", None),
+            ("2010", None),
+            ("Wizards 20101", None),
+            ("Wizards 1492", None),
+        ] {
+            assert_eq!(year(line), expected, "{line}");
+        }
     }
 
     /// O que não é rodapé: ano, palavra comum, texto da carta.
