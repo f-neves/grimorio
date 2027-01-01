@@ -435,7 +435,7 @@ await prove(out, apart({
       await press();
       await accept(CARD);
       await tells(about(SAVED, name));
-      cardHolds(`'${name}'`, COMMA[2](rows));
+      cardHolds(name, COMMA[2](rows));
       fillCard(64);
       await select('Formato', FORMATS[1][0]);
       await tells(sizeOf(rows));
@@ -449,11 +449,11 @@ await prove(out, apart({
       await shot('cartao-cheio');
       if (verdict === SAVED) {
         console.log(`  no cartão, e ${freeOnCard()} kB livres: ${onCard()}`);
-        cardHolds(`'${copy}'`, FORMATS[1][2](rows));
+        cardHolds(copy, FORMATS[1][2](rows));
         throw new Error(`gravou inteiro: não faltou espaço (não é defeito do aplicativo). No cartão: ${onCard()}`);
       }
       if (isOnCard(copy)) throw new Error(`ficou um pedaço do arquivo. No cartão: ${onCard()}`);
-      cardHolds(`'${name}'`, COMMA[2](rows));
+      cardHolds(name, COMMA[2](rows));
       same('as janelas', await dialogs(), 1);
       return `o cheio não deixou pedaço, e o de antes está inteiro: ${onCard()}`;
     } catch (error) {
