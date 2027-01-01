@@ -1654,6 +1654,47 @@ const CASES = {
     await t.until('sem botão', `!botao('Apagar as imagens') && !botao('Apagar todas')`);
   },
 
+  async 'as imagens cabem na tela, com o que faltou de espaço e a pergunta'(open) {
+    for (const [name, width, height, letter] of [['360', 360, 740, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['desktop', 1280, 800, 1]]) {
+      const t = await open({ width, height, letter });
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      await t.start();
+      const view = await t.place(`document.querySelector('.scan-view')`);
+      let reading = 0;
+      for (const [answer, text] of [['Full', 'O espaço das imagens encheu.'], ['NoSpace', 'O celular está com pouco espaço']]) {
+        await t.set('leitor-imagem', answer);
+        reading += 1;
+        await t.read({ leu: reading, decisao: doubt(`Carta ${reading}`, '10', '11') });
+        await t.until(answer, `document.querySelector('.scan-advice').textContent.startsWith(${JSON.stringify(text)}) && document.querySelector('.scan-advice').textContent`);
+        await shoot(t, `imagens-${name}-${answer}`);
+        same(`${name}, ${answer}: a câmera`, await t.place(`document.querySelector('.scan-view')`), view);
+        await t.read({ saiu: reading });
+        await t.until('some', `!document.querySelector('.scan-advice').textContent`);
+      }
+      await t.set('leitor-imagem', '');
+      await t.read({ leu: 3, decisao: doubt('Coruja do Lago', '12', '15') });
+      await t.waits(3);
+      await t.tap('Pausar');
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-strip')`);
+      await t.says('Esta leva', 'h1');
+      const fits = async (label) => {
+        const wrong = await t.run(`(() => { const last = document.querySelector('.scan-images'); last.scrollIntoView({ block: 'end' });
+          const wide = document.documentElement.scrollWidth > innerWidth || last.scrollWidth > last.clientWidth;
+          const small = [...last.querySelectorAll('button')].filter((one) => { const box = one.getBoundingClientRect(); return box.height < 40 || box.left < 0 || box.right > innerWidth; });
+          return [wide && 'largo demais', ...small.map((one) => one.textContent)].filter(Boolean).join('; '); })()`);
+        if (wrong) throw new Error(`${name}, ${label}: ${wrong}`);
+        await shoot(t, `imagens-${name}-${label}`);
+      };
+      await t.until('a contagem', `document.querySelector('.scan-images [role="status"]')?.textContent.startsWith('Corrigidas ou relidas: 0. Em dúvida: 1.')`);
+      await fits('contagem');
+      await t.tap('Apagar as imagens');
+      await t.until('a pergunta', `botao('Apagar todas')`);
+      await sleep(200);
+      await fits('apagar');
+    }
+  },
+
   async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {
     const t = await open();
     await t.start();
