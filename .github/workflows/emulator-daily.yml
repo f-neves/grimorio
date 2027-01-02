@@ -1,4 +1,4 @@
-# QUANDO O REPOSITÓRIO FOR PRIVADO, os minutos passam a contar, e esta rodada gasta uns 230 por
+# QUANDO O REPOSITÓRIO FOR PRIVADO, os minutos passam a contar, e esta rodada gasta uns 240 por
 # dia: nessa hora, tire a agenda ou a deixe semanal.
 #
 # Os roteiros do emulador que o main não roda a cada montagem, uma vez por dia, na última
@@ -69,8 +69,12 @@ jobs:
         env:
           NUMBER: ${{ needs.build.outputs.number }}
           GH_TOKEN: ${{ github.token }}
+      # O computador de mentira, e o código dele na cena da câmera.
+      - name: Código do envio
+        if: matrix.name == 'envio'
+        run: tools/ci/send-code.sh "$RUNNER_TEMP/envio"
       - name: Emulador
-        run: tools/ci/emulator.sh 34 "$RUNNER_TEMP/emulador.txt"
+        run: tools/ci/emulator.sh 34 "$RUNNER_TEMP/emulador.txt" ${{ matrix.name == 'envio' && 'virtualscene "$RUNNER_TEMP/envio/codigo.png"' || 'none' }}
       - name: Roteiro
         run: node "tools/ci/$FILE" novo.apk saida ${EXTRA:+"$EXTRA"}
         env:

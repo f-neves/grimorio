@@ -145,6 +145,16 @@ export async function launch() {
   pids.add(await until('o processo não apareceu', pid));
   page = await until('a página não apareceu', connect);
 }
+/** Uma parte sem a depuração: com ela ligada, o próprio WebView prende a tela do aparelho acesa. */
+export async function unplugged(work) {
+  page.close();
+  await sleep(1_500);
+  try {
+    return await work();
+  } finally {
+    page = await until('a página não voltou', connect);
+  }
+}
 export const isReady = () => run(`!!document.querySelector('h1') && !/Carregando/.test(document.body.innerText)`);
 export async function start() {
   await launch();

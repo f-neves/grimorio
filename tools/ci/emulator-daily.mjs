@@ -20,6 +20,7 @@ export const SCRIPTS = [
   ['salvar sem espaço', 'app-full.mjs'],
   ['exportar', 'app-export.mjs'],
   ['backup', 'app-backup.mjs'],
+  ['envio', 'app-send.mjs'],
   ...['arquivos', 'repetidas', 'morte', 'telas', '20 mil linhas'].map((part) => [`importar ${part}`, 'app-import.mjs', part]),
 ].map(([name, file, extra = '']) => ({ name, file, extra }));
 
