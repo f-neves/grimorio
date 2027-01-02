@@ -34,7 +34,7 @@ use crate::{
 /// O nome da carta ou, de várias, quantas são.
 pub(super) fn what(cards: &[CollectionCard]) -> String {
     match cards {
-        [card] => card.name.clone(),
+        [card] => card.shown_name().to_owned(),
         _ => amount(cards),
     }
 }
@@ -186,6 +186,7 @@ fn ask(screen: Screen, id: &str, to: u32, is_first: bool) {
         return;
     };
     let was = vec![Line::of(&card)];
+    let name = card.shown_name().to_owned();
     let change = Change::Count {
         card: card.id,
         from: card.quantity,
@@ -195,9 +196,7 @@ fn ask(screen: Screen, id: &str, to: u32, is_first: bool) {
     if to == 0 {
         quiet();
     }
-    screen
-        .edits()
-        .push(change, card.name, Words::default(), was);
+    screen.edits().push(change, name, Words::default(), was);
 }
 
 /// Larga o número escrito quando o campo dele deixa de estar à vista, e só então.
@@ -395,7 +394,7 @@ fn count_field(
             return;
         }
         abandon(screen);
-        let name = untrack(|| screen.card(&id)).map(|card| card.name);
+        let name = untrack(|| screen.card(&id)).map(|card| card.shown_name().to_owned());
         edits.typed.set(Some(Typed {
             id,
             is_row,
@@ -447,7 +446,7 @@ pub(super) fn line_number(
         let card = card.read();
         let card = card.as_ref()?;
         let copies = counted(copies.into(), "cópia", "cópias");
-        Some(format!("{}: {copies}. Mudar", card.name))
+        Some(format!("{}: {copies}. Mudar", card.shown_name()))
     };
     let inside = move || {
         let id = id.clone();

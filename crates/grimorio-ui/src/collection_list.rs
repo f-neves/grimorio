@@ -138,7 +138,7 @@ fn in_order(places: &mut [usize], sort: SortMode, cards: &[CollectionCard]) {
     sort_cards(&mut lines, sort, |(_, card)| {
         let printing = card.printing.as_ref();
         SortableCard {
-            name: &card.name,
+            name: card.shown_name(),
             colors: printing.map(|_| printing_colors(printing, false)),
             is_land: is_land(printing),
             mana_value: printing.map(|printing| printing.mana_value),
@@ -455,6 +455,7 @@ mod tests {
             CollectionCard, CollectionCardId, CollectionWritten, LocationId, Place, Totals,
         },
         csv::{CardCondition, CardFinish},
+        decks::Printing,
     };
 
     use super::{Cards, Marks, UNSURE, beside, describe, heard, listed, pending, sections};
@@ -502,6 +503,48 @@ mod tests {
             .map(|card| (&*card.name, card.quantity))
             .collect();
         assert_eq!(found, [("Opt", 3), ("Ópio", 2), ("Choque", 1)]);
+    }
+
+    /// A lista vai pelo nome que a tela mostra, e a ficha que chega muda a carta de lugar.
+    #[test]
+    fn the_order_is_by_the_name_shown() {
+        let sheet = Printing {
+            id: "a".to_owned(),
+            oracle_id: "o".to_owned(),
+            set_code: "s".to_owned(),
+            collector_number: "1".to_owned(),
+            lang: "pt".to_owned(),
+            name: "Opt".to_owned(),
+            printed_name: Some("Alternativa".to_owned()),
+            type_line: "Instant".to_owned(),
+            oracle_text: String::new(),
+            mana_cost: String::new(),
+            mana_value: 1.0,
+            colors: Vec::new(),
+            color_identity: Vec::new(),
+            layout: "normal".to_owned(),
+            has_back: false,
+        };
+        let order = |cards: &Cards| {
+            let mut names = Vec::new();
+            cards.each_in_order(SortMode::Name, |at| {
+                names.push(cards.all[at].shown_name().to_owned());
+            });
+            names
+        };
+        let cards = ["Cancel", "Opt", "Negate"].map(|name| card(name, 1));
+        let cards = Cards::new(cards.into());
+        assert_eq!(order(&cards), ["Cancel", "Negate", "Opt"]);
+        let written = CollectionWritten {
+            changed: vec![CollectionCard {
+                printing: Some(sheet),
+                ..card("Opt", 1)
+            }],
+            ..CollectionWritten::default()
+        };
+        let cards = cards.changed(&written, &Place::Everywhere);
+        assert_eq!(order(&cards), ["Alternativa", "Cancel", "Negate"]);
+        assert_eq!(cards.all[1].name, "Opt", "o gravado não muda");
     }
 
     /// A ordem que se aproveita é a mesma que se faria de novo.

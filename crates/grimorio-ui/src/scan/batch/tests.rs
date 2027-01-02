@@ -232,6 +232,23 @@ fn save(batch: &mut Batch, no: u32) -> Vec<u32> {
     sent
 }
 
+/// As fichas se pedem uma vez, depois da última gravação, e também se a leva já terminou.
+#[test]
+fn the_sheets_are_asked_once_after_the_last_write() {
+    let mut batch = opened();
+    assert!(!batch.take_sheets(), "nada foi à coleção");
+    batch.decide(1, enter("Raposa", "146"));
+    let ask = batch.next_write(1).expect("a gravação");
+    batch.owe_sheets();
+    assert!(!batch.take_sheets(), "ainda grava");
+    wrote(&mut batch, 1, Ok(done(next(&ask))));
+    let mut after = batch.following();
+    for batch in [&mut batch, &mut after] {
+        assert!(batch.take_sheets());
+        assert!(!batch.take_sheets(), "uma vez só");
+    }
+}
+
 /// A primeira que espera resposta, na ordem da leva.
 fn asking(batch: &Batch) -> Option<u32> {
     let mut entries = batch.entries().iter();
