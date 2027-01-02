@@ -926,6 +926,8 @@ pub(crate) struct Batch {
     held: Option<u32>,
     /// As que mudaram e ainda não se mandaram ao banco.
     touched: Vec<u32>,
+    /// Algo foi à coleção, e as fichas dele ainda não se pediram.
+    owes_sheets: bool,
 }
 
 impl Default for Batch {
@@ -946,6 +948,7 @@ impl Default for Batch {
             refused: Vec::new(),
             held: None,
             touched: Vec::new(),
+            owes_sheets: false,
         }
     }
 }
@@ -1055,6 +1058,7 @@ impl Batch {
     pub(super) fn following(&self) -> Self {
         Self {
             turn: self.turn + 1,
+            owes_sheets: self.owes_sheets,
             defaults: Defaults {
                 no_promos: false,
                 set: None,
@@ -1362,6 +1366,16 @@ impl Batch {
 
     pub(crate) fn is_writing(&self) -> bool {
         self.entries.iter().any(Entry::is_writing)
+    }
+
+    /// Uma carta foi à coleção, que pode não ter a ficha dela.
+    pub(super) fn owe_sheets(&mut self) {
+        self.owes_sheets = true;
+    }
+
+    /// É hora de pedir as fichas? Uma vez, e só depois da última gravação.
+    pub(super) fn take_sheets(&mut self) -> bool {
+        !self.is_writing() && mem::take(&mut self.owes_sheets)
     }
 
     /// Nada pede a pessoa nem espera o banco: a leva pode terminar.

@@ -5444,6 +5444,51 @@ const importing = {
   },
 };
 
+/** A carta em português, gravada com o nome em inglês, e a ficha que traz o impresso. */
+const PRINTED = readdirSync(ANSWERS).flatMap((file) => JSON.parse(readFileSync(new URL(file, ANSWERS), 'utf8')).body?.data ?? [])
+  .find((card) => card.name === COLOSSUS && card.printed_name);
+/** Duas do mesmo tipo, que ficam na mesma parte da lista: o nome em inglês dela vem depois delas, e o impresso, no meio. */
+const BESIDE = ['Alfa', 'Cuba'].map((name, at) => ({ ...PRINTED, id: `3333333${at}-3333-4333-8333-333333333333`, oracle_id: `4444444${at}-4444-4444-8444-444444444444`, name, printed_name: undefined, lang: 'en', collector_number: `90${at}` }));
+const NAMED = [...BESIDE.map(({ id, name }) => [name, 1, 1, id]), [COLOSSUS, 2, 1, PRINTED.id], ['Zeta', 1, 1]];
+const naming = {
+  'a ficha que chega com a lista aberta troca o nome e o lugar da carta': async (t) => {
+    const names = () => t.run(`ui.names('.line .card-name')`);
+    const shown = PRINTED.printed_name;
+    await t.until('a lista', `document.querySelectorAll('.line .card-name').length === 4`);
+    expect('sem a ficha, o gravado', `Alfa, Cuba, ${COLOSSUS}, Zeta`, await names());
+    await t.run(`globalThis.isSame = true; (${fakeScryfall})(${JSON.stringify([PRINTED, ...BESIDE])})`);
+    await openExport(t);
+    await t.until('as fichas', `(ui.press('Buscar as fichas'), !ui.top()?.querySelector('.file-bare') && ui.isOn('Exportar'))`, 90_000);
+    await t.closeAll();
+    await t.until('o nome impresso, na ordem dele', `ui.names('.line .card-name') === 'Alfa, ${shown}, Cuba, Zeta'`);
+    expect('sem recarregar', true, await t.run('isSame'));
+    const heard = await t.run(`[...document.querySelectorAll('.line .card-open')].map((one) => one.getAttribute('aria-label')).find((one) => one.startsWith('${shown}, 2 cópias')) ?? ''`);
+    expect('a linha, a quem ouve', true, heard !== '');
+    expect('o gravado não muda', true, (await t.bank(COLOSSUS)).startsWith(`${COLOSSUS} 2`));
+    await t.view(shown);
+    expect('a carta aberta', shown, await t.run('ui.viewed()'));
+    await t.press('Editar');
+    await t.until('o título da janela', `ui.text(ui.top()).includes('Editar ${shown}')`);
+    await t.closeAll();
+    await t.press('Selecionar várias');
+    await t.run(`ui.touch('${shown}', 2)`);
+    await t.sleep(200);
+    await t.must('Remover');
+    await t.settle();
+    await t.until('o aviso', `ui.bar().includes('${shown}')`);
+    await t.must('Desfazer');
+    await t.settle();
+    await t.until('a que voltou, no lugar', `ui.names('.line .card-name') === 'Alfa, ${shown}, Cuba, Zeta'`);
+    await t.until('o aviso de desfeito', `ui.bar().includes('${shown}')`);
+    // A busca acha pelos dois nomes, e mostra o impresso.
+    for (const words of [shown, COLOSSUS]) {
+      await t.run(`ui.search(${JSON.stringify(words)})`);
+      await t.until(`achada por "${words}"`, `ui.names('.line .card-name') === '${shown}'`);
+    }
+    await t.run(`ui.search('')`);
+  },
+};
+
 const GROUPS = [
   ['casos', CARDS, cases],
   ['outros', MORE, later],
@@ -5454,6 +5499,7 @@ const GROUPS = [
   ['adicionar', ADDED, addingCards],
   ['exportar', EXPORTED, exporting],
   ['importar', BROUGHT, importing],
+  ['nomes', NAMED, naming],
 ];
 const inPart = onlyPart === undefined ? null : groupsOf(onlyPart, GROUPS.map(([group]) => group));
 let ran = 0;

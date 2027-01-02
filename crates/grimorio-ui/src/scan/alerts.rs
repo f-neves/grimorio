@@ -5,7 +5,7 @@ use std::time::Duration;
 use js_sys::Reflect;
 use leptos::{ev, prelude::*, wasm_bindgen::JsValue};
 
-use super::{Signal as Sign, SignalKind, view::Desk};
+use super::{ReaderHint, Signal as Sign, SignalKind, view::Desk};
 use crate::{icons, parts::Icon};
 
 /// Onde a escolha fica no `localStorage`.
@@ -141,12 +141,14 @@ fn toggle(
     label: &'static str,
     icon: &'static str,
     is_on: Signal<bool>,
+    is_wanted: Signal<bool>,
     act: Callback<()>,
 ) -> AnyView {
     view! {
         <button
             type="button"
             class="scan-zoom"
+            class:wanted=is_wanted
             aria-label=label
             aria-pressed=move || is_on.get().to_string()
             on:click=move |event: ev::MouseEvent| {
@@ -191,6 +193,11 @@ pub(super) fn alerts(desk: Desk) -> AnyView {
     });
     let has_torch = Memo::new(move |_| desk.torch.read().is_some());
     let is_lit = Signal::derive(move || *desk.torch.read() == Some(true));
+    // O aviso de escuro leva ao botão.
+    let is_wanted = Signal::derive(move || {
+        *desk.hint.read() == Some(ReaderHint::TooDark) && *desk.torch.read() == Some(false)
+    });
+    let none = Signal::stored(false);
     let torch = Callback::new(move |()| {
         let is_on = desk.torch.get_untracked() != Some(true);
         desk.reader().set_torch(is_on);
@@ -202,9 +209,9 @@ pub(super) fn alerts(desk: Desk) -> AnyView {
         desk.is_running.get().then(|| {
             view! {
                 <div class="scan-alerts" role="group" aria-label="Avisos e lanterna">
-                    {toggle("Som", icons::VOLUME, has_sound, sound)}
-                    {toggle("Vibração", icons::VIBRATE, has_vibration, vibration)}
-                    {move || has_torch.get().then(|| toggle("Lanterna", icons::FLASHLIGHT, is_lit, torch))}
+                    {toggle("Som", icons::VOLUME, has_sound, none, sound)}
+                    {toggle("Vibração", icons::VIBRATE, has_vibration, none, vibration)}
+                    {move || has_torch.get().then(|| toggle("Lanterna", icons::FLASHLIGHT, is_lit, is_wanted, torch))}
                 </div>
             }
             .into_any()

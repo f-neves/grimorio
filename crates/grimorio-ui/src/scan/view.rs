@@ -41,6 +41,7 @@ pub(super) use crate::langs::{LANGS, lang_name};
 use crate::{
     Notices,
     access::Access,
+    card_data::CardData,
     collection_list::counted,
     deck_code::{CollectionCode, LoadCards},
     failure::is_unsure,
@@ -249,7 +250,7 @@ pub(super) struct Desk {
     /// Há uma carta na câmera?
     has_card: RwSignal<bool>,
     /// O que ajudaria a ler a que está na câmera.
-    hint: RwSignal<Option<ReaderHint>>,
+    pub(super) hint: RwSignal<Option<ReaderHint>>,
     /// O zoom que vale, e os que se oferecem. `None` com a câmera desligada.
     pub(super) zoom: RwSignal<Option<Zoom>>,
     /// A lanterna está acesa? `None` se não há uma, ou com a câmera desligada.
@@ -299,6 +300,8 @@ pub(super) struct Desk {
     opened: RwSignal<Option<(u32, Mark)>>,
     /// Para a coleção que está na tela, se a pessoa foi a ela com a gravação a caminho.
     collection: Option<CollectionCode>,
+    /// Para as fichas do que foi a ela.
+    data: Option<CardData>,
 }
 
 /// Uma leitura recusada.
@@ -799,11 +802,11 @@ impl Desk {
                     Ok(_) => false,
                     Err(error) => is_unsure(error),
                 };
-                if has_written
-                    && !stores.is_rehearsal
-                    && let Some(collection) = self.collection
-                {
-                    collection.reread_data();
+                if has_written && !stores.is_rehearsal {
+                    batch.try_update_untracked(Batch::owe_sheets);
+                    if let Some(collection) = self.collection {
+                        collection.reread_data();
+                    }
                 }
                 let prints = match &answer {
                     Ok(Kept::Outdated { card: Some(card) }) => {
@@ -826,7 +829,19 @@ impl Desk {
             }
             say();
             self.ring(no, &stores);
+            // A que se gravou depois de a tela fechar.
+            if self.inner.try_with_value(|_| ()).is_none() {
+                self.ask_sheets();
+            }
         });
+    }
+
+    /// Pede as fichas do que foi à coleção, no fim da leva e ao sair.
+    fn ask_sheets(self) {
+        let is_due = self.batch.try_update_untracked(Batch::take_sheets);
+        if let Some(data) = self.data.filter(|_| is_due == Some(true)) {
+            data.check();
+        }
     }
 
     /// Procura todas as edições da carta.
@@ -869,6 +884,7 @@ impl Desk {
             let answer = answer.await.map(|_| ());
             let is_over = batch.try_update(|batch| batch.ended(&id, answer));
             if is_over == Some(true) {
+                self.ask_sheets();
                 tell_test(0, || "Terminou".to_owned());
             }
         });
@@ -1982,6 +1998,7 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
         hunt_mode: Modal::new(),
         opened: RwSignal::new(None),
         collection: use_context::<CollectionCode>(),
+        data: use_context::<CardData>(),
     }
 }
 
@@ -2022,6 +2039,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
             reader.close();
         });
         desk.leave();
+        desk.ask_sheets();
     });
     let stuck_why = Memo::new(move |_| batch.read().stuck());
     Effect::new(move |_| {

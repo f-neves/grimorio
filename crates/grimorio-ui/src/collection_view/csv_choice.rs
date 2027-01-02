@@ -370,7 +370,7 @@ impl Choice {
     pub(super) fn window(self) -> AnyView {
         let title = Signal::derive(move || {
             let cards = self.target.read();
-            let name = cards.first().map_or("", |card| &card.name);
+            let name = cards.first().map_or("", |card| card.shown_name());
             format!("Edição de {name}")
         });
         // Duas linhas do mesmo nome só se separam por isto.

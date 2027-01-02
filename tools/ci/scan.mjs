@@ -831,6 +831,39 @@ const CASES = {
     await t.says('Esta leva', 'h1');
   },
 
+  async 'as fichas do que foi à coleção se pedem uma vez, no fim da leva e ao sair'(open) {
+    const t = await open();
+    const asked = async () => Number((await t.run(`sessionStorage.getItem('pergunta-fichas')`)) ?? 0);
+    await t.start();
+    await sleep(300);
+    const first = await asked();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') }, { leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    await t.will('as duas', async () => Object.keys(await t.kept()).length, 2);
+    same('a cada carta, nada', (await asked()) - first, 0);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.tap('Terminar a leva');
+    await t.will('no fim da leva', async () => (await asked()) - first, 1);
+    // Ao sair sem nada novo, não se pede de novo.
+    await t.until('"Iniciar"', `botao('Iniciar')`);
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await sleep(300);
+    same('sem carta nova', (await asked()) - first, 1);
+    // Ao sair com a gravação a caminho, só depois dela.
+    await t.go('/camera');
+    await t.until('"Iniciar"', `botao('Iniciar')`);
+    await t.start();
+    await t.set('banco-espera', '1200');
+    await t.read({ leu: 1, decisao: enter('Lobo da Neblina', '88') });
+    await sleep(200);
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    same('ainda grava', (await asked()) - first, 1);
+    await t.will('ao sair', async () => (await asked()) - first, 2);
+  },
+
   async 'o ensaio diz o tempo todo que nada vai para a coleção'(open) {
     const t = await open({ storage: { 'leitor-ensaio': 'sim' } });
     const told = () => t.until('o aviso', `(() => { const one = document.querySelector('.scan-rehearsal')?.getBoundingClientRect();
@@ -854,6 +887,13 @@ const CASES = {
     await t.says('Este ensaio some', '.scan-foot p');
     await told();
     await shoot(t, 'ensaio-lista');
+    // Nada foi à coleção: não há ficha a pedir, nem ao sair.
+    const asked = () => t.run(`sessionStorage.getItem('pergunta-fichas')`);
+    const before = await asked();
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await sleep(300);
+    same('sem pedir fichas', await asked(), before);
   },
 
   async 'a carta que mudou fora desta tela'(open) {

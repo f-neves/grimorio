@@ -869,7 +869,7 @@ impl Edits {
         if now.is_none() {
             // A ampliada fecha, e a barra diz por quê.
             let name = self.away.read_untracked();
-            let name = name.as_ref().map(|away| away.card.name.clone());
+            let name = name.as_ref().map(|away| away.card.shown_name().to_owned());
             let done = format!("{}: não está mais onde estava", name.unwrap_or_default());
             let words = Words {
                 done,

@@ -43,10 +43,12 @@ case $api in
   *) fail "Não há imagem fixada para a API $api" ;;
 esac
 
+download() { curl -sSfL --retry 3 -o "$2" "https://dl.google.com/android/repository/$1"; }
 # Baixa, confere e abre um pacote: endereço, soma e a pasta em que entra.
 unpack() {
   local file=$RUNNER_TEMP/${1##*/}
-  curl -sSfL --retry 3 -o "$file" "https://dl.google.com/android/repository/$1" || fail "Não consegui baixar $1"
+  # O `--retry` não cobre a conexão que cai no meio do arquivo: essa se repete aqui, uma vez.
+  download "$1" "$file" || { echo "Não baixou $1, de novo"; sleep 10; download "$1" "$file"; } || fail "Não consegui baixar $1"
   echo "$2  $file" | sha256sum --check --quiet || fail "A soma de $1 não confere"
   mkdir -p "$3"
   unzip -q "$file" -d "$3"

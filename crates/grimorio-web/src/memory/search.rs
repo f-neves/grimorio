@@ -51,7 +51,7 @@ impl Drop for Ticket {
     }
 }
 
-fn add_one(key: &str) {
+pub(super) fn add_one(key: &str) {
     let count = read(key).and_then(|count| count.parse::<u32>().ok());
     let count = count.unwrap_or(0) + 1;
     if let Some(storage) = storage() {
