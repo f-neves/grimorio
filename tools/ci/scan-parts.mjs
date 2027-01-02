@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const PARTS = {
-  casos: ['scan.mjs', 'scan-sight.mjs', 'limit.mjs'],
+  casos: ['scan.mjs', 'scan-sight.mjs', 'scan-send.mjs', 'limit.mjs'],
   sorteios: ['scan-race.mjs'],
 };
 

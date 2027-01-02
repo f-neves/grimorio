@@ -23,7 +23,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
-    ReaderHint, ReaderStatus, Reread, ScanStores, StatusReply, Zoom,
+    ReaderHint, ReaderStatus, Reread, ScanStores, SeekEvent, StatusReply, Zoom,
     alerts::{Alerts, Ring},
     batch::{Answer, Batch, Doubt, Entry, Mark, Stuck, Unsaved, bank},
     catalog::{catalog, clock_note, follow_catalog, missing as lacks},
@@ -33,6 +33,7 @@ use super::{
     more::more,
     question::{Shown, Wide, picture_at, question, shown},
     screen::SharedBatch,
+    send::{self, Sending, follow_sending},
     sight::{Tap, advice, follow_area, show_camera, sight},
     steady::{Act, Offer, Run, aim, aim_at, aim_undo, keep_focus, moved, steady, steady_button},
     terms::{summary, terms},
@@ -274,6 +275,8 @@ pub(super) struct Desk {
     pub(super) wide: RwSignal<Option<Wide>>,
     /// Os padrões da leva, por cima da câmera.
     pub(super) terms: Modal,
+    /// O envio das imagens, por cima dos padrões.
+    pub(super) sending: Sending,
     /// Os locais da coleção, para os padrões. `None` enquanto não chegam.
     pub(super) places: RwSignal<Option<Places>>,
     /// As que esperam a pessoa, por cima da câmera ou da leva.
@@ -472,6 +475,33 @@ impl Desk {
         });
         if is_new == Some(true) {
             self.reader().set_area(area);
+        }
+    }
+
+    /// Vê-se a câmera: ela lê cartas, ou procura o código do computador.
+    pub(super) fn is_seeing(self) -> bool {
+        self.is_running.get() || self.sending.is_seeking()
+    }
+
+    /// Procura o código do computador com a câmera onde ela está na tela.
+    pub(super) fn find_computer(self, heard: Box<dyn Fn(SeekEvent)>) -> StatusReply {
+        let area = self.area().unwrap_or_default();
+        self.inner.update_value(|inner| inner.area = area);
+        self.reader().find_computer(area, heard)
+    }
+
+    /// A câmera não é mais, ou ainda não é, da procura do código. De volta à leva, o leitor ouve o
+    /// lugar dela outra vez.
+    pub(super) fn end_search(self) {
+        self.stop(Some("Parei enquanto você enviava as imagens.".to_owned()));
+        self.inner
+            .update_value(|inner| inner.area = Area::default());
+    }
+
+    /// Diz isto no lugar de por que a leitura parou, se ela não voltou.
+    pub(super) fn rest(self, text: &str) {
+        if !self.is_running.get_untracked() {
+            self.stopped.set(Some(text.to_owned()));
         }
     }
 
@@ -973,6 +1003,7 @@ impl Desk {
         let over = [
             self.wide_mode,
             self.hunt_mode,
+            self.sending.mode,
             self.terms,
             self.ask_mode,
             self.more_mode,
@@ -1193,6 +1224,7 @@ impl Desk {
                 }
             }
             Act::OpenTerms => self.open_terms(),
+            Act::Send(go) => send::act(self, go),
             Act::Named(name) => self.widen(no, name),
             Act::Widen => {
                 // A que já está aberta tenta de novo com o mesmo nome.
@@ -1983,6 +2015,7 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
         list: Modal::new(),
         wide: RwSignal::new(None),
         terms: Modal::new(),
+        sending: Sending::new(),
         check: Modal::new(),
         answered: RwSignal::new(None),
         asked: RwSignal::new(None),
@@ -2017,6 +2050,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     desk.more_mode.on_closed(move || desk.more.set(None));
     follow_answers(desk);
     follow_reread(desk);
+    follow_sending(desk);
     batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));

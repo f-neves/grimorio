@@ -32,11 +32,11 @@ fn set_open(is_open: bool) {
     }
 }
 
-/// Abre a página enquanto a câmera lê. Vale enquanto existir quem chamou, que é quem a mostra:
+/// Abre a página enquanto a câmera lê, ou procura o código do computador. Vale enquanto existir quem chamou, que é quem a mostra:
 /// com qualquer outra coisa no lugar dela, a página é opaca.
 pub(super) fn show_camera(desk: Desk) {
     let is_seen =
-        Memo::new(move |_| desk.is_running.get() && desk.status.get() == Some(ReaderStatus::Ready));
+        Memo::new(move |_| desk.is_seeing() && desk.status.get() == Some(ReaderStatus::Ready));
     Effect::new(move |_| set_open(is_seen.get()));
     on_cleanup(|| set_open(false));
 }
@@ -108,7 +108,7 @@ fn focus_at(desk: Desk, event: &ev::MouseEvent) {
     let Some(camera) = desk.camera().and_then(|camera| camera.get_untracked()) else {
         return;
     };
-    if !desk.is_running.get_untracked() {
+    if !untrack(|| desk.is_seeing()) {
         return;
     }
     let at = [f64::from(event.client_x()), f64::from(event.client_y())];
@@ -192,7 +192,7 @@ fn zooms(desk: Desk) -> impl IntoView {
 
 /// O lugar da imagem, com a moldura, os botões do zoom e o ponto em que se tocou. A câmera foca
 /// sozinha: o toque só diz onde, e por isso não tem par no teclado.
-pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> impl IntoView {
+pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> AnyView {
     let camera = desk.camera().unwrap_or_default();
     let tap = move || {
         let Tap { at: [x, y], .. } = desk.tapped.get()?;
@@ -208,6 +208,7 @@ pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> impl IntoView {
             {tap}
         </div>
     }
+    .into_any()
 }
 
 #[cfg(test)]

@@ -109,6 +109,8 @@ use std::path::{Path, PathBuf};
 /// neles, a escolha guardada no aparelho e a conta de um aviso por carta.
 /// E a 654.286 com a imagem guardada das cartas em dúvida, corrigidas e relidas: o que se diz ao leitor
 /// de cada uma, e a contagem com o apagar, em "Esta leva".
+/// E de 676.594 a 711.420 com as telas do envio das imagens: a rede, a procura do código, o andamento e
+/// a frase de cada fim. São centenas de funções pequenas, e só a parte da tela tem perto de 20.000.
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 117_000),
     ("grimorio-web-split-data", 501_000),
@@ -120,7 +122,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 690_000),
+    ("page-split-scan", 726_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_201_000),

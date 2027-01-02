@@ -205,12 +205,18 @@ pub(super) fn alerts(desk: Desk) -> AnyView {
     let has_sound = Signal::derive(move || desk.alerts.read().has_sound);
     let has_vibration = Signal::derive(move || desk.alerts.read().has_vibration);
     // De um tipo só, para não se repetir dentro do da câmera.
+    let is_seeing = Memo::new(move |_| desk.is_seeing());
     let all = move || {
-        desk.is_running.get().then(|| {
+        is_seeing.get().then(|| {
+            // Procurando o código do computador, não há carta de que avisar.
+            let is_reading = desk.is_running.get();
+            let own = is_reading.then(|| {
+                let sound = toggle("Som", icons::VOLUME, has_sound, none, sound);
+                [sound, toggle("Vibração", icons::VIBRATE, has_vibration, none, vibration)]
+            });
             view! {
                 <div class="scan-alerts" role="group" aria-label="Avisos e lanterna">
-                    {toggle("Som", icons::VOLUME, has_sound, none, sound)}
-                    {toggle("Vibração", icons::VIBRATE, has_vibration, none, vibration)}
+                    {own.map(|own| own.into_iter().collect_view())}
                     {move || has_torch.get().then(|| toggle("Lanterna", icons::FLASHLIGHT, is_lit, is_wanted, torch))}
                 </div>
             }
