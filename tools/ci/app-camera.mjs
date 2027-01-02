@@ -224,6 +224,36 @@ await prove(out, {
     await resume();
     return `${notes.length} da tela; ${Math.round(size / 1000)} kB, e a câmera volta a ler`;
   },
+  'a procura do código toma a câmera, sem perder a leva, e a devolve': async () => {
+    // O ouvido da procura é do roteiro: a tela dela ainda não pede nada.
+    const find = () => run(`(async () => { window.sought = []; let id; id = __TAURI_INTERNALS__.transformCallback((raw) => { if (raw.message !== undefined) window.sought.push(raw.message); });
+      return __TAURI_INTERNALS__.invoke('camera_find', { area: { left: 0, top: 0, width: 300, height: 400 }, heard: '__CHANNEL__:' + id }); })()`);
+    const sought = () => run('window.sought');
+    const opening = await run('window.opening ?? 0');
+    await tap('Pausar');
+    await until('a leitura não parou', () => run(`!!button('Iniciar')`));
+    await until('a câmera ficou aberta', () => !holds());
+    const status = await find();
+    if (status !== 'ready') throw new Error(`a procura respondeu ${status}`);
+    await until('a procura não abriu a câmera', holds);
+    // Passa do tempo sem quadro: se a procura não os recebe, ela para e o diz.
+    await sleep(12_000);
+    const heard = await sought();
+    if (!holds() || heard.some((one) => one === 'Found' || one.Wrong || one.Stopped)) throw new Error(`a procura disse ${JSON.stringify(heard)}`);
+    if (!heard.some((one) => one.Zoom)) throw new Error('a câmera da procura não contou o zoom');
+    await run(`__TAURI_INTERNALS__.invoke('camera_find_stop')`);
+    await until('desistir não soltou a câmera', () => !holds());
+    await copies(1);
+    // Por fora da tela: ela se crê em pausa, e o "Iniciar" dela só liga de novo a câmera aberta.
+    await find();
+    await until('a segunda procura não abriu a câmera', holds);
+    shell('input keyevent KEYCODE_HOME');
+    await until('o aplicativo atrás não soltou a câmera', () => !holds());
+    shell(`am start -n ${PACKAGE}/.MainActivity`);
+    await until('a procura não disse que parou', async () => (await sought()).some((one) => one.Stopped));
+    if ((await run('window.opening ?? 0')) !== opening) throw new Error('a procura abriu outra leitura');
+    return 'a câmera da procura recebe quadros, para a pedido e para com o aplicativo atrás';
+  },
   'sair da câmera não recarrega a página nem deixa erro': async () => {
     await run('window.isSame = true');
     back();

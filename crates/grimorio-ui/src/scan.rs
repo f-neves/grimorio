@@ -168,6 +168,25 @@ pub struct Reread {
     pub report: String,
 }
 
+/// O que se conta de quem procura o código do computador ([`CardReader::find_computer`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeekEvent {
+    /// Leu-se um que não serve, e a procura continua. De novo, só se o motivo muda.
+    Wrong(WrongCode),
+    /// Achou, e a câmera já fechou. O código fica com o leitor: a tela nunca o recebe.
+    Found,
+    /// A câmera parou sozinha. A frase é para a tela, com ponto.
+    Stopped(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrongCode {
+    /// Não é o do programa que recebe as imagens.
+    NotOurs,
+    /// O endereço não é de rede de casa.
+    NotHome,
+}
+
 /// Por que se guarda a imagem de uma leitura.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeepWhy {
@@ -221,6 +240,14 @@ pub trait CardReader {
     /// Mostra a câmera atrás da página, neste lugar, sem ler ainda. A página só é transparente ali
     /// enquanto o leitor lê, e daí em diante sempre há algo pintado: a imagem ou uma cor lisa.
     fn open(&self, area: Area) -> StatusReply;
+    /// Mostra a câmera neste lugar, como em [`Self::open`], e procura nela o código que o computador
+    /// mostra, sem ler carta. Acaba a leitura em curso: a última palavra dela ainda chega a quem ouve,
+    /// e as imagens das cartas lidas continuam valendo. Não chame [`Self::close`] antes, nem
+    /// [`Self::open`] depois: o [`Self::start`] volta a ler na mesma abertura. Zoom e lanterna vão a
+    /// quem ouve, em [`Self::listen`].
+    fn find_computer(&self, area: Area, heard: Box<dyn Fn(SeekEvent)>) -> StatusReply;
+    /// Desiste: fecha a câmera e esquece o código. [`Self::close`] também o esquece.
+    fn stop_finding(&self);
     /// O lugar mudou, ou a pessoa girou o aparelho, ainda que o lugar seja o mesmo.
     fn set_area(&self, area: Area);
     /// Foca neste ponto, da esquerda e do topo, contado como em [`Area`]. Fora da imagem não faz nada.

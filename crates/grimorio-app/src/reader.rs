@@ -9,18 +9,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::rc::Rc;
 
-use grimorio_app::heard::{self, Count, Heard, Hint, InOrder};
+use grimorio_app::heard::{self, Count, Heard, Hint, InOrder, Sought};
 use grimorio_calls::{Remote, Transport};
 use grimorio_core::scan::{Limits, Outcome, Print};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
     Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
-    ReaderStatus, Reread, RightCard, ScanStores, Signal, SignalKind, StatusReply, Zoom,
+    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, Signal, SignalKind, StatusReply,
+    WrongCode, Zoom,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::spawn_local;
 
@@ -88,6 +90,10 @@ struct Inner {
     dropped: RefCell<BTreeSet<u32>>,
     /// Parou sozinho. A casca já largou esta abertura, e o "Iniciar" precisa de outra.
     has_stopped: Cell<bool>,
+    /// Cresce a cada procura do código e a cada fim dela: o que ainda vem da anterior não conta.
+    search: Cell<u32>,
+    /// O número, no Tauri, de quem ouve a procura.
+    search_channel: Cell<Option<u32>>,
 }
 
 /// O lugar da câmera, como a casca o espera.
@@ -127,6 +133,12 @@ struct Opening {
     area: Place,
     heard: String,
     before: u32,
+}
+
+#[derive(Serialize)]
+struct Finding {
+    area: Place,
+    heard: String,
 }
 
 #[derive(Serialize)]
@@ -226,15 +238,7 @@ impl Reader {
                 Hint::Unsteady => ReaderHint::Unsteady,
             })),
             Heard::Stopped(why) => return self.stop(why),
-            Heard::Zoom(heard::Zoom {
-                now,
-                start,
-                choices,
-            }) => ReaderEvent::Zoom(Zoom {
-                now,
-                start,
-                choices,
-            }),
+            Heard::Zoom(zoom) => ReaderEvent::Zoom(zoom_of(zoom)),
             Heard::Opened(opening) => ReaderEvent::Opened(opening),
             Heard::Torch(is_on) => ReaderEvent::Torch(is_on),
             Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
@@ -258,20 +262,28 @@ impl Reader {
 
     /// Larga a abertura de agora: o que ela ainda contar não se ouve.
     fn leave(&self) -> u32 {
-        if let Some(channel) = self.0.channel.take()
-            && let Ok((tauri, forget)) = shell("unregisterCallback")
-        {
-            let _ = forget.call1(&tauri, &channel.into());
-        }
+        self.leave_search();
+        unhear(&self.0.channel);
         self.0.has_stopped.set(false);
         let visit = self.0.visit.get().wrapping_add(1);
         self.0.visit.set(visit);
         visit
     }
 
-    /// Um ouvido para a próxima abertura, com o número dele no Tauri.
-    fn channel(&self, visit: u32) -> Result<u32, StoreError> {
-        let reader = self.clone();
+    /// O mesmo, da procura do código.
+    fn leave_search(&self) -> u32 {
+        unhear(&self.0.search_channel);
+        let search = self.0.search.get().wrapping_add(1);
+        self.0.search.set(search);
+        search
+    }
+
+    /// Um ouvido para a próxima abertura ou procura, com o número dele no Tauri. Ouve enquanto
+    /// `is_on` diz que ela é a de agora.
+    fn channel<T: DeserializeOwned + 'static>(
+        is_on: impl Fn() -> bool + 'static,
+        tell: impl Fn(T) + 'static,
+    ) -> Result<u32, StoreError> {
         let queue = RefCell::new(InOrder::default());
         let hear = Closure::<dyn Fn(JsValue)>::new(move |raw: JsValue| {
             let part = |name: &str| Reflect::get(&raw, &name.into()).unwrap_or_default();
@@ -283,11 +295,11 @@ impl Reader {
             // Fora do laço: quem ouve pode fechar a câmera.
             let ready = queue.borrow_mut().push(index, message);
             for message in ready {
-                if reader.0.visit.get() != visit {
+                if !is_on() {
                     return;
                 }
                 match read(&message) {
-                    Ok(heard) => reader.hear(heard),
+                    Ok(heard) => tell(heard),
                     Err(error) => leptos::logging::error!("o leitor disse o que não sei: {error}"),
                 }
             }
@@ -305,7 +317,12 @@ impl Reader {
     fn begin(&self, area: Area) -> impl Future<Output = Option<ReaderStatus>> + use<> {
         let visit = self.leave();
         self.0.area.set(area);
-        let asked = self.channel(visit).map(|channel| {
+        let (own, hearer) = (self.clone(), self.clone());
+        let channel = Self::channel(
+            move || own.0.visit.get() == visit,
+            move |heard| hearer.hear(heard),
+        );
+        let asked = channel.map(|channel| {
             self.0.channel.set(Some(channel));
             let opening = Opening {
                 area: place(area),
@@ -352,6 +369,46 @@ impl CardReader for Reader {
         let opened = self.begin(area);
         // Se outra tomou o lugar desta, a tela já não espera por ela.
         Box::pin(async move { opened.await.unwrap_or(ReaderStatus::Busy) })
+    }
+
+    fn find_computer(&self, area: Area, heard: Box<dyn Fn(SeekEvent)>) -> StatusReply {
+        let search = self.leave_search();
+        // A casca acaba a leitura em curso. A última palavra dela ainda vem pelo ouvido de antes, e o
+        // "Iniciar" seguinte abre de novo, como depois de uma parada.
+        self.0.has_stopped.set(true);
+        let (own, reader) = (self.clone(), self.clone());
+        let tell = move |sought| {
+            let event = match sought {
+                Sought::Wrong(why) => SeekEvent::Wrong(match why {
+                    heard::WrongCode::NotOurs => WrongCode::NotOurs,
+                    heard::WrongCode::NotHome => WrongCode::NotHome,
+                }),
+                Sought::Found => SeekEvent::Found,
+                Sought::Stopped(why) => SeekEvent::Stopped(why),
+                Sought::Zoom(zoom) => return reader.tell(ReaderEvent::Zoom(zoom_of(zoom))),
+                Sought::Torch(is_on) => return reader.tell(ReaderEvent::Torch(is_on)),
+            };
+            heard(event);
+        };
+        let asked = Self::channel(move || own.0.search.get() == search, tell).map(|channel| {
+            self.0.search_channel.set(Some(channel));
+            let finding = Finding {
+                area: place(area),
+                heard: format!("__CHANNEL__:{channel}"),
+            };
+            ask_status("camera_find", &args(&finding))
+        });
+        Box::pin(async move {
+            match asked {
+                Ok(answer) => answer.await.unwrap_or(ReaderStatus::Busy),
+                Err(_) => ReaderStatus::Busy,
+            }
+        })
+    }
+
+    fn stop_finding(&self) {
+        self.leave_search();
+        order("camera_find_stop", &JsValue::UNDEFINED);
     }
 
     fn set_area(&self, area: Area) {
@@ -498,6 +555,29 @@ impl CardReader for Reader {
 
     fn listen(&self, heard: Box<dyn Fn(ReaderEvent)>) {
         *self.0.hearer.borrow_mut() = Some(Rc::from(heard));
+    }
+}
+
+/// Larga quem ouvia por este canal.
+fn unhear(channel: &Cell<Option<u32>>) {
+    if let Some(channel) = channel.take()
+        && let Ok((tauri, forget)) = shell("unregisterCallback")
+    {
+        let _ = forget.call1(&tauri, &channel.into());
+    }
+}
+
+fn zoom_of(
+    heard::Zoom {
+        now,
+        start,
+        choices,
+    }: heard::Zoom,
+) -> Zoom {
+    Zoom {
+        now,
+        start,
+        choices,
     }
 }
 

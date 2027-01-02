@@ -9,9 +9,13 @@ pub mod bank;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod eye;
 pub mod heard;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod invite;
 #[cfg(target_os = "android")]
 mod lens;
 pub mod opening;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod seek;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shelf;
 #[cfg(not(target_arch = "wasm32"))]

@@ -64,7 +64,8 @@ use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
 pub use scan::{
     Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadPlaces, ReaderEvent, ReaderHint,
-    ReaderStatus, Reread, RightCard, ScanStores, Signal, SignalKind, StatusReply, Zoom,
+    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, Signal, SignalKind, StatusReply,
+    WrongCode, Zoom,
 };
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
