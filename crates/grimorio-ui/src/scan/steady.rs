@@ -10,6 +10,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use super::{
     Entered, Out,
     batch::{Answer, Entry, Mark, Seen},
+    send::Go,
 };
 
 /// O toque que cai logo depois de o botão mudar era para o que estava nele antes.
@@ -80,6 +81,8 @@ pub(super) enum Act {
     /// Mexer na linha da coleção, que a pessoa viu assim.
     TakeAnyway(LineSeen),
     LeaveIt,
+    /// O envio das imagens ao computador.
+    Send(Go),
 }
 
 impl Act {
@@ -122,6 +125,7 @@ impl Act {
             Self::Back => "Voltar",
             Self::TakeAnyway(_) => "Tirar assim mesmo",
             Self::LeaveIt => "Deixar como está",
+            Self::Send(go) => go.label(),
         }
     }
 }

@@ -11,6 +11,7 @@ use super::{
     Defaults,
     batch::Batch,
     images::images,
+    send::sending,
     view::{Desk, LANGS, finish_name, header, lang_name},
 };
 use crate::{
@@ -201,6 +202,24 @@ pub(super) fn terms(desk: Desk) -> AnyView {
     let set = RwSignal::new(now.set.as_deref().unwrap_or_default().to_uppercase());
     let draft = RwSignal::new(now);
     let trouble = RwSignal::new(None::<StoreError>);
+    let is_sending = Memo::new(move |_| desk.sending.mode.is_open());
+    // O que se mudou aqui e ainda não se gravou espera a volta do envio.
+    let inside = move || {
+        if is_sending.get() {
+            sending(desk)
+        } else {
+            form(desk, set, draft, trouble)
+        }
+    };
+    inside.into_any()
+}
+
+fn form(
+    desk: Desk,
+    set: RwSignal<String>,
+    draft: RwSignal<Defaults>,
+    trouble: RwSignal<Option<StoreError>>,
+) -> AnyView {
     let wrong = Memo::new(move |_| read_set(&set.read()).err());
     let is_saving = Memo::new(move |_| desk.batch.read().is_saving_defaults());
     // Até se reler a leva, não se sabe o que o banco tem.

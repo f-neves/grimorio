@@ -1,10 +1,14 @@
 //! A imagem da leitura, que o leitor guarda no aparelho: de quais cartas, e quantas há.
 
-use leptos::{prelude::*, task::spawn_local};
+use leptos::{html, prelude::*, task::spawn_local};
 
 use super::{
-    CardState, Entered, ImageKept, KeepWhy, KeptImages, RightCard, ScanStores, alerts::tell,
-    catalog::megabytes, steady::moved, view::Desk,
+    CardState, Entered, ImageKept, KeepWhy, KeptImages, RightCard, ScanStores,
+    alerts::tell,
+    catalog::megabytes,
+    send::{open_button, show_again},
+    steady::moved,
+    view::Desk,
 };
 use crate::parts::{Button, ButtonKind};
 use grimorio_core::storage::StoreError;
@@ -252,8 +256,11 @@ pub(super) fn images(desk: Desk) -> AnyView {
         Some(Ok(images)) => images.corrected + images.doubts,
         _ => 0,
     });
+    let sending = desk.sending;
+    // O que está saindo não se apaga.
+    let is_busy = Signal::derive(move || sending.is_busy());
     let delete = move || {
-        if is_deleting.get_untracked() {
+        if is_deleting.get_untracked() || is_busy.get_untracked() {
             return;
         }
         is_deleting.set(true);
@@ -291,20 +298,34 @@ pub(super) fn images(desk: Desk) -> AnyView {
             .into_any()
         } else {
             view! {
-                <Button kind=ButtonKind::Outline on_click=move || ask(true)>
+                <Button kind=ButtonKind::Outline disabled=is_busy on_click=move || ask(true)>
                     "Apagar as imagens"
                 </Button>
             }
             .into_any()
         })
     };
+    let can_send = Signal::derive(move || !is_asking.get() && !is_deleting.get());
+    let has_any = Memo::new(move |_| count.get() > 0);
+    let send = move || has_any.get().then(|| open_button(desk, can_send));
+    let (section, title) = (NodeRef::<html::Section>::new(), NodeRef::<html::H2>::new());
+    if sending.take_return() {
+        show_again(section, title);
+    }
+    // Diz-se uma vez.
+    on_cleanup(move || sending.forget_told());
     view! {
-        <section class="scan-images">
-            <h2>"Imagens das cartas"</h2>
+        <section class="scan-images" node_ref=section>
+            <h2 node_ref=title tabindex="-1">
+                "Imagens das cartas"
+            </h2>
             <p>
-                "Guardo a imagem das cartas que ficaram para conferir, das que você corrigiu e das que mandou ler de novo, para a leitura melhorar. Elas ficam só neste celular."
+                "Guardo a imagem das cartas que ficaram para conferir, das que você corrigiu e das que mandou ler de novo, para a leitura melhorar. Elas ficam neste celular, e só vão ao seu computador se você enviar."
             </p>
             <p role="status">{text}</p>
+            // Quem ouve já o recebe por `said`.
+            {move || sending.told().map(|told| view! { <p class="scan-sent">{told}</p> })}
+            {send}
             {buttons}
         </section>
     }

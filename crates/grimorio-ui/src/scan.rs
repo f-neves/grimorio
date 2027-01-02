@@ -30,6 +30,8 @@ mod question;
 #[cfg(any(feature = "scan", debug_assertions))]
 pub(crate) mod screen;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod send;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod sight;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod steady;

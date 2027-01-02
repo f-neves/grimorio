@@ -3305,10 +3305,25 @@ body:has(dialog[open]) .shell-notices {
   font-size: var(--text-lg);
 }
 
+.scan-images h2:focus {
+  outline: none;
+}
+
+/* Como o último envio acabou. */
+.scan-sent {
+  color: var(--color-gold-bright);
+}
+
 .scan-images-acts {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-sm);
+}
+
+/* O que procurar com a câmera, por baixo dela. */
+.scan-code h2 {
+  margin: var(--space-xs) 0;
+  font-size: min(var(--text-lg), 6vmin);
 }
 
 .scan-terms input[type="checkbox"] {
