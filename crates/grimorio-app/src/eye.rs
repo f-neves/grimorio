@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -92,6 +93,7 @@ enum Images {
     },
     Count(Box<dyn FnOnce(KeptImages) + Send>),
     Delete(Box<dyn FnOnce(KeptImages) + Send>),
+    List(Box<dyn FnOnce((PathBuf, Vec<String>)) + Send>),
 }
 
 /// Quem manda no fio do leitor.
@@ -182,6 +184,15 @@ impl Camera {
         self.send(Job::Images(place, Images::Delete(Box::new(done))));
     }
 
+    /// Onde estão as imagens do aparelho, e o nome de cada uma.
+    pub fn list_images(
+        &self,
+        place: Place,
+        done: impl FnOnce((PathBuf, Vec<String>)) + Send + 'static,
+    ) {
+        self.send(Job::Images(place, Images::List(Box::new(done))));
+    }
+
     pub fn read(&self, limits: Limits) {
         self.send(Job::Start(limits));
     }
@@ -208,9 +219,10 @@ impl Camera {
 
     /// Acaba a leitura em curso, com a última palavra, e deixa a câmera para outro uso. A tela segue
     /// aberta: as imagens dela continuam na memória, e a próxima abertura pode ser a mesma.
-    pub fn rest(&self) {
+    /// `done` roda depois dessa palavra.
+    pub fn rest(&self, done: impl FnOnce() + Send + 'static) {
         self.is_free.store(false, Ordering::Release);
-        let done = Box::new(|| ());
+        let done = Box::new(done);
         self.send(Job::End {
             why: None,
             is_last: false,
@@ -601,6 +613,7 @@ impl Images {
             }
             Self::Count(done) => done(album.count(place)),
             Self::Delete(done) => done(album.delete(place)),
+            Self::List(done) => done(album.list(place)),
         }
     }
 }
@@ -1206,7 +1219,7 @@ mod tests {
             2
         );
         // A câmera serviu a outra coisa no meio, e a tela não fechou.
-        camera.rest();
+        camera.rest(|| ());
         assert_eq!(read(2, "1 começou"), old);
         assert_eq!(
             [1, 3].map(|reading| keep(old, reading)),
@@ -1220,6 +1233,14 @@ mod tests {
             asked,
             [ImageKept::NoFrame, ImageKept::NoFrame, ImageKept::Saved].map(Some)
         );
+        let (send, answer) = channel();
+        camera.list_images(place(), move |list| {
+            let _ = send.send(list);
+        });
+        let names = [(old, 1), (old, 2), (old, 3), (new, 1)];
+        let names = names.map(|(opening, reading)| format!("{opening:013}-{reading:06}"));
+        let listed = answer.recv_timeout(Duration::from_secs(5)).ok();
+        assert_eq!(listed, Some((folder.clone(), names.to_vec())));
         let (send, answer) = channel();
         camera.delete_images(place(), move |left| {
             let _ = send.send(left);

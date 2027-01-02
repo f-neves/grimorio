@@ -10,7 +10,9 @@
 //! - `{"lanterna":true}`, `{"lanterna":false}` ou `{"lanterna":null}`: se ela está acesa, ou se não há;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho;
 //! - `{"codigo":"achou"}`, `NotOurs`, `NotHome` ou `{"codigo":{"parou":"Por quê."}}`: o que se conta de
-//!   quem procura o código do computador. Só chega enquanto se procura.
+//!   quem procura o código do computador. Só chega enquanto se procura;
+//! - `{"envio":{"Progress":[10,40]}}`, `{"envio":{"Done":12}}`, `{"envio":{"Blocked":"NoWifi"}}` ou
+//!   `{"envio":{"Failed":"Dropped"}}`: o que se conta do envio em curso. Os três últimos o acabam.
 //!
 //! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
 //!
@@ -18,6 +20,9 @@
 //!
 //! - `leitor-estado`: `pergunta`, `negada`, `sem-camera`, `ocupada` ou, sem nada, pronto;
 //! - `leitor-imagem`: `Full`, `NoSpace` ou `NoFrame`, o que ele responde ao pedido de guardar uma imagem;
+//! - `leitor-envio`: o que ele responde sobre poder mandar as imagens, um `SendGate`. Sem nada, `Ready`,
+//!   ou `Nothing` sem imagem guardada;
+//! - `leitor-permissao`: como fica `leitor-envio` depois da pergunta do Android. Sem nada, `Ready`;
 //! - `leitor-edicoes`, uma lista de `Print`: o índice em que se procuram todas as edições, com a
 //!   espera de `leitor-espera`, em ms;
 //! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `start_batch`, `set_defaults`, `places`, `keep`, `close_batch` e, do
@@ -74,7 +79,8 @@ use grimorio_core::{
 };
 use grimorio_ui::{
     Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
-    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, Signal, StatusReply, WrongCode, Zoom,
+    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, SendEvent, SendFault, SendGate, Sent,
+    Signal, StatusReply, WrongCode, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -106,6 +112,9 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     // Vale até a página fechar.
     let _ = window_event_listener(Custom::<CustomEvent>::new("leitor"), move |event| {
         let text = event.detail().as_string().unwrap_or_default();
+        if let Some(event) = parse_sending(&text) {
+            return hearer.tell_sending(event);
+        }
         match (parse_code(&text), parse(&text)) {
             (Some(event), _) => hearer.tell_seeker(event),
             (None, Some(event)) => hearer.tell(event),
@@ -203,6 +212,57 @@ impl PrintIndex for MemoryIndex {
         let step = PrintIndexStep::Loading { got: 0, bytes: 0 };
         self.tell(PrintIndexState { ready, step });
     }
+}
+
+/// O andamento, ou como o envio acabou.
+fn parse_sending(text: &str) -> Option<Result<SendEvent, Sent>> {
+    let event: Value = from_str(text).ok()?;
+    let event = event.get("envio")?;
+    if let Some(progress) = event.get("Progress") {
+        let part = |at: usize| progress.get(at).and_then(Value::as_u64);
+        let (sent, total) = (part(0)?, part(1)?);
+        return Some(Ok(SendEvent::Progress { sent, total }));
+    }
+    if let Some(count) = event.get("Done") {
+        return Some(Err(Sent::Done(number(count)?)));
+    }
+    if let Some(gate) = event.get("Blocked") {
+        return Some(Err(Sent::Blocked(gate_of(gate.as_str()?)?)));
+    }
+    let fault = match event.get("Failed")?.as_str()? {
+        "NotFound" => SendFault::NotFound,
+        "NotTheOne" => SendFault::NotTheOne,
+        "Refused" => SendFault::Refused,
+        "ComputerFull" => SendFault::ComputerFull,
+        "Dropped" => SendFault::Dropped,
+        "Stopped" => SendFault::Stopped,
+        "Unsure" => SendFault::Unsure,
+        "NoCode" => SendFault::NoCode,
+        "Unreadable" => SendFault::Unreadable,
+        _ => return None,
+    };
+    Some(Err(Sent::Failed(fault)))
+}
+
+fn gate_of(name: &str) -> Option<SendGate> {
+    Some(match name {
+        "Ready" => SendGate::Ready,
+        "Ask" => SendGate::Ask,
+        "Denied" => SendGate::Denied,
+        "NoWifi" => SendGate::NoWifi,
+        "Vpn" => SendGate::Vpn,
+        "TooOld" => SendGate::TooOld,
+        "Nothing" => SendGate::Nothing,
+        _ => return None,
+    })
+}
+
+fn gate() -> SendGate {
+    if images().is_empty() {
+        return SendGate::Nothing;
+    }
+    let told = read("leitor-envio").and_then(|name| gate_of(&name));
+    told.unwrap_or(SendGate::Ready)
 }
 
 fn parse_code(text: &str) -> Option<SeekEvent> {
@@ -308,18 +368,39 @@ fn is_same(print: &Print, set: &str, number: &str) -> bool {
 type Hearer = Rc<dyn Fn(ReaderEvent)>;
 type Seeker = Rc<dyn Fn(SeekEvent)>;
 
+/// Um envio em curso: quem ouve, e como acabou.
+#[derive(Clone)]
+struct Sending {
+    heard: Rc<dyn Fn(SendEvent)>,
+    end: Rc<Cell<Option<Sent>>>,
+}
+
 #[derive(Clone, Default)]
 struct MemoryReader {
     hearer: Rc<RefCell<Option<Hearer>>>,
     seeker: Rc<RefCell<Option<Seeker>>>,
+    sending: Rc<RefCell<Option<Sending>>>,
+    /// O código que a procura achou, que só serve a um envio.
+    has_code: Rc<Cell<bool>>,
     is_open: Rc<Cell<bool>>,
 }
 
 impl MemoryReader {
+    fn tell_sending(&self, event: Result<SendEvent, Sent>) {
+        let sending = self.sending.borrow().clone();
+        match (sending, event) {
+            (Some(sending), Ok(event)) => (sending.heard)(event),
+            (Some(sending), Err(end)) => sending.end.set(Some(end)),
+            (None, _) => {}
+        }
+    }
+
     /// Conta a quem procura o código. Achado ou parado, a procura acaba.
     fn tell_seeker(&self, event: SeekEvent) {
         let is_over = !matches!(event, SeekEvent::Wrong(_));
         let seeker = self.seeker.borrow().clone();
+        self.has_code
+            .set(seeker.is_some() && event == SeekEvent::Found);
         if is_over {
             self.seeker.take();
         }
@@ -432,6 +513,7 @@ impl CardReader for MemoryReader {
     fn stop_finding(&self) {
         note("stop_finding");
         draw(None);
+        self.has_code.set(false);
         self.seeker.take();
     }
 
@@ -548,6 +630,48 @@ impl CardReader for MemoryReader {
         })
     }
 
+    fn send_gate(&self) -> Reply<SendGate> {
+        note("send_gate");
+        Box::pin(ready(Ok(gate())))
+    }
+
+    fn ask_network(&self) -> Reply<SendGate> {
+        note("ask_network");
+        if gate() == SendGate::Ask {
+            let now = read("leitor-permissao");
+            write("leitor-envio", now.as_deref().unwrap_or("Ready"));
+        }
+        Box::pin(ready(Ok(gate())))
+    }
+
+    /// Acaba quando o roteiro o diz, ou quando a tela manda parar.
+    fn send_images(&self, heard: Box<dyn Fn(SendEvent)>) -> Reply<Sent> {
+        note("send_images");
+        if !self.has_code.take() {
+            return Box::pin(ready(Ok(Sent::Failed(SendFault::NoCode))));
+        }
+        let end = Rc::new(Cell::new(None));
+        self.sending.replace(Some(Sending {
+            heard: Rc::from(heard),
+            end: Rc::clone(&end),
+        }));
+        let sending = Rc::clone(&self.sending);
+        Box::pin(async move {
+            loop {
+                if let Some(sent) = end.get() {
+                    sending.take();
+                    return Ok(sent);
+                }
+                wait(20).await;
+            }
+        })
+    }
+
+    fn stop_sending(&self) {
+        note("stop_sending");
+        self.tell_sending(Err(Sent::Failed(SendFault::Stopped)));
+    }
+
     fn pause(&self) {
         note("pause");
     }
@@ -556,6 +680,8 @@ impl CardReader for MemoryReader {
         note("close");
         draw(None);
         self.seeker.take();
+        self.has_code.set(false);
+        self.tell_sending(Err(Sent::Failed(SendFault::Stopped)));
         self.is_open.set(false);
     }
 

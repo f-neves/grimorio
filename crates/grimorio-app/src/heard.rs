@@ -75,6 +75,61 @@ pub enum WrongCode {
     NotHome,
 }
 
+/// Se dá para mandar as imagens guardadas ao computador agora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendGate {
+    Ready,
+    /// Do Android 17 em diante, falar com a rede de casa pede permissão, e ele ainda pode perguntar.
+    Ask,
+    /// Ele não pergunta mais: só pelas configurações.
+    Denied,
+    NoWifi,
+    Vpn,
+    /// Mais velho que o Android 10.
+    TooOld,
+    /// Não há imagem guardada.
+    Nothing,
+}
+
+/// Por que o envio não deu. O celular nunca apaga nada por causa dele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendFault {
+    /// Ninguém respondeu naquele endereço, ou ele não está na mesma rede.
+    NotFound,
+    /// Quem respondeu não é o computador do código. Nada saiu.
+    NotTheOne,
+    Refused,
+    /// O computador não conseguiu guardar.
+    ComputerFull,
+    /// Parou no meio: a rede caiu, ou a pessoa saiu do aplicativo.
+    Dropped,
+    /// A pessoa parou.
+    Stopped,
+    /// Saiu tudo, e a confirmação não veio: pode ter chegado.
+    Unsure,
+    /// O código já se usou, ou nunca se leu.
+    NoCode,
+    /// Uma imagem guardada não se leu. Nada saiu.
+    Unreadable,
+}
+
+/// Como o envio acabou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sent {
+    /// Quantas imagens o computador guardou.
+    Done(u32),
+    /// A rede ou a permissão mudaram desde o código. Nada saiu.
+    Blocked(SendGate),
+    Failed(SendFault),
+}
+
+/// Quantos bytes já saíram, e de quantos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub sent: u64,
+    pub total: u64,
+}
+
 /// De que carta se avisa com som ou vibração.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignalKind {
