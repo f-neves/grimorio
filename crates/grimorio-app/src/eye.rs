@@ -219,9 +219,10 @@ impl Camera {
 
     /// Acaba a leitura em curso, com a última palavra, e deixa a câmera para outro uso. A tela segue
     /// aberta: as imagens dela continuam na memória, e a próxima abertura pode ser a mesma.
-    pub fn rest(&self) {
+    /// `done` roda depois dessa palavra.
+    pub fn rest(&self, done: impl FnOnce() + Send + 'static) {
         self.is_free.store(false, Ordering::Release);
-        let done = Box::new(|| ());
+        let done = Box::new(done);
         self.send(Job::End {
             why: None,
             is_last: false,
@@ -1218,7 +1219,7 @@ mod tests {
             2
         );
         // A câmera serviu a outra coisa no meio, e a tela não fechou.
-        camera.rest();
+        camera.rest(|| ());
         assert_eq!(read(2, "1 começou"), old);
         assert_eq!(
             [1, 3].map(|reading| keep(old, reading)),

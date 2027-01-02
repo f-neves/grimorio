@@ -120,7 +120,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 668_000),
+    ("page-split-scan", 690_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_201_000),
@@ -141,8 +141,9 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// E a 3.220.850 com o leitor da câmera ligado à tela: 428.744 no `split-scan`, com os pedidos da leva ao
 /// banco e o que o leitor conta. Só baixa quem abre a câmera.
 /// E a 3.237.580 com a proxy reconhecida na câmera. E de 3.285.968 a 3.406.350 com a leitura que não
-/// para, toda no `split-scan`.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_475_000)];
+/// para, toda no `split-scan`. E a 3.482.799 com o código do computador e o envio das imagens: 675.514 no
+/// `split-scan`.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_553_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
