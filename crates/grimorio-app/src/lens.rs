@@ -281,19 +281,12 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 answer(resolver, hands.open(&opening, &page));
             })
         }
-        "camera_find" => {
-            let Some(Finding { area, heard }) = args(message) else {
+        "camera_find" | "camera_find_stop" => {
+            let Some(work) = searching(message, resolver) else {
                 return false;
             };
-            let page = heard.channel_on(message.webview());
-            Box::new(move |hands| answer(resolver, hands.find(area, page)))
+            work
         }
-        "camera_find_stop" => Box::new(move |hands| {
-            if hands.leave_search() {
-                hands.release();
-            }
-            resolver.resolve(());
-        }),
         "camera_area" => {
             let Some(area) = args::<Area>(message) else {
                 return false;
@@ -380,6 +373,25 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
         return false;
     }
     true
+}
+
+/// Os pedidos sobre o código do computador.
+fn searching(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+    let work: Work = match message.command() {
+        "camera_find" => {
+            let Finding { area, heard } = args(message)?;
+            let page = heard.channel_on(message.webview());
+            Box::new(move |hands| answer(resolver, hands.find(area, page)))
+        }
+        "camera_find_stop" => Box::new(move |hands| {
+            if hands.leave_search() {
+                hands.release();
+            }
+            resolver.resolve(());
+        }),
+        _ => return None,
+    };
+    Some(work)
 }
 
 /// Os pedidos sobre o índice.
