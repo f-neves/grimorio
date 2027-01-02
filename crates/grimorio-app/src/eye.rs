@@ -59,6 +59,8 @@ enum Job {
     /// Acaba a leitura em curso, diz por que parou, se há um porquê, e larga a câmera.
     End {
         why: Option<String>,
+        /// A tela fechou: as imagens da memória saem com ela.
+        is_last: bool,
         done: Box<dyn FnOnce() + Send>,
     },
     /// O índice mudou: larga o que está aberto.
@@ -199,7 +201,21 @@ impl Camera {
     pub fn end(&self, why: Option<String>, done: impl FnOnce() + Send + 'static) {
         self.is_free.store(false, Ordering::Release);
         let done = Box::new(done);
-        self.send(Job::End { why, done });
+        // Sem um porquê, foi a tela que fechou.
+        let is_last = why.is_none();
+        self.send(Job::End { why, is_last, done });
+    }
+
+    /// Acaba a leitura em curso, com a última palavra, e deixa a câmera para outro uso. A tela segue
+    /// aberta: as imagens dela continuam na memória, e a próxima abertura pode ser a mesma.
+    pub fn rest(&self) {
+        self.is_free.store(false, Ordering::Release);
+        let done = Box::new(|| ());
+        self.send(Job::End {
+            why: None,
+            is_last: false,
+            done,
+        });
     }
 
     /// O índice mudou. A câmera fecha, e a próxima abertura lê o novo.
@@ -491,9 +507,7 @@ fn step<S: Sight>(
             }
         }
         Some(Job::Close) => *visit = None,
-        Some(Job::End { why, done }) => {
-            // Sem um porquê, foi a tela que fechou.
-            let is_last = why.is_none();
+        Some(Job::End { why, is_last, done }) => {
             if let Some(visit) = visit.take() {
                 visit.end(index_of(tools.as_ref()), why, album);
             }
@@ -1190,6 +1204,13 @@ mod tests {
                 .filter(|text| text.contains("nome [Xyzzy Qwfp]"))
                 .count(),
             2
+        );
+        // A câmera serviu a outra coisa no meio, e a tela não fechou.
+        camera.rest();
+        assert_eq!(read(2, "1 começou"), old);
+        assert_eq!(
+            [1, 3].map(|reading| keep(old, reading)),
+            [ImageKept::Saved; 2].map(Some)
         );
         // A tela que fecha leva as da memória, e as do aparelho ficam.
         camera.end(None, || ());

@@ -54,6 +54,27 @@ pub enum Hint {
     Unsteady,
 }
 
+/// O que se conta de quem procura o código do computador. O código mesmo nunca vai para a página.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Sought {
+    /// Leu-se um que não serve, e a procura continua. De novo, só se o motivo muda.
+    Wrong(WrongCode),
+    /// Achou, e a câmera já fechou.
+    Found,
+    /// A câmera parou sozinha, e por quê.
+    Stopped(String),
+    Zoom(Zoom),
+    Torch(Option<bool>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WrongCode {
+    /// Não é o do programa que recebe as imagens.
+    NotOurs,
+    /// O endereço não é de rede de casa.
+    NotHome,
+}
+
 /// De que carta se avisa com som ou vibração.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignalKind {

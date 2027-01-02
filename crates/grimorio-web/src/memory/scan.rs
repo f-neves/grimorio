@@ -8,7 +8,9 @@
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"aviso":"TooFar"}`, `TwoCards`, `TooDark`, `Unsteady` ou `null`: o que ajudaria a ler;
 //! - `{"lanterna":true}`, `{"lanterna":false}` ou `{"lanterna":null}`: se ela está acesa, ou se não há;
-//! - `{"parou":"Por quê."}`: o leitor parou sozinho.
+//! - `{"parou":"Por quê."}`: o leitor parou sozinho;
+//! - `{"codigo":"achou"}`, `NotOurs`, `NotHome` ou `{"codigo":{"parou":"Por quê."}}`: o que se conta de
+//!   quem procura o código do computador. Só chega enquanto se procura.
 //!
 //! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
 //!
@@ -72,7 +74,7 @@ use grimorio_core::{
 };
 use grimorio_ui::{
     Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
-    ReaderStatus, Reread, RightCard, ScanStores, Signal, StatusReply, Zoom,
+    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, Signal, StatusReply, WrongCode, Zoom,
 };
 use leptos::{
     ev::Custom,
@@ -104,9 +106,10 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     // Vale até a página fechar.
     let _ = window_event_listener(Custom::<CustomEvent>::new("leitor"), move |event| {
         let text = event.detail().as_string().unwrap_or_default();
-        match parse(&text) {
-            Some(event) => hearer.tell(event),
-            None => leptos::logging::error!("o leitor de mentira não entendeu: {text}"),
+        match (parse_code(&text), parse(&text)) {
+            (Some(event), _) => hearer.tell_seeker(event),
+            (None, Some(event)) => hearer.tell(event),
+            (None, None) => leptos::logging::error!("o leitor de mentira não entendeu: {text}"),
         }
     });
     let prints = read("indice").and_then(|text| index_state(&text));
@@ -202,6 +205,20 @@ impl PrintIndex for MemoryIndex {
     }
 }
 
+fn parse_code(text: &str) -> Option<SeekEvent> {
+    let event: Value = from_str(text).ok()?;
+    let code = event.get("codigo")?;
+    if let Some(why) = code.get("parou") {
+        return Some(SeekEvent::Stopped(why.as_str()?.to_owned()));
+    }
+    match code.as_str()? {
+        "achou" => Some(SeekEvent::Found),
+        "NotOurs" => Some(SeekEvent::Wrong(WrongCode::NotOurs)),
+        "NotHome" => Some(SeekEvent::Wrong(WrongCode::NotHome)),
+        _ => None,
+    }
+}
+
 fn parse(text: &str) -> Option<ReaderEvent> {
     let event: Value = from_str(text).ok()?;
     if let Some(why) = event.get("parou") {
@@ -289,14 +306,28 @@ fn is_same(print: &Print, set: &str, number: &str) -> bool {
 }
 
 type Hearer = Rc<dyn Fn(ReaderEvent)>;
+type Seeker = Rc<dyn Fn(SeekEvent)>;
 
 #[derive(Clone, Default)]
 struct MemoryReader {
     hearer: Rc<RefCell<Option<Hearer>>>,
+    seeker: Rc<RefCell<Option<Seeker>>>,
     is_open: Rc<Cell<bool>>,
 }
 
 impl MemoryReader {
+    /// Conta a quem procura o código. Achado ou parado, a procura acaba.
+    fn tell_seeker(&self, event: SeekEvent) {
+        let is_over = !matches!(event, SeekEvent::Wrong(_));
+        let seeker = self.seeker.borrow().clone();
+        if is_over {
+            self.seeker.take();
+        }
+        if let Some(seeker) = seeker {
+            seeker(event);
+        }
+    }
+
     /// Conta à tela, se a câmera está aberta.
     fn tell(&self, event: ReaderEvent) {
         let hearer = self.hearer.borrow().clone();
@@ -389,6 +420,19 @@ impl CardReader for MemoryReader {
             reader.tell(ReaderEvent::Opened(opening_no()));
             status()
         })
+    }
+
+    fn find_computer(&self, area: Area, heard: Box<dyn Fn(SeekEvent)>) -> StatusReply {
+        note("find_computer");
+        draw(Some(area));
+        *self.seeker.borrow_mut() = Some(Rc::from(heard));
+        Box::pin(ready(status()))
+    }
+
+    fn stop_finding(&self) {
+        note("stop_finding");
+        draw(None);
+        self.seeker.take();
     }
 
     fn set_area(&self, area: Area) {
@@ -511,6 +555,7 @@ impl CardReader for MemoryReader {
     fn close(&self) {
         note("close");
         draw(None);
+        self.seeker.take();
         self.is_open.set(false);
     }
 

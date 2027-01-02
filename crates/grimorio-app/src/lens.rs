@@ -1,11 +1,13 @@
 //! A câmera do lado do Android: os comandos da página e a ligação com o plugin em Kotlin.
 
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
+use std::time::Duration;
 
 use grimorio_core::scan::{Limits, ScanIndex};
 use grimorio_core::storage::StoreError;
@@ -21,7 +23,9 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::album::Place;
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::{Heard, KeepWhy, RightCard, SignalKind, Zoom};
+use crate::heard::{Heard, KeepWhy, RightCard, SignalKind, Sought, Zoom};
+use crate::invite::Invite;
+use crate::seek::{Seeker, Seen};
 use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
@@ -36,12 +40,29 @@ const READY: &str = "ready";
 
 type Work = Box<dyn FnOnce(&Hands) + Send>;
 
+/// Quanto se espera por um quadro na procura do código, como na leitura das cartas.
+const SILENCE: Duration = Duration::from_secs(8);
+
+const SILENT: &str = "A câmera não está mandando imagem. Tente de novo.";
+
 struct Hands {
     kotlin: PluginHandle<Wry>,
     camera: Camera,
     folder: PathBuf,
     /// A pasta do índice na última abertura da câmera.
     shelf: Shelf,
+    /// Para o que outra thread conta entrar na fila dos pedidos.
+    desk: Sender<Work>,
+    /// A procura do código em curso, e quantas já houve.
+    search: RefCell<Option<Search>>,
+    searches: Cell<u32>,
+    /// O convite achado, à espera do envio. Só na memória, e nunca vai para a página.
+    invite: RefCell<Option<Invite>>,
+}
+
+struct Search {
+    number: u32,
+    page: Channel<Sought>,
 }
 
 /// Esquerda, topo, largura e altura, em px da página.
@@ -73,6 +94,12 @@ enum Follow {
     #[default]
     Photo,
     Video,
+}
+
+#[derive(Deserialize)]
+struct Finding {
+    area: Area,
+    heard: JavaScriptChannelId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,6 +181,18 @@ struct Show {
     torched: Channel,
 }
 
+/// A câmera parou sozinha, como o Kotlin o conta.
+#[derive(Deserialize)]
+struct Stopped {
+    why: String,
+}
+
+/// A lanterna, como o Kotlin a conta.
+#[derive(Deserialize)]
+struct Lit {
+    is_on: Option<bool>,
+}
+
 /// Onde um modelo está dentro do APK.
 #[derive(Deserialize)]
 struct Piece {
@@ -185,7 +224,10 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
             if load.event() == PageLoadEvent::Started
                 && let Some(desk) = page.try_state::<Desk>()
             {
-                let _ = desk.0.send(Box::new(Hands::close));
+                let _ = desk.0.send(Box::new(|hands| {
+                    hands.leave_search();
+                    hands.close();
+                }));
             }
         })
         .build()
@@ -199,13 +241,17 @@ fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Erro
         Camera::start(move || load(&kotlin, &folder))
     };
     set_eye(Box::new(camera.clone()));
+    let (desk, jobs) = channel::<Work>();
     let hands = Hands {
         kotlin,
         camera,
         folder,
         shelf: Shelf::default(),
+        desk: desk.clone(),
+        search: RefCell::default(),
+        searches: Cell::default(),
+        invite: RefCell::default(),
     };
-    let (desk, jobs) = channel::<Work>();
     thread::Builder::new()
         .name("grimorio-camera".into())
         .spawn(move || {
@@ -235,6 +281,19 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 answer(resolver, hands.open(&opening, &page));
             })
         }
+        "camera_find" => {
+            let Some(Finding { area, heard }) = args(message) else {
+                return false;
+            };
+            let page = heard.channel_on(message.webview());
+            Box::new(move |hands| answer(resolver, hands.find(area, page)))
+        }
+        "camera_find_stop" => Box::new(move |hands| {
+            if hands.leave_search() {
+                hands.release();
+            }
+            resolver.resolve(());
+        }),
         "camera_area" => {
             let Some(area) = args::<Area>(message) else {
                 return false;
@@ -300,6 +359,7 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             answer(resolver, hands.kotlin::<()>("pause", ()));
         }),
         "camera_close" => Box::new(move |hands| {
+            hands.leave_search();
             hands.release();
             // Depois da última palavra sobre a carta que estava na câmera.
             hands.camera.end(None, move || resolver.resolve(()));
@@ -468,15 +528,107 @@ impl Hands {
         let _ = self.kotlin::<()>("close", ());
     }
 
+    /// Mostra a câmera e procura nela o código do computador. Nada se lê de carta: os quadros vão a
+    /// outro fio. Devolve em que pé ela ficou.
+    fn find(&self, area: Area, page: Channel<Sought>) -> Fallible<String> {
+        self.leave_search();
+        self.camera.rest();
+        let number = self.searches.get().wrapping_add(1);
+        self.searches.set(number);
+        let desk = self.desk.clone();
+        let stopped = Channel::new(move |body| {
+            if let Ok(Stopped { why }) = body.deserialize() {
+                let end = move |hands: &Self| hands.found(number, Sought::Stopped(why));
+                let _ = desk.send(Box::new(end));
+            }
+            Ok(())
+        });
+        let zoomed = {
+            let page = page.clone();
+            Channel::new(move |body| {
+                if let Ok(zoom) = body.deserialize::<Zoom>() {
+                    let _ = page.send(Sought::Zoom(zoom));
+                }
+                Ok(())
+            })
+        };
+        let torched = {
+            let page = page.clone();
+            Channel::new(move |body| {
+                if let Ok(Lit { is_on }) = body.deserialize() {
+                    let _ = page.send(Sought::Torch(is_on));
+                }
+                Ok(())
+            })
+        };
+        let show = Show {
+            area,
+            follow: Follow::default(),
+            stopped,
+            zoomed,
+            torched,
+        };
+        let status: String = self.kotlin("open", show)?;
+        if status == READY {
+            *self.search.borrow_mut() = Some(Search { number, page });
+            let desk = self.desk.clone();
+            set_eye(Box::new(Seeker::start(SILENCE, move |seen| {
+                let _ = desk.send(Box::new(move |hands| hands.seen(number, seen)));
+            })));
+        }
+        Ok(status)
+    }
+
+    fn seen(&self, number: u32, seen: Seen) {
+        match seen {
+            Seen::Wrong(why) => {
+                if let Some(search) = &*self.search.borrow()
+                    && search.number == number
+                {
+                    let _ = search.page.send(Sought::Wrong(why));
+                }
+            }
+            Seen::Found(invite) => {
+                if self.is_searching(number) {
+                    self.found(number, Sought::Found);
+                    self.invite.replace(Some(invite));
+                }
+            }
+            Seen::Silent => self.found(number, Sought::Stopped(SILENT.to_owned())),
+        }
+    }
+
+    fn is_searching(&self, number: u32) -> bool {
+        let search = self.search.borrow();
+        search.as_ref().is_some_and(|own| own.number == number)
+    }
+
+    /// A procura acabou assim. O que vem de uma que já se largou não conta.
+    fn found(&self, number: u32, how: Sought) {
+        if !self.is_searching(number) {
+            return;
+        }
+        let search = self.search.take();
+        self.leave_search();
+        self.release();
+        if let Some(search) = search {
+            let _ = search.page.send(how);
+        }
+    }
+
+    /// Larga a procura e o convite, e devolve os quadros ao leitor de cartas. Diz se havia procura.
+    fn leave_search(&self) -> bool {
+        self.invite.replace(None);
+        set_eye(Box::new(self.camera.clone()));
+        self.search.take().is_some()
+    }
+
     /// Mostra a câmera, sem ler ainda. Devolve em que pé ela ficou.
     fn open(&self, opening: &Opening, page: &Channel<Heard>) -> Fallible<String> {
+        self.leave_search();
         self.camera.close();
         let camera = self.camera.clone();
         let stopped = Channel::new(move |body| {
-            #[derive(Deserialize)]
-            struct Stopped {
-                why: String,
-            }
             let why = body.deserialize().map(|Stopped { why }| why);
             camera.end(why.ok(), || ());
             Ok(())
@@ -491,10 +643,6 @@ impl Hands {
             })
         };
         let torched = {
-            #[derive(Deserialize)]
-            struct Lit {
-                is_on: Option<bool>,
-            }
             let page = page.clone();
             let camera = self.camera.clone();
             Channel::new(move |body| {
