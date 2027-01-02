@@ -321,6 +321,12 @@ const CASES = {
           await t.go('/menus');
           await t.gone('.scan-page');
           same(`${name}, ao sair`, (await t.asked()).at(-1), 'close');
+          // De volta, nada diz que as imagens chegaram: o que não se viu acabar não se conta.
+          await t.go('/camera');
+          await t.hint('Pausada.');
+          await terms(t);
+          await shows(t, 'Em dúvida: 2.');
+          same(`${name}, de volta`, await t.run(`/cheg(ou|aram)|envio/.test(document.querySelector('.scan-page').innerText)`), false);
         }
         same(`${name}, ${how}: a marca`, await t.run(`document.documentElement.hasAttribute('data-camera')`), how === 'voltar');
       }
