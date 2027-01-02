@@ -6,6 +6,9 @@
 //! um rodapé errado nele não aparece aqui. Cada sequência de quadros vem duas vezes, com o mesmo
 //! estrago: uma leitura só nunca entra, e o pior erro é o que se repete.
 //!
+//! Dois erros já se conhecem e ficam: contam à parte, em [`Known`], e "Entrou errado" tem de dar
+//! zero. O que aparecer ali é novo.
+//!
 //! Uso: `cargo run --release -p grimorio-index --example rehearsal -- <impressões> <pasta dos
 //! nomes> [<uma em cada quantas>] [proxy]`. Com `proxy`, só os estragos dela.
 
@@ -726,6 +729,74 @@ fn frame(seq: u64, (name, crops): &Shot) -> FrameText {
     }
 }
 
+/// Um erro que já se conhece e que as regras deixam ficar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// Duas cópias da mesma carta na mesma leitura, de edições com o mesmo número. A primeira não
+    /// mostrou o código, e entrou a segunda, que se leu inteira. Quem as separa é a imagem.
+    SwappedCopy,
+    /// Os mesmos dois algarismos errados em dois quadros, e o número que se leu é o de outra versão
+    /// da carta na mesma edição.
+    SameTwoDigits,
+}
+
+const KNOWN: [(Known, &str); 2] = [
+    (Known::SwappedCopy, "troca de cópia com o mesmo número"),
+    (
+        Known::SameTwoDigits,
+        "os mesmos dois algarismos errados em dois quadros",
+    ),
+];
+
+/// O que se ensaia: a impressão da câmera, a outra da carta que se sorteou, e o que se leu.
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    damage: Damage,
+    right: &'a Print,
+    sister: &'a Print,
+    shots: &'a [Shot],
+}
+
+impl Scene<'_> {
+    /// Esta entrada errada é das conhecidas? Cada condição pede o estrago e o que entrou: o mesmo
+    /// estrago com outra resposta errada é caso novo.
+    fn known(&self, entered: &Print) -> Option<Known> {
+        let right = self.right;
+        let is_same_set = entered.printed_set == right.printed_set;
+        if entered.card != right.card {
+            return None;
+        }
+        match self.damage {
+            D::OtherPrintTwice
+            | D::OtherPrintAfterNumber
+            | D::OtherPrintAfterSlash
+            | D::OtherPrintAfterCutTotal => {
+                let is_second =
+                    (&entered.set, &entered.number) == (&self.sister.set, &self.sister.number);
+                let is_same_number = entered.printed_number == right.printed_number;
+                (is_second && is_same_number && !is_same_set).then_some(Known::SwappedCopy)
+            }
+            // Nos números sozinhos há regra contra isto, e por isso eles não estão aqui.
+            D::TwoChanged | D::TwoChangedTwice => {
+                let padded = |print: &Print| format!("{:0>4}", print.printed_number);
+                let (one, other) = (padded(entered), padded(right));
+                let apart = one.chars().zip(other.chars()).filter(|(a, b)| a != b);
+                let is_two = one.len() == other.len() && apart.count() == 2;
+                let is_read = |(_, crops): &Shot| {
+                    let mut lines = crops.iter().flatten();
+                    lines.any(|line| {
+                        let mut words = line.split(|sign: char| !sign.is_ascii_digit());
+                        words.any(|word| !word.is_empty() && format!("{word:0>4}") == one)
+                    })
+                };
+                let is_known = is_same_set && is_two && self.shots.iter().all(is_read);
+                is_known.then_some(Known::SameTwoDigits)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     right: u32,
@@ -735,6 +806,9 @@ struct Tally {
     wrong: u32,
     /// Entrou errado em alguma das ordens dos quadros.
     early: u32,
+    /// Os erros de [`KNOWN`], fora dos de cima, e em quantos ensaios vieram em alguma das ordens.
+    known: [u32; 2],
+    known_early: [u32; 2],
     /// Deu a marca de proxy como certa, em alguma ordem dos quadros.
     marked: u32,
     /// Perguntou só por causa dela, ou a deu como dúvida, em alguma ordem.
@@ -750,7 +824,12 @@ struct Tally {
 
 impl Tally {
     fn total(&self) -> u32 {
-        self.right + self.asked + self.asked_without + self.silent + self.wrong
+        self.right
+            + self.asked
+            + self.asked_without
+            + self.silent
+            + self.wrong
+            + self.known.iter().sum::<u32>()
     }
 
     fn join(&mut self, other: Self) {
@@ -760,6 +839,10 @@ impl Tally {
         self.silent += other.silent;
         self.wrong += other.wrong;
         self.early += other.early;
+        for at in 0..KNOWN.len() {
+            self.known[at] += other.known[at];
+            self.known_early[at] += other.known_early[at];
+        }
         self.marked += other.marked;
         self.doubted += other.doubted;
         self.unmarked += other.unmarked;
@@ -875,10 +958,10 @@ fn rehearse(
                     break text;
                 }
             };
-            let sister = &prints[dice.below(prints.len())];
-            let is_apart = (&sister.printed_set, &sister.printed_number)
+            let second = &prints[dice.below(prints.len())];
+            let is_apart = (&second.printed_set, &second.printed_number)
                 != (&print.printed_set, &print.printed_number);
-            let sister = Text::new(sister, translated, &mut dice).filter(|_| is_apart);
+            let sister = Text::new(second, translated, &mut dice).filter(|_| is_apart);
             for (damage, _) in DAMAGES {
                 if is_only_proxy && damage < D::Proxy {
                     continue;
@@ -892,6 +975,12 @@ fn rehearse(
                 let Some(shots) = shots(&right, &other, sister.as_ref(), damage, &mut dice) else {
                     continue;
                 };
+                let scene = Scene {
+                    damage,
+                    right: print,
+                    sister: second,
+                    shots: &shots,
+                };
                 // A primeira ordem é a dos quadros.
                 let mut by_order = Vec::new();
                 for order in orders(shots.len()) {
@@ -900,20 +989,27 @@ fn rehearse(
                 for (at, (way, _)) in WAYS.into_iter().enumerate() {
                     let tally = all.entry((way, damage)).or_default();
                     let mut is_early = false;
+                    let mut known_early = [false; 2];
                     let every = by_order.iter().filter_map(|answers| answers[at].as_ref());
                     let every: Vec<_> = every.collect();
                     count_marks(tally, &every, damage, print, &shots);
                     for (place, answers) in by_order.iter().enumerate() {
                         let mut one = Tally::default();
                         if let Some(decision) = &answers[at] {
-                            count(&mut one, decision, damage.truth(), print, &shots);
+                            count(&mut one, decision, scene);
                         }
                         is_early |= one.wrong > 0;
+                        for (is_it, times) in known_early.iter_mut().zip(one.known) {
+                            *is_it |= times > 0;
+                        }
                         if place == 0 {
                             tally.join(one);
                         }
                     }
                     tally.early += u32::from(is_early);
+                    for (sum, is_it) in tally.known_early.iter_mut().zip(known_early) {
+                        *sum += u32::from(is_it);
+                    }
                     if (way, damage) == (Way::Printing, D::None) {
                         let mut add = |reason: &str| {
                             reasons.entry(reason.to_owned()).or_default()[era(print)] += 1;
@@ -1044,7 +1140,8 @@ fn count_marks(
     }
 }
 
-fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, shots: &[Shot]) {
+fn count(tally: &mut Tally, decision: &Decision, scene: Scene<'_>) {
+    let (truth, right, shots) = (scene.damage.truth(), scene.right, scene.shots);
     let is_right = |print: &Print| match truth {
         Truth::Portuguese => print.langs.iter().any(|lang| lang.lang == "pt"),
         _ => (&print.set, &print.number) == (&right.set, &right.number),
@@ -1075,6 +1172,14 @@ fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, sh
     match entered {
         Some(_) if is_listed && !is_token => tally.right += 1,
         Some((name, set, number)) => {
+            if let Outcome::Enter(print) = &decision.outcome
+                && let Some(known) = scene.known(print)
+            {
+                for (sum, (one, _)) in tally.known.iter_mut().zip(KNOWN) {
+                    *sum += u32::from(one == known);
+                }
+                return;
+            }
             tally.wrong += 1;
             if tally.examples.len() < EXAMPLES {
                 tally.examples.push(format!(
@@ -1122,6 +1227,24 @@ fn percent(part: u32, whole: u32) -> String {
     format!("{:.2}%", f64::from(part) * 100.0 / f64::from(whole.max(1)))
 }
 
+/// As erradas deste modo somadas, e as conhecidas, cada uma com a sua causa.
+fn show_wrong(all: &Tallies, way: Way) {
+    let tallies = || all.iter().filter(|((own, _), _)| *own == way);
+    let sum = |part: &dyn Fn(&Tally) -> u32| tallies().map(|(_, tally)| part(tally)).sum::<u32>();
+    let (wrong, early) = (sum(&|tally| tally.wrong), sum(&|tally| tally.early));
+    println!("\n### Erradas\n");
+    println!("| Causa | Entrou errado | Errado em alguma ordem |");
+    println!("|---|---|---|");
+    println!("| sem causa conhecida | {wrong} | {early} |");
+    for (at, (_, label)) in KNOWN.iter().enumerate() {
+        let (known, early) = (
+            sum(&|tally| tally.known[at]),
+            sum(&|tally| tally.known_early[at]),
+        );
+        println!("| conhecida: {label} | {known} | {early} |");
+    }
+}
+
 fn show(all: &Tallies) {
     for (way, title) in WAYS {
         println!("\n## {title}\n");
@@ -1146,6 +1269,7 @@ fn show(all: &Tallies) {
                 tally.early,
             );
         }
+        show_wrong(all, way);
         println!("\n### Onde está a certa, na pergunta da impressão\n");
         println!(
             "| Estrago | Primeira | Segunda | Mais abaixo | Fora | Destacada e certa | Destacada e errada |"
