@@ -287,41 +287,11 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             };
             work
         }
-        "camera_area" => {
-            let Some(area) = args::<Area>(message) else {
+        "camera_area" | "camera_focus" | "camera_zoom" | "camera_torch" | "camera_signal" => {
+            let Some(work) = adjusting(message, resolver) else {
                 return false;
             };
-            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("area", area)))
-        }
-        "camera_focus" => {
-            let Some(touch) = args::<Touch>(message) else {
-                return false;
-            };
-            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("focus", touch)))
-        }
-        "camera_zoom" => {
-            let Some(wanted) = args::<Wanted>(message) else {
-                return false;
-            };
-            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("zoom", wanted)))
-        }
-        "camera_torch" => {
-            let Some(Torch { is_on }) = args(message) else {
-                return false;
-            };
-            let wanted = serde_json::json!({ "on": is_on });
-            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("torch", wanted)))
-        }
-        "camera_signal" => {
-            let Some(signal) = args::<Signal>(message) else {
-                return false;
-            };
-            let alert = Alert {
-                entered: signal.what == SignalKind::Entered,
-                sound: signal.has_sound,
-                vibration: signal.has_vibration,
-            };
-            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("signal", alert)))
+            work
         }
         "camera_start" => {
             let Some(Start { limits }) = args(message) else {
@@ -373,6 +343,40 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
         return false;
     }
     true
+}
+
+/// Os pedidos sobre a câmera aberta: o lugar, a lente, a lanterna e os avisos.
+fn adjusting(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+    let work: Work = match message.command() {
+        "camera_area" => {
+            let area = args::<Area>(message)?;
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("area", area)))
+        }
+        "camera_focus" => {
+            let touch = args::<Touch>(message)?;
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("focus", touch)))
+        }
+        "camera_zoom" => {
+            let wanted = args::<Wanted>(message)?;
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("zoom", wanted)))
+        }
+        "camera_torch" => {
+            let Torch { is_on } = args(message)?;
+            let wanted = serde_json::json!({ "on": is_on });
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("torch", wanted)))
+        }
+        "camera_signal" => {
+            let signal = args::<Signal>(message)?;
+            let alert = Alert {
+                entered: signal.what == SignalKind::Entered,
+                sound: signal.has_sound,
+                vibration: signal.has_vibration,
+            };
+            Box::new(move |hands| answer(resolver, hands.kotlin::<()>("signal", alert)))
+        }
+        _ => return None,
+    };
+    Some(work)
 }
 
 /// Os pedidos sobre o código do computador.
