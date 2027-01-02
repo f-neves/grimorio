@@ -1,7 +1,7 @@
 //! O envio das imagens guardadas ao computador da pessoa: a rede, o código que ele mostra e o
 //! andamento. O código fica com o leitor, e esta tela nunca o recebe.
 
-use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
+use leptos::{ev, prelude::*, task::spawn_local, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     KeptImages, ReaderStatus, SeekEvent, SendEvent, SendFault, SendGate, Sent, WrongCode,
@@ -48,9 +48,10 @@ impl Go {
 enum Step {
     Idle,
     Checking,
+    /// A frase diz quantas vão, para onde, e se o Android vai perguntar.
     Offered {
         asks: bool,
-        is_late: bool,
+        text: String,
     },
     /// O Android pergunta à pessoa.
     Asking,
@@ -131,6 +132,22 @@ const fn late(is_late: bool) -> &'static str {
     if is_late { "Nada foi enviado. " } else { "" }
 }
 
+fn offered(kept: KeptImages, asks: bool, is_late: bool) -> Step {
+    let count = u64::from(kept.corrected) + u64::from(kept.doubts);
+    let ask = if asks {
+        " O Android vai pedir para achar dispositivos por perto. É para falar com o computador."
+    } else {
+        ""
+    };
+    let text = format!(
+        "{}São {}, {} MB. As imagens vão direto para o computador, pelo Wi-Fi de casa. Nada passa pela internet.{ask}",
+        late(is_late),
+        counted(count, "imagem", "imagens"),
+        size(kept.bytes),
+    );
+    Step::Offered { asks, text }
+}
+
 impl Step {
     fn is_all_sent(&self) -> bool {
         matches!(self, Self::Sending { sent, total, .. } if *total > 0 && sent >= total)
@@ -155,26 +172,10 @@ impl Step {
         }
     }
 
-    fn text(&self, kept: KeptImages) -> String {
+    fn text(&self) -> String {
         match self {
             Self::Idle | Self::Checking => String::new(),
-            Self::Offered { asks, is_late } => {
-                let count = counted(
-                    u64::from(kept.corrected) + u64::from(kept.doubts),
-                    "imagem",
-                    "imagens",
-                );
-                let ask = if *asks {
-                    " O Android vai pedir para achar dispositivos por perto. É para falar com o computador."
-                } else {
-                    ""
-                };
-                format!(
-                    "{}São {count}, {} MB. As imagens vão direto para o computador, pelo Wi-Fi de casa. Nada passa pela internet.{ask}",
-                    late(*is_late),
-                    size(kept.bytes),
-                )
-            }
+            Self::Offered { text, .. } => text.clone(),
             Self::Asking => "É para falar com o computador.".to_owned(),
             Self::Blocked { gate, is_late } => format!("{}{}", late(*is_late), blocked(*gate)),
             Self::Unknown(why) | Self::Lost(why) => why.clone(),
@@ -208,13 +209,13 @@ impl Step {
     }
 
     /// Para quem ouve. O andamento, não: seria um aviso a cada pedaço.
-    fn spoken(&self, kept: KeptImages) -> String {
+    fn spoken(&self) -> String {
         let text = match self {
             Self::Idle => return String::new(),
             Self::Sending { .. } | Self::Seeking { is_open: false, .. } => String::new(),
             // O título já se ouviu quando a câmera abriu.
-            Self::Seeking { wrong: Some(_), .. } => return self.text(kept),
-            _ => self.text(kept),
+            Self::Seeking { wrong: Some(_), .. } => return self.text(),
+            _ => self.text(),
         };
         let title = self.title();
         let dot = if title.ends_with(char::is_alphanumeric) {
@@ -261,7 +262,7 @@ impl Step {
 pub(super) struct Sending {
     pub(super) mode: Modal,
     step: RwSignal<Step>,
-    kept: RwSignal<KeptImages>,
+    kept: StoredValue<KeptImages>,
     /// O que se pediu por último. A resposta do que veio antes não conta.
     turn: StoredValue<u32>,
     /// Como acabou, para as imagens em "Esta leva".
@@ -275,7 +276,7 @@ impl Sending {
         Self {
             mode: Modal::new(),
             step: RwSignal::new(Step::Idle),
-            kept: RwSignal::new(KeptImages::default()),
+            kept: StoredValue::new(KeptImages::default()),
             turn: StoredValue::new(0),
             told: RwSignal::new(None),
             has_returned: StoredValue::new(false),
@@ -362,7 +363,7 @@ fn check(desk: Desk, is_told: bool) {
         }
         match kept.and_then(|kept| Ok((kept, gate?))) {
             Ok((kept, gate)) => {
-                sending.kept.set(kept);
+                sending.kept.set_value(kept);
                 arrive(desk, gate, is_told);
             }
             Err(error) => sending.step.set(Step::Unknown(desk.access.explain(&error))),
@@ -374,10 +375,11 @@ fn arrive(desk: Desk, gate: SendGate, is_told: bool) {
     let is_late = false;
     let step = match gate {
         SendGate::Ready if is_told => return seek(desk),
-        SendGate::Ready | SendGate::Ask => Step::Offered {
-            asks: gate == SendGate::Ask,
+        SendGate::Ready | SendGate::Ask => offered(
+            desk.sending.kept.get_value(),
+            gate == SendGate::Ask,
             is_late,
-        },
+        ),
         gate => Step::Blocked { gate, is_late },
     };
     desk.sending.step.set(step);
@@ -523,10 +525,7 @@ fn end(desk: Desk, sent: Sent) {
     let step = match sent {
         // Dá outra vez: falta só o código.
         Sent::Blocked(SendGate::Ready) => Step::Ended(Sent::Failed(SendFault::NoCode)),
-        Sent::Blocked(SendGate::Ask) => Step::Offered {
-            asks: true,
-            is_late,
-        },
+        Sent::Blocked(SendGate::Ask) => offered(sending.kept.get_value(), true, is_late),
         Sent::Blocked(gate) => Step::Blocked { gate, is_late },
         sent => Step::Ended(sent),
     };
@@ -595,7 +594,7 @@ pub(super) fn follow_sending(desk: Desk) {
         }
     });
     on_cleanup(move || changed.remove());
-    let spoken = Memo::new(move |_| sending.step.read().spoken(sending.kept.get()));
+    let spoken = Memo::new(move |_| sending.step.read().spoken());
     Effect::new(move |_| {
         let text = spoken.get();
         if !text.is_empty() {
@@ -638,29 +637,26 @@ fn seeking(desk: Desk, title: AnyView, text: AnyView) -> AnyView {
     .into_any()
 }
 
-/// Quanto já saiu. Antes de se saber de quanto, não há barra.
-fn bar(desk: Desk) -> impl IntoView {
-    let parts = Memo::new(move |_| match *desk.sending.step.read() {
-        Step::Sending { sent, total, .. } if total > 0 => Some((sent, total)),
+/// Quanto já saiu. Antes de se saber de quanto, não se vê a barra.
+fn bar(desk: Desk) -> AnyView {
+    let part = move |is_total: bool| match *desk.sending.step.read() {
+        Step::Sending { sent, total, .. } if total > 0 => Some(if is_total { total } else { sent }),
         _ => None,
-    });
-    let total = Memo::new(move |_| parts.get().map(|(_, total)| total));
-    move || {
-        total.get().map(|total| {
-            view! {
-                <progress
-                    aria-label="Quanto já saiu do celular"
-                    max=total.to_string()
-                    prop:value=move || parts.get().unwrap_or_default().0.to_string()
-                ></progress>
-            }
-        })
+    };
+    view! {
+        <progress
+            aria-label="Quanto já saiu do celular"
+            hidden=move || part(true).is_none()
+            max=move || part(true).unwrap_or(1).to_string()
+            prop:value=move || part(false).unwrap_or(0).to_string()
+        ></progress>
     }
+    .into_any()
 }
 
 /// A tela do envio, por cima de "Esta leva".
 pub(super) fn sending(desk: Desk) -> AnyView {
-    let Sending { step, kept, .. } = desk.sending;
+    let step = desk.sending.step;
     let has_camera = Memo::new(move |_| matches!(*step.read(), Step::Seeking { .. }));
     let heading = Memo::new(move |_| step.read().title());
     Effect::new(move |_| {
@@ -675,7 +671,7 @@ pub(super) fn sending(desk: Desk) -> AnyView {
                 {heading}
             </h2>
         };
-        let text = view! { <p>{move || step.read().text(kept.get())}</p> };
+        let text = view! { <p>{move || step.read().text()}</p> };
         if has_camera.get() {
             return seeking(desk, title.into_any(), text.into_any());
         }
@@ -698,18 +694,16 @@ pub(super) fn open_button(desk: Desk, can: Signal<bool>) -> AnyView {
 }
 
 /// De volta do envio, as imagens ficam à vista: é onde se tocou, e onde se diz como acabou.
-pub(super) fn show_again(section: NodeRef<html::Section>, title: NodeRef<html::H2>) {
-    request_animation_frame(move || {
-        let (Some(section), Some(title)) = (
-            section.try_get_untracked().flatten(),
-            title.try_get_untracked().flatten(),
-        ) else {
-            return;
-        };
-        section.scroll_into_view();
-        let options = web_sys::FocusOptions::new();
-        options.set_prevent_scroll(true);
-        let _ = title.focus_with_options(&options);
+pub(super) fn show_again() {
+    request_animation_frame(|| {
+        if let Ok(Some(title)) = document().query_selector(".scan-images h2") {
+            title.scroll_into_view();
+            let options = web_sys::FocusOptions::new();
+            options.set_prevent_scroll(true);
+            let _ = title
+                .unchecked_into::<web_sys::HtmlElement>()
+                .focus_with_options(&options);
+        }
     });
 }
 
@@ -726,13 +720,7 @@ mod tests {
 
     #[test]
     fn the_offer_says_how_many_go_and_asks_only_when_android_will() {
-        let offered = |asks| {
-            Step::Offered {
-                asks,
-                is_late: false,
-            }
-            .text(KEPT)
-        };
+        let offered = |asks| offered(KEPT, asks, false).text();
         assert!(offered(false).starts_with("São 12 imagens, 5,4 MB."));
         assert!(!offered(false).contains("dispositivos"));
         assert!(offered(true).contains("dispositivos por perto"));
@@ -741,7 +729,7 @@ mod tests {
     #[test]
     fn what_is_not_known_is_not_said() {
         let unsure = Step::Ended(Sent::Failed(SendFault::Unsure));
-        let text = unsure.spoken(KEPT);
+        let text = unsure.spoken();
         assert!(text.contains("Não deu para confirmar"));
         assert!(!text.contains("Nada foi enviado") && !text.contains("chegaram"));
     }
@@ -753,8 +741,8 @@ mod tests {
             total: 40,
             is_stopping: false,
         };
-        assert_eq!(at(1).spoken(KEPT), at(39).spoken(KEPT));
-        assert_eq!(at(40).spoken(KEPT), "Conferindo…");
+        assert_eq!(at(1).spoken(), at(39).spoken());
+        assert_eq!(at(40).spoken(), "Conferindo…");
     }
 
     #[test]

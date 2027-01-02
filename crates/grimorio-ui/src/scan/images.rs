@@ -1,6 +1,6 @@
 //! A imagem da leitura, que o leitor guarda no aparelho: de quais cartas, e quantas há.
 
-use leptos::{html, prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     CardState, Entered, ImageKept, KeepWhy, KeptImages, RightCard, ScanStores,
@@ -308,15 +308,14 @@ pub(super) fn images(desk: Desk) -> AnyView {
     let can_send = Signal::derive(move || !is_asking.get() && !is_deleting.get());
     let has_any = Memo::new(move |_| count.get() > 0);
     let send = move || has_any.get().then(|| open_button(desk, can_send));
-    let (section, title) = (NodeRef::<html::Section>::new(), NodeRef::<html::H2>::new());
     if sending.take_return() {
-        show_again(section, title);
+        show_again();
     }
     // Diz-se uma vez.
     on_cleanup(move || sending.forget_told());
     view! {
-        <section class="scan-images" node_ref=section>
-            <h2 node_ref=title tabindex="-1">
+        <section class="scan-images">
+            <h2 tabindex="-1">
                 "Imagens das cartas"
             </h2>
             <p>

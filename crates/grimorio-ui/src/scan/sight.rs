@@ -192,7 +192,7 @@ fn zooms(desk: Desk) -> impl IntoView {
 
 /// O lugar da imagem, com a moldura, os botões do zoom e o ponto em que se tocou. A câmera foca
 /// sozinha: o toque só diz onde, e por isso não tem par no teclado.
-pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> impl IntoView {
+pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> AnyView {
     let camera = desk.camera().unwrap_or_default();
     let tap = move || {
         let Tap { at: [x, y], .. } = desk.tapped.get()?;
@@ -208,6 +208,7 @@ pub(super) fn sight(desk: Desk, has_card: Signal<bool>) -> impl IntoView {
             {tap}
         </div>
     }
+    .into_any()
 }
 
 #[cfg(test)]

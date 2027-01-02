@@ -118,6 +118,7 @@ const CASES = {
     await t.read({ codigo: 'achou' });
     same('a página se fecha', await t.run(`document.documentElement.hasAttribute('data-camera')`), false);
     await shows(t, 'Ligando ao computador…');
+    same('sem barra ainda', await t.run(`document.querySelector('.scan-progress progress').checkVisibility()`), false);
     await t.read({ envio: { Progress: [400_000, 900_000] } });
     await shows(t, '0,4 de 0,9 MB');
     same('a barra', await t.run(`(({ value, max }) => value + ' de ' + max)(document.querySelector('.scan-progress progress'))`), '400000 de 900000');
