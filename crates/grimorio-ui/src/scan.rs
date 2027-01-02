@@ -187,6 +187,61 @@ pub enum WrongCode {
     NotHome,
 }
 
+/// Se dá para mandar as imagens guardadas ao computador agora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendGate {
+    Ready,
+    /// Do Android 17 em diante, falar com a rede de casa pede permissão, e ele ainda pode perguntar.
+    Ask,
+    /// Ele não pergunta mais: só pelas configurações.
+    Denied,
+    NoWifi,
+    Vpn,
+    /// Mais velho que o Android 10.
+    TooOld,
+    /// Não há imagem guardada.
+    Nothing,
+}
+
+/// Por que o envio não deu. O celular nunca apaga nada por causa dele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendFault {
+    /// Ninguém respondeu naquele endereço, ou ele não está na mesma rede.
+    NotFound,
+    /// Quem respondeu não é o computador do código. Nada saiu.
+    NotTheOne,
+    Refused,
+    /// O computador não conseguiu guardar.
+    ComputerFull,
+    /// Parou no meio: a rede caiu, ou a pessoa saiu do aplicativo.
+    Dropped,
+    /// A pessoa parou.
+    Stopped,
+    /// Saiu tudo, e a confirmação não veio: pode ter chegado.
+    Unsure,
+    /// O código já se usou, ou nunca se leu.
+    NoCode,
+    /// Uma imagem guardada não se leu. Nada saiu.
+    Unreadable,
+}
+
+/// Como o envio acabou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// Quantas imagens o computador guardou.
+    Done(u32),
+    /// A rede ou a permissão mudaram desde o código. Nada saiu.
+    Blocked(SendGate),
+    Failed(SendFault),
+}
+
+/// O que se conta do envio em curso ([`CardReader::send_images`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendEvent {
+    /// Quantos bytes já saíram, e de quantos. Iguais, falta o computador conferir.
+    Progress { sent: u64, total: u64 },
+}
+
 /// Por que se guarda a imagem de uma leitura.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeepWhy {
@@ -283,6 +338,15 @@ pub trait CardReader {
     fn kept_images(&self) -> Reply<KeptImages>;
     /// Apaga todas, e diz o que sobrou. Quem confirma com a pessoa é a tela.
     fn delete_images(&self) -> Reply<KeptImages>;
+    /// Se dá para mandar as imagens guardadas ao computador. Não pergunta nada à pessoa.
+    fn send_gate(&self) -> Reply<SendGate>;
+    /// A pergunta do Android sobre a rede de casa, se é caso dela. Diz como ficou.
+    fn ask_network(&self) -> Reply<SendGate>;
+    /// Manda todas ao computador do código que [`Self::find_computer`] achou, que só serve uma vez:
+    /// depois de qualquer resposta, aponta-se de novo. Não apaga nenhuma. Responde sempre, também
+    /// depois de [`Self::stop_sending`] ou [`Self::close`]. A tela do aparelho fica acesa até lá.
+    fn send_images(&self, heard: Box<dyn Fn(SendEvent)>) -> Reply<Sent>;
+    fn stop_sending(&self);
     fn pause(&self);
     /// Larga a câmera. Depois disto nada mais chega a quem ouvia.
     fn close(&self);

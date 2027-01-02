@@ -62,6 +62,7 @@ mod shell {
             .plugin(store())
             .plugin(save())
             .plugin(stay())
+            .plugin(lens::courier())
             .plugin(lens::plugin())
             .invoke_handler(handle)
             .run(tauri::generate_context!())
@@ -134,7 +135,8 @@ mod shell {
         let Invoke {
             message, resolver, ..
         } = invoke;
-        if message.command().starts_with("camera_") {
+        let is_reader = |own: &str| own.starts_with("camera_") || own.starts_with("images_");
+        if is_reader(message.command()) {
             return lens::handle(&message, resolver);
         }
         let bank = message.webview_ref().state::<Arc<Bank>>();

@@ -16,8 +16,8 @@ use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
     Area, CardReader, ImageKept, KeepWhy, KeptImages, LoadCards, ReaderEvent, ReaderHint,
-    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, Signal, SignalKind, StatusReply,
-    WrongCode, Zoom,
+    ReaderStatus, Reread, RightCard, ScanStores, SeekEvent, SendEvent, SendFault, SendGate, Sent,
+    Signal, SignalKind, StatusReply, WrongCode, Zoom,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
@@ -138,6 +138,11 @@ struct Opening {
 #[derive(Serialize)]
 struct Finding {
     area: Place,
+    heard: String,
+}
+
+#[derive(Serialize)]
+struct Hearing {
     heard: String,
 }
 
@@ -534,6 +539,54 @@ impl CardReader for Reader {
         count_images("camera_delete_images")
     }
 
+    fn send_gate(&self) -> Reply<SendGate> {
+        ask_gate("images_gate")
+    }
+
+    fn ask_network(&self) -> Reply<SendGate> {
+        ask_gate("images_ask")
+    }
+
+    fn send_images(&self, heard: Box<dyn Fn(SendEvent)>) -> Reply<Sent> {
+        let is_on = Rc::new(Cell::new(true));
+        let own = Rc::clone(&is_on);
+        let tell = move |heard::Progress { sent, total }| {
+            heard(SendEvent::Progress { sent, total });
+        };
+        let channel = Self::channel(move || own.get(), tell);
+        let answer = channel.map(|channel| {
+            let hearing = Hearing {
+                heard: format!("__CHANNEL__:{channel}"),
+            };
+            (channel, invoke("images_send", &args(&hearing)))
+        });
+        Box::pin(async move {
+            let (channel, answer) = answer?;
+            let answer = answer.await;
+            is_on.set(false);
+            unhear(&Cell::new(Some(channel)));
+            Ok(match read(&answer?)? {
+                heard::Sent::Done(count) => Sent::Done(count),
+                heard::Sent::Blocked(gate) => Sent::Blocked(gate_of(gate)),
+                heard::Sent::Failed(fault) => Sent::Failed(match fault {
+                    heard::SendFault::NotFound => SendFault::NotFound,
+                    heard::SendFault::NotTheOne => SendFault::NotTheOne,
+                    heard::SendFault::Refused => SendFault::Refused,
+                    heard::SendFault::ComputerFull => SendFault::ComputerFull,
+                    heard::SendFault::Dropped => SendFault::Dropped,
+                    heard::SendFault::Stopped => SendFault::Stopped,
+                    heard::SendFault::Unsure => SendFault::Unsure,
+                    heard::SendFault::NoCode => SendFault::NoCode,
+                    heard::SendFault::Unreadable => SendFault::Unreadable,
+                }),
+            })
+        })
+    }
+
+    fn stop_sending(&self) {
+        order("images_stop", &JsValue::UNDEFINED);
+    }
+
     fn pause(&self) {
         order("camera_pause", &JsValue::UNDEFINED);
     }
@@ -555,6 +608,23 @@ impl CardReader for Reader {
 
     fn listen(&self, heard: Box<dyn Fn(ReaderEvent)>) {
         *self.0.hearer.borrow_mut() = Some(Rc::from(heard));
+    }
+}
+
+fn ask_gate(command: &str) -> Reply<SendGate> {
+    let answer = invoke(command, &JsValue::UNDEFINED);
+    Box::pin(async move { Ok(gate_of(read(&answer.await?)?)) })
+}
+
+const fn gate_of(gate: heard::SendGate) -> SendGate {
+    match gate {
+        heard::SendGate::Ready => SendGate::Ready,
+        heard::SendGate::Ask => SendGate::Ask,
+        heard::SendGate::Denied => SendGate::Denied,
+        heard::SendGate::NoWifi => SendGate::NoWifi,
+        heard::SendGate::Vpn => SendGate::Vpn,
+        heard::SendGate::TooOld => SendGate::TooOld,
+        heard::SendGate::Nothing => SendGate::Nothing,
     }
 }
 

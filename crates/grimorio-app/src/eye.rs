@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -92,6 +93,7 @@ enum Images {
     },
     Count(Box<dyn FnOnce(KeptImages) + Send>),
     Delete(Box<dyn FnOnce(KeptImages) + Send>),
+    List(Box<dyn FnOnce((PathBuf, Vec<String>)) + Send>),
 }
 
 /// Quem manda no fio do leitor.
@@ -180,6 +182,15 @@ impl Camera {
     /// Apaga todas as imagens do aparelho, e diz o que sobrou.
     pub fn delete_images(&self, place: Place, done: impl FnOnce(KeptImages) + Send + 'static) {
         self.send(Job::Images(place, Images::Delete(Box::new(done))));
+    }
+
+    /// Onde estão as imagens do aparelho, e o nome de cada uma.
+    pub fn list_images(
+        &self,
+        place: Place,
+        done: impl FnOnce((PathBuf, Vec<String>)) + Send + 'static,
+    ) {
+        self.send(Job::Images(place, Images::List(Box::new(done))));
     }
 
     pub fn read(&self, limits: Limits) {
@@ -601,6 +612,7 @@ impl Images {
             }
             Self::Count(done) => done(album.count(place)),
             Self::Delete(done) => done(album.delete(place)),
+            Self::List(done) => done(album.list(place)),
         }
     }
 }
@@ -1220,6 +1232,14 @@ mod tests {
             asked,
             [ImageKept::NoFrame, ImageKept::NoFrame, ImageKept::Saved].map(Some)
         );
+        let (send, answer) = channel();
+        camera.list_images(place(), move |list| {
+            let _ = send.send(list);
+        });
+        let names = [(old, 1), (old, 2), (old, 3), (new, 1)];
+        let names = names.map(|(opening, reading)| format!("{opening:013}-{reading:06}"));
+        let listed = answer.recv_timeout(Duration::from_secs(5)).ok();
+        assert_eq!(listed, Some((folder.clone(), names.to_vec())));
         let (send, answer) = channel();
         camera.delete_images(place(), move |left| {
             let _ = send.send(left);

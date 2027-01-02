@@ -263,6 +263,13 @@ impl<P: Photo> Album<P> {
         self.drawer(home).count()
     }
 
+    /// Os nomes das guardadas, da mais antiga à mais nova, e a pasta delas.
+    pub fn list(&mut self, home: Place) -> (PathBuf, Vec<String>) {
+        let drawer = self.drawer(home);
+        let ids = drawer.items.iter().map(|item| item.id.clone());
+        (drawer.folder.clone(), ids.collect())
+    }
+
     /// Apaga todas as guardadas. Diz quantas ficaram, se alguma não saiu.
     pub fn delete(&mut self, home: Place) -> KeptImages {
         self.wanted.clear();

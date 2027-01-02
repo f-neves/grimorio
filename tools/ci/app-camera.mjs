@@ -196,6 +196,8 @@ await prove(out, {
     if (kept.corrected !== 0 || kept.doubts !== notes.length) throw new Error(`conta ${kept.corrected} e ${kept.doubts}, com ${notes.length} na pasta`);
     await ask('delete_images');
     if (files().length || (await ask('kept_images')).bytes !== 0) throw new Error('as da tela não se apagaram');
+    const gate = () => run(`__TAURI_INTERNALS__.invoke('images_gate')`);
+    if ((await gate()) !== 'Nothing') throw new Error(`sem imagem, o envio diz ${await gate()}`);
     // O desenho do emulador não é carta: as leituras dele servem, se vierem. O número é o do leitor.
     let reading = 0;
     const opening = await run('window.opening ?? 0');
@@ -213,6 +215,19 @@ await prove(out, {
     if (!device.root(`cat ${folder}/${image.replace('.jpg', '.json')}`).includes(DOUBTED)) throw new Error('a correção não ficou na nota');
     const { corrected, doubts, bytes: size, limit } = await ask('kept_images');
     if (corrected !== 1 || doubts !== 0 || !(size > 1000) || limit !== 100_000_000) throw new Error(`conta ${corrected} e ${doubts}, ${size} bytes, limite ${limit}`);
+    // Sem código não sai nada, e sem Wi-Fi a tela sabe antes de o pedir.
+    const wifi = await gate();
+    if (!['Ready', 'NoWifi'].includes(wifi)) throw new Error(`com imagem, o envio diz ${wifi}`);
+    const sent = await run(`__TAURI_INTERNALS__.invoke('images_send', { heard: '__CHANNEL__:' + __TAURI_INTERNALS__.transformCallback(() => {}) })`);
+    if (sent.Failed !== 'NoCode') throw new Error(`sem código, o envio respondeu ${JSON.stringify(sent)}`);
+    await run(`__TAURI_INTERNALS__.invoke('images_stop')`);
+    if (wifi === 'Ready') {
+      shell('svc wifi disable');
+      await until('sem Wi-Fi, o envio diz que dá', async () => (await gate()) === 'NoWifi');
+      shell('svc wifi enable');
+      await until('o Wi-Fi não voltou', async () => (await gate()) === 'Ready', 60_000);
+    }
+    if (files().length !== 2) throw new Error('o envio mexeu na imagem');
     await ask('forget_image', { opening: opening - 1, reading });
     const late = await ask('keep_image', { opening: opening - 1, reading, why: 'Doubt', right: null });
     if (late !== 'NoFrame' || files().length !== 2) throw new Error(`o pedido de outra abertura mexeu na imagem: ${late}`);
@@ -222,7 +237,7 @@ await prove(out, {
     const left = await ask('delete_images');
     if (left.corrected + left.doubts !== 0 || files().length) throw new Error('apagar deixou imagem');
     await resume();
-    return `${notes.length} da tela; ${Math.round(size / 1000)} kB, e a câmera volta a ler`;
+    return `${notes.length} da tela; ${Math.round(size / 1000)} kB, e a câmera volta a ler; para o envio, ${wifi}`;
   },
   'a procura do código toma a câmera, sem perder a leva, e a devolve': async () => {
     // O ouvido da procura é do roteiro: a tela dela ainda não pede nada.

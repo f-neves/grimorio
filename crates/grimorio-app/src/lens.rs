@@ -23,7 +23,9 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::album::Place;
 use crate::eye::{Camera, Fallible, Tools, editions};
-use crate::heard::{Heard, KeepWhy, RightCard, SignalKind, Sought, Zoom};
+use crate::heard::{
+    Heard, KeepWhy, Progress, RightCard, SendFault, SendGate, Sent, SignalKind, Sought, Zoom,
+};
 use crate::invite::Invite;
 use crate::seek::{Seeker, Seen};
 use crate::shelf::Shelf;
@@ -47,6 +49,9 @@ const SILENT: &str = "A câmera não está mandando imagem. Tente de novo.";
 
 struct Hands {
     kotlin: PluginHandle<Wry>,
+    /// Quem manda as imagens ao computador (`SendPlugin.kt`), e quantos envios já houve.
+    sender: PluginHandle<Wry>,
+    sends: Cell<u32>,
     camera: Camera,
     folder: PathBuf,
     /// A pasta do índice na última abertura da câmera.
@@ -100,6 +105,24 @@ enum Follow {
 struct Finding {
     area: Area,
     heard: JavaScriptChannelId,
+}
+
+#[derive(Deserialize)]
+struct Hearing {
+    heard: JavaScriptChannelId,
+}
+
+/// O envio, como o Kotlin o espera.
+#[derive(Serialize)]
+struct Sending {
+    number: u32,
+    address: String,
+    port: u16,
+    seal: String,
+    code: String,
+    folder: PathBuf,
+    ids: Vec<String>,
+    progressed: Channel,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,6 +248,7 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
                 && let Some(desk) = page.try_state::<Desk>()
             {
                 let _ = desk.0.send(Box::new(|hands| {
+                    hands.stop_sending();
                     hands.leave_search();
                     hands.close();
                 }));
@@ -233,8 +257,24 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// Quem manda as imagens, à parte: o Tauri guarda um lado em Kotlin por plugin. Entra antes de [`plugin`].
+pub(crate) fn courier() -> TauriPlugin<Wry> {
+    plugin::Builder::new("send")
+        .setup(|app, api| {
+            app.manage(Courier(
+                api.register_android_plugin("com.neves.grimorio.dev", "SendPlugin")?,
+            ));
+            Ok(())
+        })
+        .build()
+}
+
+#[derive(Clone)]
+struct Courier(PluginHandle<Wry>);
+
 fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Error>> {
     let kotlin = api.register_android_plugin("com.neves.grimorio.dev", "CameraPlugin")?;
+    let Courier(sender) = app.state::<Courier>().inner().clone();
     let folder = app.path().app_data_dir()?;
     let camera = {
         let (kotlin, folder) = (kotlin.clone(), folder.clone());
@@ -244,6 +284,8 @@ fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Erro
     let (desk, jobs) = channel::<Work>();
     let hands = Hands {
         kotlin,
+        sender,
+        sends: Cell::default(),
         camera,
         folder,
         shelf: Shelf::default(),
@@ -281,8 +323,9 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
                 answer(resolver, hands.open(&opening, &page));
             })
         }
-        "camera_find" | "camera_find_stop" => {
-            let Some(work) = searching(message, resolver) else {
+        "camera_find" | "camera_find_stop" | "images_gate" | "images_ask" | "images_send"
+        | "images_stop" => {
+            let Some(work) = sending(message, resolver) else {
                 return false;
             };
             work
@@ -322,6 +365,7 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             answer(resolver, hands.kotlin::<()>("pause", ()));
         }),
         "camera_close" => Box::new(move |hands| {
+            hands.stop_sending();
             hands.leave_search();
             hands.release();
             // Depois da última palavra sobre a carta que estava na câmera.
@@ -379,8 +423,8 @@ fn adjusting(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Opt
     Some(work)
 }
 
-/// Os pedidos sobre o código do computador.
-fn searching(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
+/// Os pedidos sobre o computador que recebe as imagens: o código dele e o envio.
+fn sending(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Option<Work> {
     let work: Work = match message.command() {
         "camera_find" => {
             let Finding { area, heard } = args(message)?;
@@ -391,6 +435,17 @@ fn searching(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) -> Opt
             if hands.leave_search() {
                 hands.release();
             }
+            resolver.resolve(());
+        }),
+        "images_gate" => Box::new(move |hands| hands.gate("gate", resolver)),
+        "images_ask" => Box::new(move |hands| hands.gate("ask", resolver)),
+        "images_send" => {
+            let Hearing { heard } = args(message)?;
+            let page = heard.channel_on(message.webview());
+            Box::new(move |hands| hands.send_images(page, resolver))
+        }
+        "images_stop" => Box::new(move |hands| {
+            hands.stop_sending();
             resolver.resolve(());
         }),
         _ => return None,
@@ -637,6 +692,69 @@ impl Hands {
         self.invite.replace(None);
         set_eye(Box::new(self.camera.clone()));
         self.search.take().is_some()
+    }
+
+    /// Se dá para mandar, antes ou depois de perguntar à pessoa. Sem imagem, nem se pergunta.
+    fn gate(&self, command: &'static str, resolver: InvokeResolver<Wry>) {
+        let place = match self.images() {
+            Ok(place) => place,
+            Err(why) => return resolver.reject(why),
+        };
+        let kotlin = self.sender.clone();
+        self.camera.list_images(place, move |(_, ids)| {
+            if ids.is_empty() {
+                return resolver.resolve(serde_json::json!(SendGate::Nothing));
+            }
+            // A pessoa pode demorar a responder, e o fio do leitor não espera por ela.
+            thread::spawn(move || answer(resolver, ask::<SendGate>(&kotlin, command, ())));
+        });
+    }
+
+    /// Manda as imagens ao computador do convite, que só serve a um envio. Responde quando acaba, e o
+    /// resto dos pedidos não espera.
+    fn send_images(&self, page: Channel<Progress>, resolver: InvokeResolver<Wry>) {
+        let done = move |sent: Sent| resolver.resolve(serde_json::json!(sent));
+        let Some(invite) = self.invite.take() else {
+            return done(Sent::Failed(SendFault::NoCode));
+        };
+        let Ok(place) = self.images() else {
+            return done(Sent::Failed(SendFault::Unreadable));
+        };
+        let number = self.sends.get().wrapping_add(1);
+        self.sends.set(number);
+        let kotlin = self.sender.clone();
+        self.camera.list_images(place, move |(folder, ids)| {
+            if ids.is_empty() {
+                return done(Sent::Blocked(SendGate::Nothing));
+            }
+            let progressed = Channel::new(move |body| {
+                if let Ok(progress) = body.deserialize::<Progress>() {
+                    let _ = page.send(progress);
+                }
+                Ok(())
+            });
+            let sending = Sending {
+                number,
+                address: invite.address.to_string(),
+                port: invite.port,
+                seal: invite.seal,
+                code: invite.code,
+                folder,
+                ids,
+                progressed,
+            };
+            thread::spawn(move || {
+                // O Kotlin responde sempre. Sem resposta, não se sabe até onde foi.
+                let sent = ask(&kotlin, "send", sending);
+                done(sent.unwrap_or(Sent::Failed(SendFault::Unsure)));
+            });
+        });
+    }
+
+    /// Para o envio em curso, ou o que ainda vai começar.
+    fn stop_sending(&self) {
+        let number = serde_json::json!({ "number": self.sends.get() });
+        let _ = ask::<()>(&self.sender, "stop", number);
     }
 
     /// Mostra a câmera, sem ler ainda. Devolve em que pé ela ficou.

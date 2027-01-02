@@ -3,6 +3,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Para ler as cartas. Sem câmera, ou sem a permissão, o resto do aplicativo funciona. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Para enviar as imagens guardadas ao computador, pelo Wi-Fi de casa. A primeira não pergunta nada; a
+         segunda, só do Android 17 em diante, e só depois de a pessoa tocar em Enviar. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
