@@ -79,7 +79,7 @@ class Sender(private val address: SocketAddress, private val host: String, priva
       return count
     } catch (fault: SendFault) {
       throw fault
-    } catch (error: Exception) {
+    } catch (error: Throwable) {
       throw SendFault(synchronized(lock) { nameOf(stopped) })
     } finally {
       watch.cancel()
@@ -126,7 +126,10 @@ class Sender(private val address: SocketAddress, private val host: String, priva
       throw error
     }
     allow(120)
-    return answer(socket.inputStream).removePrefix("OK $sum ").toInt()
+    val said = answer(socket.inputStream)
+    // Sem a soma do que saiu, não é a confirmação.
+    if (!said.startsWith("OK $sum ")) throw IOException()
+    return said.removePrefix("OK $sum ").toInt()
   }
 
   private fun pack(files: List<Piece>, out: OutputStream, progress: (Long) -> Unit) {

@@ -87,24 +87,30 @@ class SendPlugin(activity: Activity) : Plugin(activity) {
   @Suppress("DEPRECATION") // A lista de agora é o que se quer, e não avisos de mudança.
   private fun all() = networks.allNetworks.mapNotNull { one -> networks.getNetworkCapabilities(one)?.let { one to it } }
 
-  private fun wifi(): Network? = all().firstOrNull { it.second.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }?.first
+  private fun wifi(): Network? = all().firstOrNull { (_, can) ->
+    can.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+  }?.first
 
   /** Responde um `Sent`, sempre, e só quando o envio acabou. */
   @Command
   fun send(invoke: Invoke) {
     val args = invoke.parseArgs(SendArgs::class.java)
-    thread(name = "grimorio-envio") {
-      val answer = try {
-        JSObject().put("Done", send(args))
-      } catch (blocked: Blocked) {
-        JSObject().put("Blocked", blocked.name)
-      } catch (fault: SendFault) {
-        JSObject().put("Failed", fault.name)
-      } catch (error: Exception) {
-        JSObject().put("Failed", "Dropped")
-      }
-      invoke.resolve(answer)
+    try {
+      thread(name = "grimorio-envio") { invoke.resolve(answer(args)) }
+    } catch (error: Throwable) {
+      invoke.resolve(JSObject().put("Failed", "Dropped"))
     }
+  }
+
+  private fun answer(args: SendArgs) = try {
+    JSObject().put("Done", send(args))
+  } catch (blocked: Blocked) {
+    JSObject().put("Blocked", blocked.name)
+  } catch (fault: SendFault) {
+    JSObject().put("Failed", fault.name)
+  } catch (error: Throwable) {
+    // Fora do `Sender`, que trata os dele: nada tinha saído.
+    JSObject().put("Failed", "Dropped")
   }
 
   /** A rede ou a permissão não deixam. O nome é o de um `SendGate`. */
@@ -122,8 +128,6 @@ class SendPlugin(activity: Activity) : Plugin(activity) {
       // Registrado antes de olhar: quem sai da tela daqui em diante para este envio.
       if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) throw SendFault("Dropped")
       light(true)
-      // A rede pode ter mudado desde que a pessoa apontou para o código.
-      gate().let { if (it != READY) throw Blocked(it) }
       var shown = -1L
       return sender.send(File(args.folder), args.ids, { open(address) }) { sent, total ->
         val percent = sent * 100 / total
@@ -131,13 +135,20 @@ class SendPlugin(activity: Activity) : Plugin(activity) {
         shown = percent
       }
     } finally {
-      light(false)
-      synchronized(lock) { if (sending === sender) sending = null }
+      synchronized(lock) {
+        // Se já há outro envio, a tela acesa é dele.
+        if (sending === sender) {
+          sending = null
+          light(false)
+        }
+      }
     }
   }
 
   /** Uma conexão por ligar, presa ao Wi-Fi, se o endereço está nesta mesma rede, sem roteador no meio. */
   private fun open(address: InetAddress): Socket {
+    // Na hora de ligar: a rede pode ter mudado desde o código, e enquanto as imagens se conferiam.
+    gate().let { if (it != READY) throw Blocked(it) }
     val network = wifi() ?: throw Blocked("NoWifi")
     val routes = networks.getLinkProperties(network)?.routes.orEmpty()
     // A rota mais estreita é a que o Android usa.

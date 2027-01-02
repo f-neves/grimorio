@@ -11,6 +11,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -57,8 +58,8 @@ class SenderTest {
     computer: (Talk) -> Unit,
   ): String {
     val server = CONTEXT.serverSocketFactory.createServerSocket(0, 1, HOME) as SSLServerSocket
-    server.use {
-      thread(isDaemon = true) { runCatching { (server.accept() as SSLSocket).use { computer(Talk(it)) } } }
+    val side = thread(isDaemon = true) { runCatching { (server.accept() as SSLSocket).use { computer(Talk(it)) } } }
+    try {
       val sender = Sender(InetSocketAddress(HOME, server.localPort), "127.0.0.1", server.localPort, seal, "codigo")
       act(sender)
       return try {
@@ -66,6 +67,10 @@ class SenderTest {
       } catch (fault: SendFault) {
         fault.name
       }
+    } finally {
+      // O que o computador ouviu só se confere depois de ele acabar.
+      server.close()
+      side.join(5_000)
     }
   }
 
@@ -92,10 +97,10 @@ class SenderTest {
 
   @Test
   fun anotherCertificateGetsNothing() {
-    var isHeard = false
+    val isHeard = AtomicBoolean()
     val other = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32))
-    assertEquals("NotTheOne", send(seal = other) { isHeard = it.line.isNotEmpty() })
-    assertEquals(false, isHeard)
+    assertEquals("NotTheOne", send(seal = other) { isHeard.set(it.line.isNotEmpty()) })
+    assertEquals(false, isHeard.get())
   }
 
   @Test
@@ -114,6 +119,7 @@ class SenderTest {
     // A soma e a conta têm de ser as do que saiu.
     assertEquals("Unsure", send { it.say("OK"); it.take(); it.say("OK ${"0".repeat(64)} 2") })
     assertEquals("Unsure", send { it.say("OK"); val sum = it.take(); it.say("OK $sum 1") })
+    assertEquals("Unsure", send { it.say("OK"); it.take(); it.say("2") })
   }
 
   @Test

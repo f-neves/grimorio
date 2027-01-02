@@ -2,6 +2,7 @@
 //! a câmera entrega os quadros a este fio no lugar do leitor, só enquanto a pessoa aponta para o
 //! código.
 
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,15 +38,14 @@ pub struct Seeker {
 
 impl Seeker {
     /// `silence` é quanto se espera por um quadro.
-    pub fn start(silence: Duration, tell: impl Fn(Seen) + Send + 'static) -> Self {
+    pub fn start(silence: Duration, tell: impl Fn(Seen) + Send + 'static) -> io::Result<Self> {
         let (frames, inbox) = channel();
         let is_free = Arc::new(AtomicBool::new(true));
         let free = Arc::clone(&is_free);
-        // Sem o fio, a fila fecha, e a tela fica como se a câmera não achasse nada.
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("grimorio-codigo".into())
-            .spawn(move || seek(&inbox, &free, silence, &tell));
-        Self { frames, is_free }
+            .spawn(move || seek(&inbox, &free, silence, &tell))?;
+        Ok(Self { frames, is_free })
     }
 }
 
@@ -162,7 +162,8 @@ mod tests {
             if let Ok(mut all) = own.lock() {
                 all.push(seen);
             }
-        });
+        })
+        .unwrap_or_else(|error| panic!("sem o fio: {error}"));
         (seeker, heard)
     }
 

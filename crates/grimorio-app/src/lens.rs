@@ -15,6 +15,7 @@ use grimorio_frame::set_eye;
 use grimorio_store::PrintFolder;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tauri::async_runtime::spawn;
 use tauri::ipc::{Channel, InvokeBody, InvokeMessage, InvokeResolver, JavaScriptChannelId};
 use tauri::plugin::mobile::PluginInvokeError;
 use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
@@ -603,7 +604,10 @@ impl Hands {
     /// outro fio. Devolve em que pé ela ficou.
     fn find(&self, area: Area, page: Channel<Sought>) -> Fallible<String> {
         self.leave_search();
-        self.camera.rest();
+        let (rested, rest) = channel();
+        self.camera.rest(move || {
+            let _ = rested.send(());
+        });
         let number = self.searches.get().wrapping_add(1);
         self.searches.set(number);
         let desk = self.desk.clone();
@@ -643,10 +647,18 @@ impl Hands {
         if status == READY {
             *self.search.borrow_mut() = Some(Search { number, page });
             let desk = self.desk.clone();
-            set_eye(Box::new(Seeker::start(SILENCE, move |seen| {
+            let seeker = Seeker::start(SILENCE, move |seen| {
                 let _ = desk.send(Box::new(move |hands| hands.seen(number, seen)));
-            })));
+            });
+            let Ok(seeker) = seeker else {
+                self.leave_search();
+                self.release();
+                return Err("A câmera não respondeu.".to_owned());
+            };
+            set_eye(Box::new(seeker));
         }
+        // A página só larga a leitura de antes depois desta resposta, e a última palavra dela vai antes.
+        let _ = rest.recv_timeout(SILENCE);
         Ok(status)
     }
 
@@ -706,7 +718,13 @@ impl Hands {
                 return resolver.resolve(serde_json::json!(SendGate::Nothing));
             }
             // A pessoa pode demorar a responder, e o fio do leitor não espera por ela.
-            thread::spawn(move || answer(resolver, ask::<SendGate>(&kotlin, command, ())));
+            spawn(async move {
+                let gate = kotlin.run_mobile_plugin_async::<SendGate>(command, ());
+                match gate.await {
+                    Ok(gate) => resolver.resolve(serde_json::json!(gate)),
+                    Err(_) => resolver.reject("O Android não disse como está a rede."),
+                }
+            });
         });
     }
 
@@ -720,6 +738,8 @@ impl Hands {
         let Ok(place) = self.images() else {
             return done(Sent::Failed(SendFault::Unreadable));
         };
+        // Um por vez: o de antes não pode seguir sem ninguém que o pare.
+        self.stop_sending();
         let number = self.sends.get().wrapping_add(1);
         self.sends.set(number);
         let kotlin = self.sender.clone();
@@ -743,9 +763,9 @@ impl Hands {
                 ids,
                 progressed,
             };
-            thread::spawn(move || {
+            spawn(async move {
                 // O Kotlin responde sempre. Sem resposta, não se sabe até onde foi.
-                let sent = ask(&kotlin, "send", sending);
+                let sent = kotlin.run_mobile_plugin_async("send", sending).await;
                 done(sent.unwrap_or(Sent::Failed(SendFault::Unsure)));
             });
         });
